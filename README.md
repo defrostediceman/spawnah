@@ -79,6 +79,7 @@ reboot ten seconds after a panic instead.
 | `vm.NAME.ip` | from the pool | An address on the VM's network that is kept for it |
 | `vm.NAME.tpm` | `false` | A virtual TPM whose state is kept with the disk |
 | `vm.NAME.secure_boot` | `false` | Boot with Secure Boot enforced, using the firmware's vendor keys |
+| `vm.NAME.ephemeral` | `false` | What the guest writes is thrown away at every stop. See ephemeral VMs, below |
 | `vm.NAME.inject.hostname` | none | |
 | `vm.NAME.inject.root_ssh_keys` | none | Public keys, or paths to files of them |
 | `vm.NAME.inject.console_autologin` | `false` | See the console, above |
@@ -148,6 +149,24 @@ a service there takes it with `ImportCredential=` or `LoadCredential=`.
   that it does.
 - The names spawnah and systemd-vmspawn set themselves, such as
   `system.hostname`, are refused here.
+
+## Ephemeral VMs
+
+`ephemeral = true` gives a VM a root that is new at every start, for jobs that
+must not see what the last one left: a CI runner, for instance.
+
+- What the guest writes goes to a throwaway layer beside the VM's disk, not to
+  the disk, and is deleted when the VM stops. The disk is as the image built
+  it for a VM that was ephemeral from the start; turned on later, it is as the
+  VM last left it.
+- Project and VM name together may be 32 characters at most. It takes disk space while the VM
+  runs, as much as the guest has written.
+- A guest that powers itself off is started again, with a new root.
+  `spawnah down` and `systemctl stop` stop it and it stays stopped.
+- A reboot inside the guest keeps what was written: only a power-off, or a
+  stop from the host, gives a new root.
+- The TPM's state and the firmware's variables are kept across starts.
+  Credentials are passed in again at each one.
 
 ## Guest images
 

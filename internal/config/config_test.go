@@ -94,6 +94,7 @@ func TestParseErrors(t *testing.T) {
 		"small disk":          {`project="lab"` + "\n[vm.a]\nimage=\"x\"\ndisk=\"1G\"", "at least 4G"},
 		"bad size":            {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nmemory=\"lots\"", "invalid size"},
 		"missing key":         {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject]\nroot_ssh_keys=[\"nope.pub\"]", "nope.pub"},
+		"long ephemeral":      {`project="buildfarm2026"` + "\n[vm.runner-almalinux-10-x86]\nimage=\"x\"\nephemeral=true", "an ephemeral VM allows 32"},
 		"bad hostname":        {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject]\nhostname=\"Bad_Host\"", "not a valid hostname"},
 		"credential name":     {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject.credentials]\n\"a:b\"=\"/etc/hostname\"", "a name uses only"},
 		"own credential":      {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject.credentials]\n\"system.hostname\"=\"/etc/hostname\"", "from inject.hostname"},

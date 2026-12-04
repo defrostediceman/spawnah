@@ -41,7 +41,7 @@ Accepted. Not built yet unless marked. All fit the scope: they are things vmspaw
 |---|---|
 | Fixed addresses: a VM's `mac` and `ip` reserved in DHCP (built) | spawnah serves DHCP, so a reservation is a pool entry. A reservation must lie inside the network's subnet and is taken out of the dynamic pool. The network reads reservations from the VMs' units, so there is still no state file |
 | Credentials from files, by name (built) | vmspawn's `--load-credential`. The value is never on a command line or in plan output |
-| Ephemeral root: every boot starts from the pristine image | vmspawn's `--ephemeral`, with the unit restarting on a clean exit |
+| Ephemeral root: every boot starts from the pristine image (built) | vmspawn's `--ephemeral`, with the unit restarting on a clean exit |
 | One persistent data disk per VM, kept across rebuilds | vmspawn's `--bind-volume`, which `--ephemeral` accepts. `destroy` says it is deleted |
 | Private images: an auth file for pulling (built) | podman's `--authfile` |
 | bootc install options: filesystem, composefs, boot loader, kernel arguments | Arguments to `bootc install` |
@@ -60,6 +60,9 @@ In scope, not needed yet.
 | Pruning cached base disks | Must count every user of a disk by asking the units, never by inferring from files |
 | Per-VM address protection on a network | Rules that tie each VM's tap to its MAC and leased address, so one guest cannot take another's |
 | Restoring a network's rules when something else flushes them | Today the unit must be restarted |
+| Removing what a killed vmspawn leaves in `/var/tmp` | Its copy of the VM's credentials stays there until something clears it |
+| A limit on how much an ephemeral VM may write | Its throwaway layer grows with the guest's writes, up to the disk's size |
+| Ephemeral VMs sharing one disk instead of a copy each | vmspawn allows it; needs base-disk pruning to know about them first |
 | BIOS guests | vmspawn has `--firmware=bios`; untested |
 | Using an existing qcow2 disk | vmspawn reads qcow2; adopting a disk spawnah did not build needs its own rules |
 | Secure Boot with the operator's own keys | A firmware-variables template per VM, holding those keys. The firmware itself stays the host's |

@@ -12,6 +12,8 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -143,6 +145,7 @@ func internalTapAttach(_ env, fs *flag.FlagSet, args []string) error {
 func internalVMPowerOff(_ env, fs *flag.FlagSet, args []string) error {
 	machine := fs.String("machine", "", "machine name")
 	timeout := fs.Duration("timeout", 90*time.Second, "how long to wait for the guest to shut down")
+	runtime := fs.String("runtime", "", "where an ephemeral VM's systemd-vmspawn keeps its machine directory")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -151,7 +154,13 @@ func internalVMPowerOff(_ env, fs *flag.FlagSet, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
-	return vmctl.PowerOff(ctx, vmctl.RuntimeDir, *machine)
+	// The VM being stopped may have been started by the unit as it was
+	// before `ephemeral` changed, so both places are tried.
+	dirs := []string{vmctl.RuntimeDir}
+	if *runtime != "" {
+		dirs = append(dirs, *runtime)
+	}
+	return vmctl.PowerOff(ctx, *machine, dirs...)
 }
 
 // exitCode carries a child's exit status out as spawnah's own.
@@ -163,6 +172,7 @@ func (c exitCode) Error() string { return fmt.Sprintf("exit status %d", int(c)) 
 // its own and serves that terminal for `spawnah console`.
 func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 	socket := fs.String("socket", "", "unix socket to serve the console on")
+	runtime := fs.String("runtime", "", "where systemd-vmspawn makes its machine directory, instead of under /run")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -170,11 +180,30 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 		return fmt.Errorf("--socket and a command are required")
 	}
 	// The unit's RuntimeDirectory= is for the console socket. vmspawn would
-	// take $RUNTIME_DIRECTORY as its own too and put its control socket there
+	// take $RUNTIME_DIRECTORY as the place for its own too and put its control socket there
 	// instead of under /run/systemd/vmspawn, where vm-poweroff looks for it:
-	// the VM would then be killed at stop instead of shut down.
+	// the VM would then be killed at stop instead of shut down. So vmspawn
+	// gets the variable only when the unit names a directory for it, and
+	// vm-poweroff is given the same one.
 	if err := os.Unsetenv("RUNTIME_DIRECTORY"); err != nil {
 		return err
+	}
+	if *runtime != "" {
+		// The directory is emptied, so it has to be one spawnah made for the
+		// purpose and nothing a mistaken unit could name.
+		if !strings.HasPrefix(*runtime, resource.DataDir+"/") || filepath.Base(*runtime) != "run" || filepath.Clean(*runtime) != *runtime {
+			return fmt.Errorf("--runtime %s: not a VM's run directory under %s", *runtime, resource.DataDir)
+		}
+		// What a vmspawn that was killed left here is of no use to this one.
+		if err := os.RemoveAll(*runtime); err != nil { //nolint:gosec // checked above
+			return err
+		}
+		if err := os.MkdirAll(*runtime, 0o700); err != nil { //nolint:gosec // checked above
+			return err
+		}
+		if err := os.Setenv("RUNTIME_DIRECTORY", *runtime); err != nil {
+			return err
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()

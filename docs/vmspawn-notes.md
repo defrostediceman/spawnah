@@ -33,7 +33,7 @@ Checked by hand on Fedora 45, systemd 262.1, bootc 1.17.1, with `quay.io/fedora/
 
 ## Runtime directory
 
-- With `RuntimeDirectory=` on its unit, vmspawn takes `$RUNTIME_DIRECTORY` as its own runtime directory and puts its control socket there instead of under `/run/systemd/vmspawn/<machine>`. spawnah clears the variable before starting vmspawn, so the socket stays where the power-off expects it.
+- With `RuntimeDirectory=` on its unit, vmspawn takes `$RUNTIME_DIRECTORY` as the parent of its own runtime directory and puts its control socket in `<machine>/control` under it instead of under `/run/systemd/vmspawn`. spawnah clears the variable before starting vmspawn, so the socket stays where the power-off expects it, except for an ephemeral VM (below).
 
 ## Secure Boot
 
@@ -67,8 +67,15 @@ The cache key is in use; noticing a moved tag and the auth file are planned. Mea
 
 ## Ephemeral root with a persistent data disk
 
-Planned, not built. Measured on systemd 262.1 with a Fedora Cloud Base 45 image.
+The ephemeral root is built; the data disk is planned. Measured on systemd 262.1 with Fedora Cloud Base 45, CentOS Stream 10 bootc and fedora-bootc 45 images.
 
+- `--ephemeral` puts a throwaway layer over `--image` and never writes the image: its content and modification time are unchanged after any run. Two VMs can run from one image file at once.
+- The layer is an unlinked file in vmspawn's runtime directory, which is `/run/systemd/vmspawn/<machine>` and so in memory: a guest that wrote 1 GiB took 1 GiB of a host with no swap. There is no flag for another place, but vmspawn takes `$RUNTIME_DIRECTORY` as the parent of that directory. spawnah sets it to `run` in the VM's own directory, and looks for the control socket there too.
+- The layer's space is returned when vmspawn exits, however it exits. A vmspawn that is killed leaves the rest of its runtime directory, and its copy of the credentials under `/var/tmp/vmspawn-smbios-*`. spawnah empties the runtime directory at the next start; the copy under `/var/tmp` stays.
+- A guest that powers off makes vmspawn exit 0. A guest that reboots, or panics with `kernel.panic` set, restarts inside the same vmspawn and keeps the layer: only a new vmspawn gives a new root.
+- With `Restart=always` a guest that powers off 30 seconds after boot is restarted for ever; systemd's start limit (5 starts in 10 seconds) only catches a vmspawn that fails at once.
+- TPM state (`--tpm-state=`) and firmware variables (`--efi-nvram-state=`) persist across ephemeral boots.
+- Without `--keep-unit` QEMU moves itself into `machine.slice/machine-<name>.scope`, and a limit on the VM's unit does not cover the guest. With it, as spawnah runs vmspawn, QEMU stays in the unit's control group.
 - `--ephemeral` refuses `--extra-drive=`, but works with `--bind-volume=fs:NAME`. The root is overlaid and discarded at exit; the volume is attached raw, without an overlay, and is there from early boot, so the guest's fstab can use it.
 - The `fs` storage provider is socket-activated and serves `/var/lib/storage/NAME.volume`, which may be a file, a directory or a symlink to either.
 - Pass `:read-only=no` (`--bind-volume=fs:NAME::read-only=no`). With the default, a volume the provider cannot write to (SELinux denies it for files outside `var_lib_t`) is attached read-only without an error and the guest's writes are lost.
@@ -96,3 +103,4 @@ Two things to keep true:
 
 - The firmware variables file carries the Secure Boot mode. A disk first booted with Secure Boot off and then started with it on reuses the old file and comes up in setup mode. spawnah names the file by mode; a mode change must never reuse the other mode's file.
 - `bootc install` with `--pid=host` runs podman against the host's default image store. A separate store needs `CONTAINERS_STORAGE_CONF` pointing at a file that sets `graphroot` and `runroot`. This matters only if spawnah ever keeps its own store.
+- SSH over vsock (`ssh root@machine/NAME`) is refused on fedora-bootc 45, whose SELinux policy stops the guest's vsock listener; it works on the CentOS Stream 10 and AlmaLinux 10 images.

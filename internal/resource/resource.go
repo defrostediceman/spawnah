@@ -81,6 +81,7 @@ type VM struct {
 	// setting existed keep their hash.
 	ConsoleAutologin bool `json:"console_autologin,omitempty"`
 	RebootOnPanic    bool `json:"reboot_on_panic,omitempty"`
+	Ephemeral        bool `json:"ephemeral,omitempty"`
 	// Credentials maps a credential's name to the host file it is loaded
 	// from at each start. Values never appear here.
 	Credentials map[string]string `json:"credentials,omitempty"`
@@ -128,6 +129,12 @@ func VMDir(project, name string) string {
 	return filepath.Join(ProjectDir(project), "vms", name)
 }
 
+// OverlayDir is where an ephemeral VM's throwaway writes are kept while it
+// runs.
+func OverlayDir(project, name string) string {
+	return filepath.Join(VMDir(project, name), "run")
+}
+
 // LeaseFile is where a network's DHCP leases are kept.
 func LeaseFile(project, network string) string {
 	return filepath.Join(ProjectDir(project), "nets", network, "leases.json")
@@ -173,6 +180,7 @@ func FromConfig(c *config.Config) []Resource {
 
 			ConsoleAutologin: v.Inject.ConsoleAutologin,
 			RebootOnPanic:    v.Inject.RebootOnPanic,
+			Ephemeral:        v.Ephemeral,
 			Credentials:      v.Inject.Credentials,
 		}
 		if len(v.Networks) > 0 {

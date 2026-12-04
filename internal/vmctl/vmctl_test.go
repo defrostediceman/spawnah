@@ -20,11 +20,10 @@ import (
 func fakeVM(t *testing.T, reply string, exitAfter bool) (runtimeDir string, got chan string) {
 	t.Helper()
 	runtimeDir = t.TempDir()
-	dir := filepath.Join(runtimeDir, "lab-web")
-	if err := os.Mkdir(dir, 0o755); err != nil {
+	if err := os.Mkdir(filepath.Join(runtimeDir, "lab-web"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	socket := filepath.Join(dir, "control")
+	socket := SocketPath(runtimeDir, "lab-web")
 	ln, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)
@@ -53,7 +52,8 @@ func TestPowerOff(t *testing.T) {
 	dir, got := fakeVM(t, `{"parameters":{}}`, true)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := PowerOff(ctx, dir, "lab-web"); err != nil {
+	// Found in the second place looked, as after `ephemeral` is toggled.
+	if err := PowerOff(ctx, "lab-web", t.TempDir(), dir); err != nil {
 		t.Fatal(err)
 	}
 	if req := <-got; req != `{"method":"io.systemd.MachineInstance.PowerOff","parameters":{}}` {
@@ -62,7 +62,7 @@ func TestPowerOff(t *testing.T) {
 }
 
 func TestPowerOffNotRunning(t *testing.T) {
-	if err := PowerOff(context.Background(), t.TempDir(), "lab-web"); err != nil {
+	if err := PowerOff(context.Background(), "lab-web", t.TempDir(), t.TempDir()); err != nil {
 		t.Errorf("machine that is not running: %v", err)
 	}
 }
@@ -71,7 +71,7 @@ func TestPowerOffError(t *testing.T) {
 	dir, _ := fakeVM(t, `{"error":"io.systemd.MachineInstance.NotSupported","parameters":{}}`, false)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	err := PowerOff(ctx, dir, "lab-web")
+	err := PowerOff(ctx, "lab-web", dir)
 	if err == nil || !strings.Contains(err.Error(), "NotSupported") {
 		t.Errorf("err = %v", err)
 	}
@@ -81,7 +81,7 @@ func TestPowerOffTimesOut(t *testing.T) {
 	dir, _ := fakeVM(t, `{"parameters":{}}`, false) // accepts, never exits
 	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
 	defer cancel()
-	err := PowerOff(ctx, dir, "lab-web")
+	err := PowerOff(ctx, "lab-web", dir)
 	if err == nil || !strings.Contains(err.Error(), "did not power off") {
 		t.Errorf("err = %v", err)
 	}
