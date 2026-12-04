@@ -23,7 +23,11 @@ type Config struct {
 	NAT bool
 	// LeaseFile is where DHCP leases are kept.
 	LeaseFile string
-	Logf      func(format string, args ...any)
+	// Reserved returns the addresses kept for particular clients, by MAC.
+	// It is asked again from time to time, so it may change while serving.
+	// When it fails, the last list it gave stays in force.
+	Reserved func() (map[string]netip.Addr, error)
+	Logf     func(format string, args ...any)
 }
 
 func (c Config) validate() error {
@@ -49,6 +53,7 @@ func Run(ctx context.Context, c Config) error {
 	if err != nil {
 		return err
 	}
+	pool.reserved = c.Reserved
 
 	if err := subnetFree(c.Bridge, c.Subnet); err != nil {
 		return err

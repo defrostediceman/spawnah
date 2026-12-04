@@ -8,6 +8,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -329,6 +330,17 @@ func confirm(e env, actions []plan.Action, yes bool) bool {
 func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error) {
 	w := tabwriter.NewWriter(e.stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "RESOURCE\tSTATE\tADDRESS")
+	// A running VM has the MAC its unit was installed with, which is not
+	// the spec's if that was edited since.
+	installed := map[string]string{}
+	if existing, err := host.Discover(e.unitDir, cfg.Project); err == nil {
+		for _, x := range existing {
+			var vm resource.VM
+			if x.Kind == resource.KindVM && json.Unmarshal([]byte(x.Spec), &vm) == nil {
+				installed[x.Name] = vm.MAC
+			}
+		}
+	}
 	for _, r := range resource.FromConfig(cfg) {
 		st := "absent"
 		if _, err := os.Stat(unit.Path(r.Project, r.Kind, r.Name, unit.Options{UnitDir: e.unitDir})); err == nil {
@@ -340,7 +352,7 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 			addr = r.Network.Subnet.String()
 		case st == "active" && r.VM.Network != "":
 			addr = "no lease yet"
-			if ip := vmAddress(r); ip != "" {
+			if ip := vmAddress(r, installed[r.Name]); ip != "" {
 				addr = ip
 			}
 		}
@@ -411,22 +423,16 @@ func vmNames(cfg *config.Config) []string {
 	return names
 }
 
-// vmAddress is the address the VM's network leased to it, found by the MAC
-// the bridge sees behind the VM's tap. Empty if it has none yet.
-func vmAddress(r resource.Resource) string {
-	macs, err := network.GuestMACs(unit.TapName(r.VM.Machine))
-	if err != nil {
-		return ""
-	}
+// vmAddress is the address the VM's network leased to its network card.
+// Empty if it has none yet.
+func vmAddress(r resource.Resource, mac string) string {
 	leases, err := network.ReadLeases(resource.LeaseFile(r.Project, r.VM.Network))
 	if err != nil {
 		return ""
 	}
 	for _, l := range leases {
-		for _, mac := range macs {
-			if l.MAC == mac {
-				return l.IP.String()
-			}
+		if l.MAC == mac {
+			return l.IP.String()
 		}
 	}
 	return ""

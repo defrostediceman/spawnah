@@ -78,7 +78,8 @@ func TestNetworkUnit(t *testing.T) {
 		"Type=notify",
 		"RestartMode=direct",
 		"ExecStart=/usr/local/bin/spawnah internal netd --bridge "+lan.Network.Bridge+
-			" --subnet 10.50.0.0/24 --mode nat --leases /var/lib/spawnah/lab/nets/lan/leases.json",
+			" --subnet 10.50.0.0/24 --mode nat --leases /var/lib/spawnah/lab/nets/lan/leases.json"+
+			" --units "+o.UnitDir+" --project lab --network lan\n",
 		"[X-Spawnah]\nProject=lab\nKind=net\nName=lan\nHash="+lan.Hash+"\n")
 
 	wantAll(t, "isolated", Render(rs["network.dmz"], o).Content, "--mode isolated")
@@ -92,6 +93,7 @@ func TestVMUnit(t *testing.T) {
 	wantAll(t, "service", Render(web, o).Content,
 		"Requires=spawnah-lab-net-lan.service\nAfter=spawnah-lab-net-lan.service",
 		"RuntimeDirectory=spawnah/lab-web\n",
+		"Environment=SYSTEMD_VMSPAWN_NETWORK_MAC="+web.VM.MAC+"\n",
 		"ExecStart=/usr/local/bin/spawnah internal vm-run --socket /run/spawnah/lab-web/console -- "+
 			"/usr/bin/systemd-vmspawn --machine=lab-web --image="+dir+"/disk.raw --cpus=2 --ram=4294967296 --console=interactive --keep-unit --network-tap --tpm=yes --tpm-state="+dir+"/tpm --secure-boot=no --efi-nvram-state="+dir+"/efi-vars",
 		"--load-credential=systemd.unit-dropin.serial-getty@hvc0.service:"+dir+"/creds/systemd.unit-dropin.serial-getty@hvc0.service",

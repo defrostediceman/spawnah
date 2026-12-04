@@ -23,7 +23,7 @@ import (
 // VM's disk be rebuilt, losing its data: do that only when existing disks
 // cannot be used any more.
 const (
-	schema     = "1"
+	schema     = "2"
 	diskSchema = "1"
 )
 
@@ -61,13 +61,18 @@ type Network struct {
 }
 
 type VM struct {
-	Machine     string   `json:"machine"`
-	Image       string   `json:"image"`
-	CPUs        int      `json:"cpus"`
-	Memory      uint64   `json:"memory"`
-	Disk        uint64   `json:"disk"`
-	Network     string   `json:"network,omitempty"`
-	Bridge      string   `json:"bridge,omitempty"`
+	Machine string `json:"machine"`
+	Image   string `json:"image"`
+	CPUs    int    `json:"cpus"`
+	Memory  uint64 `json:"memory"`
+	Disk    uint64 `json:"disk"`
+	Network string `json:"network,omitempty"`
+	Bridge  string `json:"bridge,omitempty"`
+	// MAC is set for every VM on a network: the spec's, or one derived from
+	// the project and VM names. IP is the address reserved for it, if the
+	// spec has one.
+	MAC         string   `json:"mac,omitempty"`
+	IP          string   `json:"ip,omitempty"`
 	TPM         bool     `json:"tpm"`
 	SecureBoot  bool     `json:"secure_boot"`
 	Hostname    string   `json:"hostname,omitempty"`
@@ -169,6 +174,8 @@ func FromConfig(c *config.Config) []Resource {
 		if len(v.Networks) > 0 {
 			spec.Network = v.Networks[0]
 			spec.Bridge = BridgeName(c.Project, spec.Network)
+			spec.MAC = v.MAC
+			spec.IP = v.IP
 		}
 		out = append(out, Resource{
 			Project: c.Project, Kind: KindVM, Name: name,
