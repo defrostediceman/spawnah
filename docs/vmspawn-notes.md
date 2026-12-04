@@ -16,6 +16,7 @@ Checked by hand on Fedora 45, systemd 262.1, bootc 1.17.1, with `quay.io/fedora/
 - `--tpm=yes --tpm-state=<dir>` starts swtpm with state in `<dir>`; the guest sees `/dev/tpm0` and the state survives restarts.
 - `--load-credential=ssh.authorized_keys.root:<file>` gives working root SSH on fedora-bootc with no change to the disk.
 - `--load-credential=system.hostname:<file>` sets the hostname, but only if the file has no trailing newline; with one, systemd logs the hostname as invalid and ignores it.
+- vmspawn 262.1 copies the credentials of a VM into one directory under `/var/tmp`, mode 0700, and gives QEMU the path of each (`-smbios type=11,path=...`). The values are not on QEMU's command line, and the directory is removed when the VM stops.
 
 ## Console
 

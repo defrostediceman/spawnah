@@ -79,6 +79,10 @@ type Inject struct {
 	// Off, a guest that panics does whatever its image says, which is
 	// usually to hang: the VM then stays running and unreachable.
 	RebootOnPanic bool `toml:"reboot_on_panic"`
+	// Credentials maps a systemd credential's name to the host file that
+	// holds its value. The file is read each time the VM starts and its
+	// content never passes through spawnah. Load makes the paths absolute.
+	Credentials map[string]string `toml:"credentials"`
 }
 
 var (
@@ -86,7 +90,16 @@ var (
 	projectRe  = regexp.MustCompile(`^[a-z][a-z0-9]{0,23}$`)
 	hostnameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	sshKeyRe   = regexp.MustCompile(`^(ssh-|ecdsa-|sk-)\S+ \S+`)
+	credRe     = regexp.MustCompile(`^[A-Za-z0-9_@][A-Za-z0-9._@-]{0,127}$`)
 )
+
+// ownCredentials are the credentials spawnah sets itself from other keys.
+var ownCredentials = map[string]string{
+	"ssh.authorized_keys.root": "inject.root_ssh_keys",
+	"system.hostname":          "inject.hostname",
+	"sysctl.extra":             "inject.reboot_on_panic",
+	"systemd.unit-dropin.serial-getty@hvc0.service": "inject.console_autologin",
+}
 
 // nameRule says what nameRe allows, for error messages.
 const nameRule = `must start with a letter and use only a-z, 0-9 and "-", at most 24 characters`
@@ -280,7 +293,62 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 		keys = append(keys, key)
 	}
 	v.Inject.RootSSHKeys = keys
+	for _, name := range sortedKeys(v.Inject.Credentials) {
+		path, err := resolveCredential(name, v.Inject.Credentials[name], baseDir)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("inject.credentials: %w", err))
+			continue
+		}
+		v.Inject.Credentials[name] = path
+	}
 	return errs
+}
+
+var vmspawnCredentials = map[string]bool{
+	"ssh.ephemeral-authorized_keys-all":       true,
+	"systemd.unit-dropin.sshd-vsock@.service": true,
+}
+
+// resolveCredential checks a credential's name and returns the absolute path
+// of its file. Whether the file is there is for `up` to find out: one that
+// has gone must not stop `down` or `destroy`.
+func resolveCredential(name, entry, baseDir string) (string, error) {
+	if !credRe.MatchString(name) {
+		return "", fmt.Errorf(`%q: a name uses only letters, digits, ".", "_", "@" and "-", does not start with "." or "-" and has at most 128 characters`, name)
+	}
+	if key, ok := ownCredentials[name]; ok {
+		return "", fmt.Errorf("%q: spawnah sets this one itself, from %s", name, key)
+	}
+	// vmspawn passes settings of its own to every guest, and does not start
+	// a VM given one of them twice.
+	if strings.HasPrefix(name, "vmm.") || vmspawnCredentials[name] {
+		return "", fmt.Errorf("%q: systemd-vmspawn sets this one itself", name)
+	}
+	if entry == "" {
+		return "", fmt.Errorf("%q: needs the path of a file", name)
+	}
+	path, err := expandHome(entry)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(baseDir, path)
+	}
+	if path, err = filepath.Abs(path); err != nil {
+		return "", err
+	}
+	// The path is one of the VM's settings, so a spec reached through a
+	// symlink (/home for /var/home, say) must give the same one, or the plan
+	// shows a change. The file's own name is kept: a link there is the
+	// writer's to repoint.
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
+		path = filepath.Join(dir, filepath.Base(path))
+	}
+	// The path goes on a unit's command line as it is.
+	if strings.ContainsFunc(path, func(r rune) bool { return r < ' ' || r == 0x7f }) {
+		return "", fmt.Errorf("%q: the path contains a control character", name)
+	}
+	return path, nil
 }
 
 // validateIP checks a fixed address against the network the VM is on.

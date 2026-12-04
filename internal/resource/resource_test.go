@@ -152,3 +152,12 @@ func disk0(r Resource) any {
 		Disk  uint64
 	}{r.VM.Image, r.VM.Disk}
 }
+
+func TestNoCredentialsKeepsHash(t *testing.T) {
+	plain := load(t, spec)[2]
+	for _, extra := range []string{"\n[vm.web.inject.credentials]\n", "\n[vm.web.inject]\ncredentials = {}\n"} {
+		if got := load(t, spec+extra)[2]; got.Hash != plain.Hash {
+			t.Errorf("%q: hash %s; want %s", extra, got.Hash, plain.Hash)
+		}
+	}
+}

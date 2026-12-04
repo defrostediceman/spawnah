@@ -154,3 +154,44 @@ func TestQuoteArgs(t *testing.T) {
 		}
 	}
 }
+
+func TestSpecCredentials(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"b token", "a"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("SECRET"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := config.Parse(`project = "lab"
+[vm.web]
+image = "x"
+[vm.web.inject.credentials]
+"runner.token" = "b token"
+"app.key" = "a"
+`, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := resource.FromConfig(c)[0]
+	content := Render(r, opts(t)).Content
+	first := "--load-credential=app.key:" + filepath.Join(dir, "a")
+	second := `"--load-credential=runner.token:` + filepath.Join(dir, "b token") + `"`
+	i, j := strings.Index(content, first), strings.Index(content, second)
+	if i < 0 || j < i {
+		t.Errorf("want %s then %s in:\n%s", first, second, content)
+	}
+	if strings.Contains(content, "SECRET") {
+		t.Errorf("a credential's value is in the unit:\n%s", content)
+	}
+}
+
+// config refuses the credentials spawnah sets itself by a list of its own,
+// since it cannot import this package.
+func TestOwnCredentialsRefused(t *testing.T) {
+	for _, name := range []string{CredSSHKeys, CredHostname, CredConsole, CredSysctl} {
+		_, err := config.Parse("project = \"lab\"\n[vm.web]\nimage = \"x\"\n[vm.web.inject.credentials]\n\""+name+"\" = \"/etc/hostname\"\n", t.TempDir())
+		if err == nil || !strings.Contains(err.Error(), "spawnah sets this one itself") {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}
