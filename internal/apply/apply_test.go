@@ -395,3 +395,29 @@ func TestApplyStopsAtFirstFailure(t *testing.T) {
 		t.Error("carried on to the vm after its network failed")
 	}
 }
+
+func TestMissingCredentialFileStopsBeforeAnyChange(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	token := filepath.Join(t.TempDir(), "token")
+	withCred := spec + "[vm.web.inject.credentials]\n\"runner.token\" = \"" + token + "\"\n"
+
+	c, err := config.Parse(withCred, t.TempDir())
+	if err != nil {
+		t.Fatalf("a credential file that is not there must not fail the spec: %v", err)
+	}
+	actions := plan.Diff(resource.FromConfig(c), f.existing())
+	f.sd.calls = nil
+	err = f.a.Apply(context.Background(), actions)
+	if err == nil || !strings.Contains(err.Error(), "runner.token") || len(f.sd.calls) != 0 {
+		t.Fatalf("err = %v, systemd calls = %q", err, f.sd.calls)
+	}
+
+	if err := os.WriteFile(token, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.converge(withCred)
+	if !strings.Contains(read(t, filepath.Join(f.unitDir, "spawnah-lab-vm-web.service")), "--load-credential=runner.token:"+token) {
+		t.Error("the unit does not load the credential")
+	}
+}

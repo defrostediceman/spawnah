@@ -9,6 +9,7 @@ package unit
 import (
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/defrostediceman/spawnah/internal/console"
@@ -204,6 +205,17 @@ func VMSpawnArgs(v *resource.VM, dir string) []string {
 	}
 	if v.Hostname != "" {
 		args = append(args, "--load-credential="+CredHostname+":"+filepath.Join(creds, CredHostname))
+	}
+	// The spec's own credentials are loaded from where they are: vmspawn
+	// reads the file at each start and hands it to QEMU as a file, so the
+	// value is never on a command line.
+	names := make([]string, 0, len(v.Credentials))
+	for name := range v.Credentials {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		args = append(args, "--load-credential="+name+":"+v.Credentials[name])
 	}
 	return args
 }

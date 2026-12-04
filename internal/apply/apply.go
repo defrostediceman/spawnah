@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/defrostediceman/spawnah/internal/hint"
@@ -66,6 +67,13 @@ func verb(op plan.Op) string {
 }
 
 func (a *Applier) one(ctx context.Context, act plan.Action) error {
+	// Before anything is stopped or removed: a VM that could not start again
+	// is better left running as it was.
+	if act.Desired != nil && act.Desired.Kind == resource.KindVM {
+		if err := checkCredentials(act.Desired.VM); err != nil {
+			return err
+		}
+	}
 	switch act.Op {
 	case plan.Delete:
 		return a.remove(ctx, *act.Existing)
@@ -131,6 +139,25 @@ func (a *Applier) start(ctx context.Context, name string, restart bool) error {
 		err = a.Systemd.Start(ctx, name)
 	}
 	return hint.Wrap(err, "see why with: journalctl -e -u %s", name)
+}
+
+// checkCredentials finds the spec's credential files. vmspawn reads them at
+// each start and does not start without one, which is better said here than
+// found in the journal.
+func checkCredentials(v *resource.VM) error {
+	names := make([]string, 0, len(v.Credentials))
+	for name := range v.Credentials {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		path := v.Credentials[name]
+		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+			return hint.Wrap(fmt.Errorf("credential %q: %s is not a file that is there", name, path),
+				"create it, or take the credential out of the spec")
+		}
+	}
+	return nil
 }
 
 // prepareVM makes sure the VM's disk exists and its credential files match
