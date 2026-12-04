@@ -1,0 +1,102 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const testKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTests test@example"
+
+func TestParseSize(t *testing.T) {
+	good := map[string]Size{"512M": 512 * MiB, "4G": 4 * GiB, "1T": TiB, "1024": 1024, "8k": 8 * KiB}
+	for in, want := range good {
+		got, err := ParseSize(in)
+		if err != nil || got != want {
+			t.Errorf("ParseSize(%q) = %d, %v; want %d", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "G", "4GB", "-1G", "1.5G", "99999999999T"} {
+		if _, err := ParseSize(in); err == nil {
+			t.Errorf("ParseSize(%q): want error", in)
+		}
+	}
+	if s := (4 * GiB).String(); s != "4G" {
+		t.Errorf("String() = %q", s)
+	}
+}
+
+func TestParseValid(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "id.pub"), []byte(testKey+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Parse(`
+project = "lab"
+
+[network.lan]
+subnet = "10.50.0.0/24"
+
+[vm.web]
+image = "quay.io/fedora/fedora-bootc:45"
+memory = "4G"
+networks = ["lan"]
+tpm = true
+
+[vm.web.inject]
+hostname = "web"
+root_ssh_keys = ["id.pub", "`+testKey+`"]
+`, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Networks["lan"].Mode; got != ModeNAT {
+		t.Errorf("default mode = %q", got)
+	}
+	v := c.VMs["web"]
+	if v.CPUs != 1 || v.Memory != 4*GiB || v.Disk != 10*GiB {
+		t.Errorf("defaults: cpus=%d memory=%s disk=%s", v.CPUs, v.Memory, v.Disk)
+	}
+	if len(v.Inject.RootSSHKeys) != 2 || v.Inject.RootSSHKeys[0] != testKey {
+		t.Errorf("keys = %q", v.Inject.RootSSHKeys)
+	}
+}
+
+func TestParseErrors(t *testing.T) {
+	cases := map[string]struct{ toml, want string }{
+		"unknown key":     {`project="lab"` + "\n" + `bogus = 1`, `unknown key "bogus"`},
+		"bad project":     {`project="Lab"`, "project"},
+		"bad mode":        {`project="lab"` + "\n[network.a]\nmode=\"bridge\"\nsubnet=\"10.0.0.0/24\"", "mode"},
+		"host bits":       {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.5/24\"", "host bits set"},
+		"ipv6":            {`project="lab"` + "\n[network.a]\nsubnet=\"fd00::/64\"", "only IPv4"},
+		"overlap":         {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/16\"\n[network.b]\nsubnet=\"10.0.5.0/24\"", "overlap"},
+		"no image":        {`project="lab"` + "\n[vm.a]\ncpus=1", "image is required"},
+		"missing network": {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nnetworks=[\"nope\"]", "not a defined network"},
+		"two networks":    {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[network.b]\nsubnet=\"10.1.0.0/24\"\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\",\"b\"]", "only one network"},
+		"small disk":      {`project="lab"` + "\n[vm.a]\nimage=\"x\"\ndisk=\"1G\"", "at least 4G"},
+		"bad size":        {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nmemory=\"lots\"", "invalid size"},
+		"missing key":     {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject]\nroot_ssh_keys=[\"nope.pub\"]", "nope.pub"},
+		"bad hostname":    {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject]\nhostname=\"Bad_Host\"", "not a valid hostname"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := Parse(tc.toml, t.TempDir())
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v; want containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseReportsAllErrors(t *testing.T) {
+	_, err := Parse(`project="lab"`+"\n[vm.a]\ndisk=\"1G\"\n[vm.b]\nimage=\"x\"\ncpus=-1", t.TempDir())
+	if err == nil {
+		t.Fatal("want error")
+	}
+	for _, want := range []string{"vm.a: image is required", "vm.a: disk", "vm.b: cpus"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("missing %q in:\n%v", want, err)
+		}
+	}
+}

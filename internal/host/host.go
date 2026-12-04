@@ -1,0 +1,107 @@
+// Package host finds the spawnah resources that already exist on this
+// machine. There is no state file: each generated unit records what it is in
+// an [X-Spawnah] section, which systemd ignores.
+package host
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/defrostediceman/spawnah/internal/resource"
+)
+
+const Section = "X-Spawnah"
+
+type Existing struct {
+	Project  string
+	Kind     resource.Kind
+	Name     string
+	Hash     string
+	DiskHash string
+	UnitPath string
+}
+
+func (e Existing) UnitName() string { return filepath.Base(e.UnitPath) }
+
+func (e Existing) ID() string {
+	return resource.Resource{Kind: e.Kind, Name: e.Name}.ID()
+}
+
+// Discover returns the project's resources found in unitDir, sorted by kind
+// then name.
+func Discover(unitDir, project string) ([]Existing, error) {
+	pattern := filepath.Join(unitDir, filepath.Base(resource.UnitGlob(project)))
+	paths, err := filepath.Glob(pattern)
+	if err != nil {
+		return nil, err
+	}
+	var out []Existing
+	for _, p := range paths {
+		e, err := readUnit(p)
+		if err != nil {
+			return nil, err
+		}
+		// The glob also matches "lab-b" units when asked for "lab".
+		if e.Project != project {
+			continue
+		}
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Kind != out[j].Kind {
+			return out[i].Kind < out[j].Kind
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out, nil
+}
+
+func readUnit(path string) (Existing, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return Existing{}, err
+	}
+	defer f.Close()
+
+	e := Existing{UnitPath: path}
+	in := false
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if strings.HasPrefix(line, "[") {
+			in = line == "["+Section+"]"
+			continue
+		}
+		if !in {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "Project":
+			e.Project = v
+		case "Kind":
+			e.Kind = resource.Kind(v)
+		case "Name":
+			e.Name = v
+		case "Hash":
+			e.Hash = v
+		case "DiskHash":
+			e.DiskHash = v
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return Existing{}, fmt.Errorf("%s: %w", path, err)
+	}
+	if e.Project == "" || e.Name == "" || (e.Kind != resource.KindNetwork && e.Kind != resource.KindVM) {
+		return Existing{}, fmt.Errorf("%s: missing or incomplete [%s] section; not created by spawnah?", path, Section)
+	}
+	return e, nil
+}

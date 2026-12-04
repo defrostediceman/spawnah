@@ -1,0 +1,17 @@
+project = "lab"
+
+[network.lan]
+mode   = "nat"
+subnet = "10.50.0.0/24"
+
+[vm.web]
+image    = "quay.io/fedora/fedora-bootc:45"
+cpus     = 2
+memory   = "4G"
+disk     = "20G"
+networks = ["lan"]
+tpm      = true
+
+[vm.web.inject]
+hostname      = "web"
+root_ssh_keys = ["~/.ssh/id_ed25519.pub"]

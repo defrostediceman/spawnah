@@ -1,0 +1,25 @@
+# systemd-vmspawn behaviour spawnah relies on
+
+Checked by hand on Fedora 45, systemd 262.1, bootc 1.17.1, with `quay.io/fedora/fedora-bootc:45`.
+
+## Disk build
+
+- `bootc install to-disk --via-loopback --generic-image --wipe <file>` fails on the stock Fedora image with "No install configuration found, and no filesystem specified". `--filesystem xfs` is required.
+- A 10G sparse disk takes about 2G of real space after install.
+
+## Running a VM as a service
+
+- `--keep-unit` reuses the service's unit instead of registering a new scope; `--console=headless` needs no TTY.
+- `--network-tap` creates a tap named `vt-<machine>`, down and with no master. The tap's own MAC changes on every start; the guest's NIC MAC is stable across restarts.
+- `--tpm=yes --tpm-state=<dir>` starts swtpm with state in `<dir>`; the guest sees `/dev/tpm0` and the state survives restarts.
+- `--load-credential=ssh.authorized_keys.root:<file>` gives working root SSH on fedora-bootc with no change to the disk.
+
+## Stopping
+
+- Stopping the unit (SIGTERM to vmspawn, with or without `KillMode=mixed`) hard-kills QEMU in well under a second. vmspawn first tries a guest shutdown over SSH on vsock, which fails on fedora-bootc 45: the guest's SELinux policy denies systemd listening on a vsock socket, so `sshd-vsock.socket` never starts.
+- A clean shutdown is available on vmspawn's varlink control socket, `/run/systemd/vmspawn/<machine>/control`: `io.systemd.MachineInstance.PowerOff`. The guest journal shows an orderly shutdown and the unit exits by itself. So VM units use an `ExecStop=` that calls it.
+- The same interface has `Terminate`, `Reboot`, `Pause`, `Resume`, `Describe`, and `AddStorage` / `RemoveStorage` / `ReplaceStorage` for attaching disks to a running VM.
+
+## Firewall
+
+- With firewalld running (default zone `public`), a hand-made bridge is in no zone and DHCP requests from the guest reach the bridge but are dropped before the DHCP server. Putting the bridge in the `trusted` zone fixes it.

@@ -1,0 +1,168 @@
+// Package resource turns a validated spec into the concrete things spawnah
+// manages on a host, with deterministic names and content hashes.
+package resource
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/netip"
+	"path/filepath"
+	"sort"
+
+	"github.com/defrostediceman/spawnah/internal/config"
+)
+
+// schema is mixed into every hash; bump it when the way a spec is realised on
+// the host changes, so existing resources show up as needing an update.
+const schema = "1"
+
+const (
+	DataDir = "/var/lib/spawnah"
+	UnitDir = "/etc/systemd/system"
+)
+
+type Kind string
+
+const (
+	KindNetwork Kind = "net"
+	KindVM      Kind = "vm"
+)
+
+type Resource struct {
+	Project string
+	Kind    Kind
+	Name    string
+
+	// Hash covers the whole spec. DiskHash (VMs only) covers what the disk is
+	// built from: when it changes the disk must be rebuilt.
+	Hash     string
+	DiskHash string
+
+	Network *Network
+	VM      *VM
+}
+
+type Network struct {
+	Bridge  string       `json:"bridge"`
+	Mode    string       `json:"mode"`
+	Subnet  netip.Prefix `json:"subnet"`
+	Gateway netip.Addr   `json:"gateway"`
+}
+
+type VM struct {
+	Machine     string   `json:"machine"`
+	Image       string   `json:"image"`
+	CPUs        int      `json:"cpus"`
+	Memory      uint64   `json:"memory"`
+	Disk        uint64   `json:"disk"`
+	Network     string   `json:"network,omitempty"`
+	Bridge      string   `json:"bridge,omitempty"`
+	TPM         bool     `json:"tpm"`
+	SecureBoot  bool     `json:"secure_boot"`
+	Hostname    string   `json:"hostname,omitempty"`
+	RootSSHKeys []string `json:"root_ssh_keys,omitempty"`
+}
+
+// ID is how a resource is addressed in plans, e.g. "vm.web".
+func (r Resource) ID() string {
+	kind := "network"
+	if r.Kind == KindVM {
+		kind = "vm"
+	}
+	return kind + "." + r.Name
+}
+
+func (r Resource) UnitName() string { return UnitName(r.Project, r.Kind, r.Name) }
+
+func UnitName(project string, kind Kind, name string) string {
+	return fmt.Sprintf("spawnah-%s-%s-%s.service", project, kind, name)
+}
+
+// UnitGlob matches every unit name a project could own. It can also match
+// units of a project whose name extends this one ("lab" vs "lab-b"), so
+// callers must check the Project recorded inside the unit.
+func UnitGlob(project string) string {
+	return filepath.Join(UnitDir, fmt.Sprintf("spawnah-%s-*.service", project))
+}
+
+func ProjectDir(project string) string { return filepath.Join(DataDir, project) }
+
+// VMDir holds a VM's disk, TPM state and credentials.
+func VMDir(project, name string) string {
+	return filepath.Join(ProjectDir(project), "vms", name)
+}
+
+// BridgeName is a stable interface name within the kernel's 15 character limit.
+func BridgeName(project, network string) string {
+	sum := sha256.Sum256([]byte(project + "/" + network))
+	return "sp-" + hex.EncodeToString(sum[:])[:10]
+}
+
+func MachineName(project, vm string) string { return project + "-" + vm }
+
+// FromConfig returns the desired resources, networks first, each kind sorted
+// by name. That is also a valid creation order.
+func FromConfig(c *config.Config) []Resource {
+	var out []Resource
+	for _, name := range sortedKeys(c.Networks) {
+		n := c.Networks[name]
+		spec := &Network{
+			Bridge:  BridgeName(c.Project, name),
+			Mode:    n.Mode,
+			Subnet:  n.Prefix,
+			Gateway: n.Prefix.Addr().Next(),
+		}
+		out = append(out, Resource{
+			Project: c.Project, Kind: KindNetwork, Name: name,
+			Hash: hash(spec), Network: spec,
+		})
+	}
+	for _, name := range sortedKeys(c.VMs) {
+		v := c.VMs[name]
+		spec := &VM{
+			Machine:     MachineName(c.Project, name),
+			Image:       v.Image,
+			CPUs:        v.CPUs,
+			Memory:      uint64(v.Memory),
+			Disk:        uint64(v.Disk),
+			TPM:         v.TPM,
+			SecureBoot:  v.SecureBoot,
+			Hostname:    v.Inject.Hostname,
+			RootSSHKeys: v.Inject.RootSSHKeys,
+		}
+		if len(v.Networks) > 0 {
+			spec.Network = v.Networks[0]
+			spec.Bridge = BridgeName(c.Project, spec.Network)
+		}
+		out = append(out, Resource{
+			Project: c.Project, Kind: KindVM, Name: name,
+			Hash: hash(spec),
+			DiskHash: hash(struct {
+				Image string
+				Disk  uint64
+			}{spec.Image, spec.Disk}),
+			VM: spec,
+		})
+	}
+	return out
+}
+
+func hash(v any) string {
+	data, err := json.Marshal(v)
+	if err != nil {
+		panic(err) // specs are plain data
+	}
+	sum := sha256.Sum256(append([]byte(schema+"\n"), data...))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}

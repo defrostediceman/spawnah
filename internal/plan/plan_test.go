@@ -1,0 +1,106 @@
+package plan
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+
+	"github.com/defrostediceman/spawnah/internal/host"
+	"github.com/defrostediceman/spawnah/internal/resource"
+)
+
+func net(name, hash string) resource.Resource {
+	return resource.Resource{Project: "lab", Kind: resource.KindNetwork, Name: name, Hash: hash}
+}
+
+func vm(name, hash, disk string) resource.Resource {
+	return resource.Resource{Project: "lab", Kind: resource.KindVM, Name: name, Hash: hash, DiskHash: disk}
+}
+
+func have(r resource.Resource) host.Existing {
+	return host.Existing{Project: r.Project, Kind: r.Kind, Name: r.Name, Hash: r.Hash, DiskHash: r.DiskHash}
+}
+
+func summarise(actions []Action) string {
+	var parts []string
+	for _, a := range actions {
+		parts = append(parts, symbols[a.Op]+a.ID())
+	}
+	return strings.Join(parts, " ")
+}
+
+func TestDiffNoChanges(t *testing.T) {
+	d := []resource.Resource{net("lan", "a"), vm("web", "b", "c")}
+	if got := Diff(d, []host.Existing{have(d[0]), have(d[1])}); len(got) != 0 {
+		t.Errorf("want no actions, got %s", summarise(got))
+	}
+}
+
+func TestDiffOpsAndOrder(t *testing.T) {
+	desired := []resource.Resource{
+		net("lan", "new"),             // hash changed -> update
+		net("dmz", "x"),               // new -> create
+		vm("web", "h2", "disk"),       // config changed, same disk -> update
+		vm("db", "h2", "disk2"),       // disk changed -> replace
+		vm("cache", "h", "d"),         // new -> create
+		vm("same", "same", "samedsk"), // unchanged
+	}
+	existing := []host.Existing{
+		have(net("lan", "old")),
+		have(net("gone", "x")),
+		have(vm("web", "h1", "disk")),
+		have(vm("db", "h1", "disk1")),
+		have(vm("old", "h", "d")),
+		have(vm("same", "same", "samedsk")),
+	}
+	got := summarise(Diff(desired, existing))
+	want := "-vm.old ~network.lan +network.dmz ~vm.web -/+vm.db +vm.cache -network.gone"
+	if got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
+
+func TestDestroyAll(t *testing.T) {
+	existing := []host.Existing{have(net("lan", "a")), have(vm("web", "b", "c"))}
+	if got, want := summarise(DestroyAll(existing)), "-vm.web -network.lan"; got != want {
+		t.Errorf("got %s; want %s", got, want)
+	}
+}
+
+func TestDestructive(t *testing.T) {
+	n, v := have(net("lan", "a")), have(vm("web", "b", "c"))
+	d := vm("web", "b2", "c2")
+	cases := []struct {
+		a    Action
+		want bool
+	}{
+		{Action{Op: Delete, Existing: &n}, false},
+		{Action{Op: Delete, Existing: &v}, true},
+		{Action{Op: Replace, Desired: &d, Existing: &v}, true},
+		{Action{Op: Update, Desired: &d, Existing: &v}, false},
+		{Action{Op: Create, Desired: &d}, false},
+	}
+	for _, c := range cases {
+		if got := c.a.Destructive(); got != c.want {
+			t.Errorf("%s%s: Destructive() = %v", symbols[c.a.Op], c.a.ID(), got)
+		}
+	}
+}
+
+func TestRender(t *testing.T) {
+	var buf bytes.Buffer
+	Render(&buf, nil)
+	if !strings.Contains(buf.String(), "No changes") {
+		t.Errorf("empty plan: %q", buf.String())
+	}
+
+	buf.Reset()
+	d := []resource.Resource{net("lan", "a"), vm("web", "b", "c")}
+	Render(&buf, Diff(d, nil))
+	out := buf.String()
+	for _, want := range []string{"+ network.lan  create", "+ vm.web       create", "Plan: 2 to create."} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
