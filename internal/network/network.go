@@ -61,19 +61,6 @@ func Run(ctx context.Context, c Config) error {
 	if err := applyFirewall(c.Bridge, c.Subnet, c.NAT); err != nil {
 		return err
 	}
-	fw, err := connectFirewalld()
-	if err != nil {
-		return err
-	}
-	defer fw.close()
-	if err := fw.trust(c.Bridge); err != nil {
-		return err
-	}
-	changes, err := fw.changes()
-	if err != nil {
-		return err
-	}
-
 	srv, err := newDHCPServer(pool, c.NAT, c.Logf).serve(c.Bridge)
 	if err != nil {
 		return fmt.Errorf("dhcp on %s: %w", c.Bridge, err)
@@ -85,26 +72,14 @@ func Run(ctx context.Context, c Config) error {
 		c.Logf("sd_notify: %v", err)
 	}
 
-	for {
-		select {
-		case <-ctx.Done():
-			_ = srv.Close()
-			fw.untrust(c.Bridge)
-			return Down(c.Bridge)
-		case <-changes:
-			if err := fw.trust(c.Bridge); err != nil {
-				c.Logf("%v", err)
-			}
-		}
-	}
+	<-ctx.Done()
+	_ = srv.Close()
+	return Down(c.Bridge)
 }
 
 // Down removes a network's firewall rules and bridge. It is safe to call for
 // a network that is already gone.
 func Down(bridge string) error {
-	fw, _ := connectFirewalld()
-	fw.untrust(bridge)
-	fw.close()
 	return errors.Join(removeFirewall(bridge), deleteBridge(bridge))
 }
 

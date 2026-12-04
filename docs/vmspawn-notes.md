@@ -22,4 +22,5 @@ Checked by hand on Fedora 45, systemd 262.1, bootc 1.17.1, with `quay.io/fedora/
 
 ## Firewall
 
-- With firewalld running (default zone `public`), a hand-made bridge is in no zone and DHCP requests from the guest reach the bridge but are dropped before the DHCP server. Putting the bridge in the `trusted` zone fixes it.
+- With firewalld running (default zone `public`), a hand-made bridge is in no zone, and DHCP requests from the guest reach the bridge but are dropped before a DHCP server listening on a UDP socket.
+- A packet socket on the bridge sees the requests before the packet filter does, so spawnah's DHCP server uses one and needs nothing from firewalld.

@@ -9,8 +9,8 @@ records what it is, and `plan` compares those with the spec.
 
 Networking needs nothing from the host but the kernel. spawnah creates each
 bridge over netlink, writes its NAT or isolation rules to an nftables table of
-its own and serves DHCP itself. When firewalld is running it puts the bridge in
-the `trusted` zone.
+its own and serves DHCP itself, on a packet socket that a host firewall cannot
+block.
 
 Status: early development. `plan` works; `up`, `down` and `destroy` do not exist yet.
 

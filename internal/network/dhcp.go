@@ -11,7 +11,10 @@ import (
 	"strings"
 
 	"github.com/insomniacslk/dhcp/dhcpv4"
+	"github.com/insomniacslk/dhcp/dhcpv4/nclient4"
 	"github.com/insomniacslk/dhcp/dhcpv4/server4"
+	"github.com/mdlayher/packet"
+	"golang.org/x/sys/unix"
 )
 
 // dhcpServer answers DHCP on one bridge from a Pool.
@@ -37,10 +40,58 @@ func newDHCPServer(pool *Pool, nat bool, logf func(string, ...any)) *dhcpServer 
 	return s
 }
 
-// serve listens on the bridge until the returned server is closed.
-func (s *dhcpServer) serve(bridge string) (*server4.Server, error) {
-	srv, err := server4.NewServer(bridge, &net.UDPAddr{IP: net.IPv4zero, Port: dhcpv4.ServerPort}, s.handle)
+// dhcpConn reads and writes DHCP as raw frames on the bridge.
+//
+// A packet socket sees frames before the host's packet filter does, so a host
+// firewall that drops DHCP on an interface it does not know (firewalld's
+// default zone does) cannot starve the guests of addresses, and spawnah needs
+// no arrangement with it. Requests are read whatever address they were sent
+// to; replies leave from the gateway address.
+type dhcpConn struct {
+	net.PacketConn // reads
+	out            net.PacketConn
+	// held keeps UDP port 67 bound on the gateway so the kernel does not
+	// answer a unicast renewal with "port unreachable". Nothing reads it.
+	held *net.UDPConn
+}
+
+func (c *dhcpConn) WriteTo(b []byte, addr net.Addr) (int, error) { return c.out.WriteTo(b, addr) }
+
+func (c *dhcpConn) Close() error {
+	if c.held != nil {
+		_ = c.held.Close()
+	}
+	return c.PacketConn.Close()
+}
+
+func newDHCPConn(bridge string, gateway net.IP) (*dhcpConn, error) {
+	ifc, err := net.InterfaceByName(bridge)
 	if err != nil {
+		return nil, err
+	}
+	raw, err := packet.Listen(ifc, packet.Datagram, unix.ETH_P_IP, nil)
+	if err != nil {
+		return nil, err
+	}
+	// Best effort: without it renewals still work, the client just also gets
+	// an ICMP error it ignores.
+	held, _ := net.ListenUDP("udp4", &net.UDPAddr{IP: gateway, Port: dhcpv4.ServerPort})
+	return &dhcpConn{
+		PacketConn: nclient4.NewBroadcastUDPConn(raw, &net.UDPAddr{Port: dhcpv4.ServerPort}),
+		out:        nclient4.NewBroadcastUDPConn(raw, &net.UDPAddr{IP: gateway, Port: dhcpv4.ServerPort}),
+		held:       held,
+	}, nil
+}
+
+// serve answers DHCP on the bridge until the returned server is closed.
+func (s *dhcpServer) serve(bridge string) (*server4.Server, error) {
+	conn, err := newDHCPConn(bridge, net.IP(s.pool.Gateway().AsSlice()))
+	if err != nil {
+		return nil, err
+	}
+	srv, err := server4.NewServer(bridge, nil, s.handle, server4.WithConn(conn))
+	if err != nil {
+		_ = conn.Close()
 		return nil, err
 	}
 	go func() { _ = srv.Serve() }()
@@ -52,12 +103,9 @@ func (s *dhcpServer) handle(conn net.PacketConn, _ net.Addr, req *dhcpv4.DHCPv4)
 	if resp == nil {
 		return
 	}
-	// A client without an address yet cannot be reached by unicast from a UDP
-	// socket (there is no ARP entry for it), so answer those by broadcast.
+	// Replies go out as broadcast frames: a client that has no address yet
+	// cannot be reached any other way, and one that has still hears them.
 	dst := &net.UDPAddr{IP: net.IPv4bcast, Port: dhcpv4.ClientPort}
-	if ci := req.ClientIPAddr; ci != nil && !ci.IsUnspecified() && resp.MessageType() == dhcpv4.MessageTypeAck {
-		dst.IP = ci
-	}
 	if _, err := conn.WriteTo(resp.ToBytes(), dst); err != nil {
 		s.logf("dhcp: reply to %s: %v", req.ClientHWAddr, err)
 	}
