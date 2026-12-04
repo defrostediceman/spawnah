@@ -17,9 +17,15 @@ import (
 	"github.com/defrostediceman/spawnah/internal/config"
 )
 
-// schema is mixed into every hash; bump it when the way a spec is realised on
-// the host changes, so existing resources show up as needing an update.
-const schema = "1"
+// schema is mixed into every resource's Hash; bump it when the way a spec is
+// realised on the host changes, so existing resources show up as needing an
+// update. diskSchema is mixed into DiskHash only, and bumping it makes every
+// VM's disk be rebuilt, losing its data: do that only when existing disks
+// cannot be used any more.
+const (
+	schema     = "1"
+	diskSchema = "1"
+)
 
 const (
 	DataDir = "/var/lib/spawnah"
@@ -124,7 +130,7 @@ func FromConfig(c *config.Config) []Resource {
 		}
 		out = append(out, Resource{
 			Project: c.Project, Kind: KindNetwork, Name: name,
-			Hash: hash(spec), Network: spec,
+			Hash: hash(schema, spec), Network: spec,
 		})
 	}
 	for _, name := range sortedKeys(c.VMs) {
@@ -146,8 +152,8 @@ func FromConfig(c *config.Config) []Resource {
 		}
 		out = append(out, Resource{
 			Project: c.Project, Kind: KindVM, Name: name,
-			Hash: hash(spec),
-			DiskHash: hash(struct {
+			Hash: hash(schema, spec),
+			DiskHash: hash(diskSchema, struct {
 				Image string
 				Disk  uint64
 			}{spec.Image, spec.Disk}),
@@ -157,12 +163,12 @@ func FromConfig(c *config.Config) []Resource {
 	return out
 }
 
-func hash(v any) string {
+func hash(version string, v any) string {
 	data, err := json.Marshal(v)
 	if err != nil {
 		panic(err) // specs are plain data
 	}
-	sum := sha256.Sum256(append([]byte(schema+"\n"), data...))
+	sum := sha256.Sum256(append([]byte(version+"\n"), data...))
 	return hex.EncodeToString(sum[:])[:16]
 }
 
