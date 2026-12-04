@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -16,7 +17,9 @@ import (
 
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/console"
+	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/network"
+	"github.com/defrostediceman/spawnah/internal/resource"
 	"github.com/defrostediceman/spawnah/internal/vmctl"
 )
 
@@ -60,6 +63,9 @@ func internalNetd(e env, fs *flag.FlagSet, args []string) error {
 	subnet := fs.String("subnet", "", "IPv4 subnet in CIDR form")
 	mode := fs.String("mode", config.ModeNAT, "nat or isolated")
 	leases := fs.String("leases", "", "DHCP lease file")
+	units := fs.String("units", "", "directory of the project's units, for reserved addresses")
+	project := fs.String("project", "", "project the network belongs to")
+	name := fs.String("network", "", "the network's name in its project")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -78,8 +84,34 @@ func internalNetd(e env, fs *flag.FlagSet, args []string) error {
 		Subnet:    prefix,
 		NAT:       *mode == config.ModeNAT,
 		LeaseFile: *leases,
+		Reserved:  func() (map[string]netip.Addr, error) { return reservedAddresses(*units, *project, *name) },
 		Logf:      func(format string, a ...any) { fmt.Fprintf(e.stderr, format+"\n", a...) },
 	})
+}
+
+// reservedAddresses returns the fixed addresses of the VMs on a network, read
+// from their units: what is installed is the record, as for everything else.
+func reservedAddresses(unitDir, project, name string) (map[string]netip.Addr, error) {
+	out := map[string]netip.Addr{}
+	if unitDir == "" || project == "" {
+		return out, nil
+	}
+	existing, err := host.Discover(unitDir, project)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range existing {
+		var vm resource.VM
+		if e.Kind != resource.KindVM || json.Unmarshal([]byte(e.Spec), &vm) != nil {
+			continue
+		}
+		ip, err := netip.ParseAddr(vm.IP)
+		if err != nil || vm.Network != name || vm.MAC == "" {
+			continue
+		}
+		out[vm.MAC] = ip
+	}
+	return out, nil
 }
 
 func internalNetDown(_ env, fs *flag.FlagSet, args []string) error {

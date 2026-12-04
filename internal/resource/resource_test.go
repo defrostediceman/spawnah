@@ -4,6 +4,7 @@
 package resource
 
 import (
+	"net"
 	"testing"
 
 	"github.com/defrostediceman/spawnah/internal/config"
@@ -65,6 +66,40 @@ func TestFromConfig(t *testing.T) {
 	}
 	if web.VM.Machine != "lab-web" {
 		t.Errorf("machine = %s", web.VM.Machine)
+	}
+}
+
+func TestVMAddresses(t *testing.T) {
+	// A VM on a network always has a MAC, the same one every time, so its
+	// lease can be found and an address reserved for it.
+	web := load(t, spec)[2].VM
+	mac, err := net.ParseMAC(web.MAC)
+	if err != nil || mac[0]&0x03 != 0x02 {
+		t.Fatalf("derived MAC %q is not a locally administered unicast address (%v)", web.MAC, err)
+	}
+	if again := load(t, spec)[2].VM.MAC; again != web.MAC {
+		t.Errorf("derived MAC changed: %s then %s", web.MAC, again)
+	}
+	two := load(t, spec+"[vm.db]\nimage = \"x\"\nnetworks = [\"lan\"]\n")
+	if two[2].VM.MAC == two[3].VM.MAC {
+		t.Error("two VMs derived the same MAC")
+	}
+
+	fixed := load(t, spec+"mac = \"52:54:00:AA:BB:CC\"\nip = \"10.50.0.10\"\n")[2]
+	if fixed.VM.MAC != "52:54:00:aa:bb:cc" || fixed.VM.IP != "10.50.0.10" {
+		t.Errorf("mac %q, ip %q", fixed.VM.MAC, fixed.VM.IP)
+	}
+	if fixed.Hash == load(t, spec)[2].Hash {
+		t.Error("a fixed address did not change the VM's hash")
+	}
+	if fixed.DiskHash != load(t, spec)[2].DiskHash {
+		t.Error("a fixed address would rebuild the disk")
+	}
+
+	// A VM on no network has no card to give a MAC to.
+	alone := load(t, "project = \"lab\"\n[vm.a]\nimage = \"x\"\n")[0].VM
+	if alone.MAC != "" {
+		t.Errorf("VM with no network has MAC %q", alone.MAC)
 	}
 }
 

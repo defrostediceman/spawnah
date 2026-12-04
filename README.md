@@ -74,6 +74,8 @@ reboot ten seconds after a panic instead.
 | `vm.NAME.memory` | `2G` | At least 256M |
 | `vm.NAME.disk` | `10G` | At least 4G |
 | `vm.NAME.networks` | none | At most one network from the spec |
+| `vm.NAME.mac` | derived from the names | The network card's MAC address. The same on every start either way |
+| `vm.NAME.ip` | from the pool | An address on the VM's network that is kept for it |
 | `vm.NAME.tpm` | `false` | A virtual TPM whose state is kept with the disk |
 | `vm.NAME.secure_boot` | `false` | Boot with Secure Boot enforced, using the firmware's vendor keys |
 | `vm.NAME.inject.hostname` | none | |
@@ -90,6 +92,10 @@ reboot ten seconds after a panic instead.
   connections to them, so SSH from the host works.
 - Guests on one network are not protected from each other. One can take
   another's address, as on any shared switch.
+- A VM's `ip` reaches it by DHCP, so the guest must ask for an address in
+  the usual way. Giving a running VM an `ip` restarts it.
+- Choose an `ip` nothing is using. A VM that already leased it from the pool
+  keeps using it until it next renews, up to half an hour, unless restarted.
 - A subnet must not overlap any other network the host is on, another
   project's included.
 
