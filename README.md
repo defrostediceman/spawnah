@@ -69,6 +69,12 @@ See [`examples/lab.toml`](examples/lab.toml) for the spec.
   particular name gets no address.
 - What `inject` passes in reaches the guest as systemd credentials, which
   anything running as root in the guest can read.
+- `inject.hostname` only applies to an image with no hostname of its own: a
+  static `/etc/hostname` in the image wins.
+- A NAT network's traffic is forwarded by the host, so the host's firewall must
+  allow forwarding from the network's bridge to the uplink. With firewalld a
+  bridge in no zone is treated as the default zone, which works when the
+  uplink is in that zone and the zone forwards within itself (the default).
 
 ## Requirements
 
