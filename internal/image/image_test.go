@@ -1,0 +1,152 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
+package image
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const testDigest = "sha256:af8c13aa0d365ceb9bc82f0245da840e21efc9c95e9e809c572cf4bdc1d48cb4"
+
+// fakePodman answers pull and inspect, and for `run` writes to the disk file
+// as bootc would. It records every command.
+type fakePodman struct {
+	calls   []string
+	failRun bool
+}
+
+func (p *fakePodman) run(_ context.Context, name string, args ...string) ([]byte, error) {
+	p.calls = append(p.calls, name+" "+strings.Join(args, " "))
+	switch args[0] {
+	case "pull":
+		return []byte("imageid\n"), nil
+	case "image":
+		return []byte(testDigest + "\n"), nil
+	case "run":
+		if p.failRun {
+			return nil, errors.New("exit status 1")
+		}
+		for i, a := range args {
+			if a == "-v" && strings.HasSuffix(args[i+1], ":/output") {
+				disk := filepath.Join(strings.TrimSuffix(args[i+1], ":/output"), "disk.raw")
+				f, err := os.OpenFile(disk, os.O_WRONLY, 0)
+				if err != nil {
+					return nil, err
+				}
+				defer f.Close()
+				_, err = f.WriteAt([]byte("installed"), 4096)
+				return nil, err
+			}
+		}
+		return nil, errors.New("no /output mount")
+	}
+	return nil, errors.New("unexpected command")
+}
+
+func TestBaseBuildsOnceAndCaches(t *testing.T) {
+	p := &fakePodman{}
+	b := &Builder{Run: p.run, CacheDir: filepath.Join(t.TempDir(), "images"), Logf: t.Logf}
+	const size = 1 << 20
+
+	base, err := b.Base(context.Background(), "quay.io/example/os:1", size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(base)
+	if err != nil || info.Size() != size {
+		t.Fatalf("base disk: %v, %v", info, err)
+	}
+	if len(p.calls) != 3 || !strings.Contains(p.calls[2], "bootc install to-disk --via-loopback --generic-image --filesystem xfs --wipe /output/disk.raw") {
+		t.Errorf("calls = %q", p.calls)
+	}
+
+	again, err := b.Base(context.Background(), "quay.io/example/os:1", size)
+	if err != nil || again != base {
+		t.Fatalf("second call: %s, %v", again, err)
+	}
+	if len(p.calls) != 5 {
+		t.Errorf("cached build ran the install again: %q", p.calls)
+	}
+
+	other, err := b.Base(context.Background(), "quay.io/example/os:1", 2*size)
+	if err != nil || other == base {
+		t.Errorf("a different size reused the disk: %s, %v", other, err)
+	}
+}
+
+func TestBaseFailedBuildLeavesNothing(t *testing.T) {
+	p := &fakePodman{failRun: true}
+	cache := filepath.Join(t.TempDir(), "images")
+	b := &Builder{Run: p.run, CacheDir: cache, Logf: t.Logf}
+	if _, err := b.Base(context.Background(), "quay.io/example/os:1", 1<<20); err == nil {
+		t.Fatal("want error")
+	}
+	entries, err := os.ReadDir(cache)
+	if err != nil || len(entries) != 0 {
+		t.Errorf("cache after a failed build: %v, %v", entries, err)
+	}
+}
+
+func TestBaseRejectsOddDigest(t *testing.T) {
+	run := func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		return []byte("<none>\n"), nil
+	}
+	b := &Builder{Run: run, CacheDir: t.TempDir(), Logf: t.Logf}
+	if _, err := b.Base(context.Background(), "x", 1<<20); err == nil || !strings.Contains(err.Error(), "unexpected digest") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestClone(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "base.raw")
+	const size = 8 << 20
+	if err := createSparse(base, size); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(base, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, off := range []int64{0, 3 << 20, size - 5} {
+		if _, err := f.WriteAt([]byte("hello"), off); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.Close()
+
+	dst := filepath.Join(dir, "vm.raw")
+	if err := Clone(base, dst); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := os.ReadFile(base)
+	got, _ := os.ReadFile(dst)
+	if !bytes.Equal(want, got) {
+		t.Error("clone differs from base")
+	}
+	if err := Clone(base, dst); err == nil {
+		t.Error("clone overwrote an existing disk")
+	}
+
+	// The fallback copy must give the same bytes where reflinks do not exist.
+	in, _ := os.Open(base)
+	defer in.Close()
+	out, err := os.Create(filepath.Join(dir, "copy.raw"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := copySparse(out, in); err != nil {
+		t.Fatal(err)
+	}
+	out.Close()
+	if copied, _ := os.ReadFile(out.Name()); !bytes.Equal(want, copied) {
+		t.Error("sparse copy differs from base")
+	}
+}

@@ -1,0 +1,88 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
+package vmctl
+
+import (
+	"bufio"
+	"context"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// fakeVM serves one varlink call on a machine's control socket, answering
+// with reply, then (if it accepted) removes the socket as an exiting vmspawn
+// does.
+func fakeVM(t *testing.T, reply string, exitAfter bool) (runtimeDir string, got chan string) {
+	t.Helper()
+	runtimeDir = t.TempDir()
+	dir := filepath.Join(runtimeDir, "lab-web")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(dir, "control")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	got = make(chan string, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		req, _ := bufio.NewReader(conn).ReadString(0)
+		got <- strings.TrimSuffix(req, "\x00")
+		_, _ = conn.Write([]byte(reply + "\x00"))
+		if exitAfter {
+			time.Sleep(50 * time.Millisecond)
+			ln.Close()
+			os.Remove(socket)
+		}
+	}()
+	return runtimeDir, got
+}
+
+func TestPowerOff(t *testing.T) {
+	dir, got := fakeVM(t, `{"parameters":{}}`, true)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := PowerOff(ctx, dir, "lab-web"); err != nil {
+		t.Fatal(err)
+	}
+	if req := <-got; req != `{"method":"io.systemd.MachineInstance.PowerOff","parameters":{}}` {
+		t.Errorf("request = %s", req)
+	}
+}
+
+func TestPowerOffNotRunning(t *testing.T) {
+	if err := PowerOff(context.Background(), t.TempDir(), "lab-web"); err != nil {
+		t.Errorf("machine that is not running: %v", err)
+	}
+}
+
+func TestPowerOffError(t *testing.T) {
+	dir, _ := fakeVM(t, `{"error":"io.systemd.MachineInstance.NotSupported","parameters":{}}`, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := PowerOff(ctx, dir, "lab-web")
+	if err == nil || !strings.Contains(err.Error(), "NotSupported") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestPowerOffTimesOut(t *testing.T) {
+	dir, _ := fakeVM(t, `{"parameters":{}}`, false) // accepts, never exits
+	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer cancel()
+	err := PowerOff(ctx, dir, "lab-web")
+	if err == nil || !strings.Contains(err.Error(), "did not power off") {
+		t.Errorf("err = %v", err)
+	}
+}

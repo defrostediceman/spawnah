@@ -1,0 +1,154 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
+package unit
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/defrostediceman/spawnah/internal/config"
+	"github.com/defrostediceman/spawnah/internal/host"
+	"github.com/defrostediceman/spawnah/internal/resource"
+)
+
+const spec = `
+project = "lab"
+
+[network.lan]
+subnet = "10.50.0.0/24"
+
+[network.dmz]
+mode = "isolated"
+subnet = "10.60.0.0/24"
+
+[vm.web]
+image = "quay.io/fedora/fedora-bootc:45"
+cpus = 2
+memory = "4G"
+networks = ["lan"]
+tpm = true
+
+[vm.web.inject]
+hostname = "web"
+root_ssh_keys = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTests test@example"]
+console_autologin = true
+reboot_on_panic = true
+
+[vm.solo]
+image = "quay.io/fedora/fedora-bootc:45"
+`
+
+func resources(t *testing.T) map[string]resource.Resource {
+	t.Helper()
+	c, err := config.Parse(spec, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]resource.Resource{}
+	for _, r := range resource.FromConfig(c) {
+		out[r.ID()] = r
+	}
+	return out
+}
+
+func opts(t *testing.T) Options {
+	return Options{Bin: "/usr/local/bin/spawnah", UnitDir: t.TempDir()}
+}
+
+func wantAll(t *testing.T, name, got string, wants ...string) {
+	t.Helper()
+	for _, w := range wants {
+		if !strings.Contains(got, w) {
+			t.Errorf("%s: missing %q in:\n%s", name, w, got)
+		}
+	}
+}
+
+func TestNetworkUnit(t *testing.T) {
+	rs, o := resources(t), opts(t)
+	lan := rs["network.lan"]
+	f := Render(lan, o)
+	if filepath.Base(f.Path) != "spawnah-lab-net-lan.service" || filepath.Dir(f.Path) != o.UnitDir {
+		t.Errorf("path = %s", f.Path)
+	}
+	wantAll(t, "service", f.Content,
+		"Type=notify",
+		"RestartMode=direct",
+		"ExecStart=/usr/local/bin/spawnah internal netd --bridge "+lan.Network.Bridge+
+			" --subnet 10.50.0.0/24 --mode nat --leases /var/lib/spawnah/lab/nets/lan/leases.json",
+		"[X-Spawnah]\nProject=lab\nKind=net\nName=lan\nHash="+lan.Hash+"\n")
+
+	wantAll(t, "isolated", Render(rs["network.dmz"], o).Content, "--mode isolated")
+}
+
+func TestVMUnit(t *testing.T) {
+	rs, o := resources(t), opts(t)
+	web := rs["vm.web"]
+	dir := "/var/lib/spawnah/lab/vms/web"
+
+	wantAll(t, "service", Render(web, o).Content,
+		"Requires=spawnah-lab-net-lan.service\nAfter=spawnah-lab-net-lan.service",
+		"RuntimeDirectory=spawnah/lab-web\n",
+		"ExecStart=/usr/local/bin/spawnah internal vm-run --socket /run/spawnah/lab-web/console -- "+
+			"/usr/bin/systemd-vmspawn --machine=lab-web --image="+dir+"/disk.raw --cpus=2 --ram=4294967296 --console=interactive --keep-unit --network-tap --tpm=yes --tpm-state="+dir+"/tpm --secure-boot=no --efi-nvram-state="+dir+"/efi-vars",
+		"--load-credential=systemd.unit-dropin.serial-getty@hvc0.service:"+dir+"/creds/systemd.unit-dropin.serial-getty@hvc0.service",
+		"--load-credential=sysctl.extra:"+dir+"/creds/sysctl.extra",
+		"--load-credential=ssh.authorized_keys.root:"+dir+"/creds/ssh.authorized_keys.root",
+		"--load-credential=system.hostname:"+dir+"/creds/system.hostname",
+		"ExecStartPost=/usr/local/bin/spawnah internal tap-attach --tap vt-lab-web --bridge "+web.VM.Bridge+" --timeout 30s",
+		"ExecStop=/usr/local/bin/spawnah internal vm-poweroff --machine lab-web --timeout 90s",
+		"KillMode=mixed",
+		"DiskHash="+web.DiskHash+"\n")
+
+	solo := Render(rs["vm.solo"], o).Content
+	for _, absent := range []string{"--network-tap", "Requires=", "--load-credential", "tap-attach"} {
+		if strings.Contains(solo, absent) {
+			t.Errorf("vm without a network or inject has %q:\n%s", absent, solo)
+		}
+	}
+	wantAll(t, "solo", solo, "--tpm=no")
+}
+
+// Every unit must be readable back by discovery.
+func TestMetadataRoundTrip(t *testing.T) {
+	rs, o := resources(t), opts(t)
+	for _, r := range rs {
+		f := Render(r, o)
+		if err := os.WriteFile(f.Path, []byte(f.Content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	found, err := host.Discover(o.UnitDir, "lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != len(rs) {
+		t.Fatalf("discovered %d of %d", len(found), len(rs))
+	}
+	for _, e := range found {
+		r := rs[e.ID()]
+		if e.Hash != r.Hash || e.DiskHash != r.DiskHash || e.Project != "lab" {
+			t.Errorf("%s: discovered %+v, rendered hash %s disk %s", e.ID(), e, r.Hash, r.DiskHash)
+		}
+	}
+}
+
+func TestQuoteArgs(t *testing.T) {
+	cases := map[string]string{
+		"plain":      "plain",
+		"two words":  `"two words"`,
+		"":           `""`,
+		"100%":       "100%%",
+		"$HOME":      "$$HOME",
+		`say "hi"`:   `"say \"hi\""`,
+		`back\slash`: `"back\\slash"`,
+	}
+	for in, want := range cases {
+		if got := quoteArgs(in); got != want {
+			t.Errorf("quoteArgs(%q) = %s; want %s", in, got, want)
+		}
+	}
+}

@@ -1,0 +1,392 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/defrostediceman/spawnah/internal/config"
+	"github.com/defrostediceman/spawnah/internal/hint"
+	"github.com/defrostediceman/spawnah/internal/plan"
+	"github.com/defrostediceman/spawnah/internal/resource"
+	"github.com/defrostediceman/spawnah/internal/unit"
+)
+
+const spec = `
+project = "lab"
+
+[network.lan]
+subnet = "10.50.0.0/24"
+
+[vm.web]
+image = "quay.io/fedora/fedora-bootc:45"
+memory = "4G"
+networks = ["lan"]
+`
+
+// fakeState reports every unit as running unless told otherwise.
+type fakeState struct {
+	stopped map[string]bool
+}
+
+func (s *fakeState) DaemonReload(context.Context) error    { return nil }
+func (s *fakeState) Enable(context.Context, string) error  { return nil }
+func (s *fakeState) Disable(context.Context, string) error { return nil }
+func (s *fakeState) Start(context.Context, string) error   { return nil }
+func (s *fakeState) Restart(context.Context, string) error { return nil }
+func (s *fakeState) Stop(context.Context, string) error    { return nil }
+func (s *fakeState) State(_ context.Context, unit string) string {
+	if s.stopped[unit] {
+		return "inactive"
+	}
+	return "active"
+}
+
+type fixture struct {
+	t        *testing.T
+	dir      string
+	specPath string
+	env      env
+	out      *bytes.Buffer
+}
+
+func newFixture(t *testing.T) *fixture {
+	dir := t.TempDir()
+	out := &bytes.Buffer{}
+	f := &fixture{
+		t: t, dir: dir, specPath: filepath.Join(dir, "spawnah.toml"), out: out,
+		env: env{
+			stdin: strings.NewReader(""), stdout: out, stderr: out,
+			unitDir: filepath.Join(dir, "system"), systemd: &fakeState{}, bin: "/usr/local/bin/spawnah",
+		},
+	}
+	if err := os.MkdirAll(f.env.unitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.writeSpec(spec)
+	return f
+}
+
+func (f *fixture) writeSpec(s string) {
+	f.t.Helper()
+	if err := os.WriteFile(f.specPath, []byte(s), 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// install writes the units the current spec renders to, as `up` would.
+func (f *fixture) install() {
+	f.t.Helper()
+	c, err := config.Load(f.specPath)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	o := unit.Options{Bin: "/usr/local/bin/spawnah", UnitDir: f.env.unitDir}
+	for _, r := range resource.FromConfig(c) {
+		file := unit.Render(r, o)
+		if err := os.WriteFile(file.Path, []byte(file.Content), 0o644); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+}
+
+func (f *fixture) plan() (int, string) {
+	f.out.Reset()
+	code := run(f.env, []string{"plan", "-f", f.specPath})
+	return code, f.out.String()
+}
+
+func TestPlanLifecycle(t *testing.T) {
+	f := newFixture(t)
+
+	code, out := f.plan()
+	if code != exitChanges || !strings.Contains(out, "Plan: 2 to create.") {
+		t.Fatalf("empty host: code %d\n%s", code, out)
+	}
+
+	f.install()
+	if code, out := f.plan(); code != exitOK || !strings.Contains(out, "No changes") {
+		t.Fatalf("after install: code %d\n%s", code, out)
+	}
+
+	f.writeSpec(strings.Replace(spec, `memory = "4G"`, `memory = "8G"`, 1))
+	if code, out := f.plan(); code != exitChanges || !strings.Contains(out, "~ vm.web  update: memory (") || !strings.Contains(out, "1 to update") {
+		t.Fatalf("memory change: code %d\n%s", code, out)
+	}
+
+	f.writeSpec(strings.Replace(spec, `memory = "4G"`, `disk = "40G"`, 1))
+	if code, out := f.plan(); code != exitChanges || !strings.Contains(out, "-/+ vm.web  replace: disk, memory (") {
+		t.Fatalf("disk change: code %d\n%s", code, out)
+	}
+
+	f.writeSpec("project = \"lab\"\n")
+	code, out = f.plan()
+	if code != exitChanges || !strings.Contains(out, "2 to delete") {
+		t.Fatalf("emptied spec: code %d\n%s", code, out)
+	}
+	if strings.Index(out, "vm.web") > strings.Index(out, "network.lan") {
+		t.Errorf("vm must be deleted before its network:\n%s", out)
+	}
+}
+
+func TestPlanShowsStopped(t *testing.T) {
+	f := newFixture(t)
+	f.install()
+	f.env.systemd.(*fakeState).stopped = map[string]bool{"spawnah-lab-vm-web.service": true}
+	if code, out := f.plan(); code != exitChanges || !strings.Contains(out, "> vm.web") || !strings.Contains(out, "1 to start") {
+		t.Fatalf("code %d\n%s", code, out)
+	}
+}
+
+func TestStatus(t *testing.T) {
+	f := newFixture(t)
+	f.out.Reset()
+	if code := run(f.env, []string{"status", "-f", f.specPath}); code != exitOK {
+		t.Fatalf("code %d\n%s", code, f.out)
+	}
+	for _, want := range []string{"network.lan  absent  10.50.0.0/24", "vm.web       absent  -"} {
+		if !strings.Contains(f.out.String(), want) {
+			t.Errorf("missing %q in:\n%s", want, f.out)
+		}
+	}
+	f.install()
+	f.out.Reset()
+	run(f.env, []string{"status", "-f", f.specPath})
+	if !strings.Contains(f.out.String(), "network.lan  active") {
+		t.Errorf("after install:\n%s", f.out)
+	}
+}
+
+func TestChangingCommandsNeedRoot(t *testing.T) {
+	f := newFixture(t)
+	for _, cmd := range []string{"up", "down", "destroy", "console"} {
+		f.out.Reset()
+		args := []string{cmd, "-f", f.specPath}
+		if cmd == "console" {
+			args = append(args, "web")
+		}
+		if code := run(f.env, args); code != exitError || !strings.Contains(f.out.String(), "must be run as root") {
+			t.Errorf("%s: code %d, %s", cmd, code, f.out)
+		}
+	}
+}
+
+func TestUpRefusesAnEmptySpec(t *testing.T) {
+	f := newFixture(t)
+	f.env.root = true
+	f.install()
+	f.writeSpec("project = \"lab\"\n")
+	f.out.Reset()
+	code := run(f.env, []string{"up", "-y", "-f", f.specPath})
+	out := f.out.String()
+	if code != exitError || !strings.Contains(out, "defines no resources") || !strings.Contains(out, "hint: to remove them, run: spawnah destroy") {
+		t.Errorf("code %d\n%s", code, out)
+	}
+	if left, _ := os.ReadDir(f.env.unitDir); len(left) != 2 {
+		t.Errorf("units after a refused up: %d", len(left))
+	}
+}
+
+func TestFail(t *testing.T) {
+	f := newFixture(t)
+	failed := &commandError{name: "podman", action: "pull", err: errors.New("exit status 125"), output: "Error: manifest unknown\nsecond line"}
+
+	f.env.fail(fmt.Errorf("vm.web: %w", failed))
+	want := "spawnah: vm.web: podman pull: exit status 125\nhint: run again with -v to see what podman said\n"
+	if got := f.out.String(); got != want {
+		t.Errorf("no hint, not verbose:\n%s", got)
+	}
+
+	f.out.Reset()
+	f.env.fail(hint.Wrap(failed, "check the image name"))
+	if got := f.out.String(); strings.Contains(got, "manifest unknown") || !strings.HasSuffix(got, "hint: check the image name\n") {
+		t.Errorf("hinted, not verbose:\n%s", got)
+	}
+
+	f.out.Reset()
+	f.env.verbose = true
+	f.env.fail(hint.Wrap(failed, "check the image name"))
+	want = "spawnah: podman pull: exit status 125\n  Error: manifest unknown\n  second line\nhint: check the image name\n"
+	if got := f.out.String(); got != want {
+		t.Errorf("verbose:\n%s", got)
+	}
+
+	f.out.Reset()
+	f.env.fail(errors.New("plain"))
+	if got := f.out.String(); got != "spawnah: plain\n" {
+		t.Errorf("plain error:\n%s", got)
+	}
+}
+
+func TestMissingSpecHasAHint(t *testing.T) {
+	f := newFixture(t)
+	f.out.Reset()
+	run(f.env, []string{"plan", "-f", filepath.Join(f.dir, "nope.toml")})
+	if !strings.Contains(f.out.String(), "hint: name the spec file with -f FILE") {
+		t.Errorf("got:\n%s", f.out)
+	}
+}
+
+func TestCheck(t *testing.T) {
+	f := newFixture(t)
+	f.env.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		switch {
+		case name == "systemd-vmspawn" && args[0] == "--version":
+			return []byte("systemd 262 (262.1)\n+PAM\n"), nil
+		case name == "systemd-vmspawn":
+			return []byte("/usr/share/qemu/firmware/50-edk2-ovmf-nosb.json\n"), nil
+		}
+		return nil, errors.New("not found")
+	}
+	code := cmdCheck(f.env)
+	out := f.out.String()
+	if code != exitError {
+		t.Errorf("code %d with podman missing", code)
+	}
+	for _, want := range []string{
+		"ok       systemd-vmspawn       systemd 262 (262.1)",
+		"ok       uefi firmware         1 firmware definitions",
+		"failed   podman                not found",
+		"missing  secure boot firmware  no firmware with enrolled keys",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
+
+func TestConsoleArguments(t *testing.T) {
+	f := newFixture(t)
+	f.env.root = true
+	for args, want := range map[string]string{
+		"console":      "console takes one VM name\nhint: usage: spawnah console",
+		"console nope": "no VM \"nope\" in the spec\nhint: the spec's VMs are: web",
+		"console web":  "console needs a terminal",
+	} {
+		f.out.Reset()
+		full := append([]string{"console", "-f", f.specPath}, strings.Fields(args)[1:]...)
+		if code := run(f.env, full); code != exitError || !strings.Contains(f.out.String(), want) {
+			t.Errorf("%s: code %d, %s", args, code, f.out)
+		}
+	}
+}
+
+func TestConfirm(t *testing.T) {
+	f := newFixture(t)
+	f.install()
+	existing, err := discover(context.Background(), f.env, "lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	destroy := plan.DestroyAll(existing)
+	create := plan.Diff(nil, nil)
+
+	if !confirm(f.env, create, false) {
+		t.Error("asked about a plan that destroys nothing")
+	}
+	if !confirm(f.env, destroy, true) {
+		t.Error("-y did not skip the question")
+	}
+	if confirm(f.env, destroy, false) {
+		t.Error("destroyed data with no answer on stdin")
+	}
+	f.env.stdin = strings.NewReader("y\n")
+	if confirm(f.env, destroy, false) {
+		t.Error("accepted \"y\"; only \"yes\" should do")
+	}
+	f.env.stdin = strings.NewReader("yes\n")
+	if !confirm(f.env, destroy, false) {
+		t.Error("refused \"yes\"")
+	}
+}
+
+func TestPlanIgnoresOtherProjects(t *testing.T) {
+	f := newFixture(t)
+	f.install()
+	f.writeSpec(strings.Replace(spec, `project = "lab"`, `project = "labb"`, 1))
+	f.install()
+
+	f.writeSpec("project = \"lab\"\n")
+	if code, out := f.plan(); code != exitChanges || !strings.Contains(out, "Plan: 2 to delete.") {
+		t.Fatalf("code %d\n%s", code, out)
+	}
+}
+
+func TestPlanErrors(t *testing.T) {
+	f := newFixture(t)
+	f.writeSpec("project = \"lab\"\nbogus = 1\n")
+	if code, out := f.plan(); code != exitError || !strings.Contains(out, "unknown key") {
+		t.Errorf("bad spec: code %d\n%s", code, out)
+	}
+
+	f.out.Reset()
+	if code := run(f.env, []string{"plan", "-f", filepath.Join(f.dir, "missing.toml")}); code != exitError {
+		t.Errorf("missing spec: code %d", code)
+	}
+
+	// A unit in spawnah's namespace that it did not write is an error, not
+	// something to adopt or delete.
+	f.writeSpec(spec)
+	foreign := filepath.Join(f.env.unitDir, "spawnah-lab-vm-other.service")
+	if err := os.WriteFile(foreign, []byte("[Service]\nExecStart=/bin/true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := f.plan(); code != exitError || !strings.Contains(out, "spawnah did not create it") {
+		t.Errorf("foreign unit: code %d\n%s", code, out)
+	}
+
+	// Nor is a unit whose recorded name is not the one in its file name:
+	// that name is used to build the paths destroy removes.
+	lying := "[X-Spawnah]\nProject=lab\nKind=vm\nName=../../..\nHash=x\n"
+	if err := os.WriteFile(foreign, []byte(lying), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := f.plan(); code != exitError || !strings.Contains(out, "spawnah did not create it") {
+		t.Errorf("unit naming another: code %d\n%s", code, out)
+	}
+	if err := os.Remove(foreign); err != nil {
+		t.Fatal(err)
+	}
+
+	// Several problems in a spec are one error, each on a line of its own.
+	f.writeSpec("project = \"Lab\"\nbogus = 1\n")
+	code, out := f.plan()
+	if code != exitError || !strings.Contains(out, "2 problems in the spec\n  unknown key") || !strings.Contains(out, "\nhint: ") {
+		t.Errorf("two problems: code %d\n%s", code, out)
+	}
+
+	// A file the spec names is not the spec file: the hint must not say so.
+	f.writeSpec(strings.Replace(spec, "[vm.web]", "[vm.web.inject]\nroot_ssh_keys = [\"/nonexistent/key.pub\"]\n[vm.web]", 1))
+	if code, out := f.plan(); code != exitError || strings.Contains(out, "-f FILE") || !strings.Contains(out, "/nonexistent/key.pub") {
+		t.Errorf("missing key file: code %d\n%s", code, out)
+	}
+}
+
+func TestCommands(t *testing.T) {
+	f := newFixture(t)
+	cases := []struct {
+		args []string
+		code int
+		want string
+	}{
+		{nil, exitError, "Usage:"},
+		{[]string{"version"}, exitOK, "spawnah dev"},
+		{[]string{"help"}, exitOK, "Usage:"},
+		{[]string{"nope"}, exitError, "unknown command"},
+		{[]string{"plan", "extra"}, exitError, "unexpected argument"},
+	}
+	for _, c := range cases {
+		f.out.Reset()
+		if code := run(f.env, c.args); code != c.code || !strings.Contains(f.out.String(), c.want) {
+			t.Errorf("%v: code %d, output %q", c.args, code, f.out.String())
+		}
+	}
+}

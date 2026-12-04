@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
 package plan
 
 import (
@@ -18,7 +21,7 @@ func vm(name, hash, disk string) resource.Resource {
 }
 
 func have(r resource.Resource) host.Existing {
-	return host.Existing{Project: r.Project, Kind: r.Kind, Name: r.Name, Hash: r.Hash, DiskHash: r.DiskHash}
+	return host.Existing{Project: r.Project, Kind: r.Kind, Name: r.Name, Hash: r.Hash, DiskHash: r.DiskHash, Active: true}
 }
 
 func summarise(actions []Action) string {
@@ -57,6 +60,18 @@ func TestDiffOpsAndOrder(t *testing.T) {
 	want := "-vm.old ~network.lan +network.dmz ~vm.web -/+vm.db +vm.cache -network.gone"
 	if got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
+
+func TestDiffStartsStopped(t *testing.T) {
+	d := []resource.Resource{net("lan", "a"), vm("web", "b", "c"), vm("db", "old", "c")}
+	stopped := have(d[1])
+	stopped.Active = false
+	changed := have(vm("db", "new", "c"))
+	changed.Active = false // an update restarts it anyway
+	got := summarise(Diff(d, []host.Existing{have(d[0]), stopped, changed}))
+	if want := ">vm.web ~vm.db"; got != want {
+		t.Errorf("got %s; want %s", got, want)
 	}
 }
 
@@ -102,5 +117,45 @@ func TestRender(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}
+	}
+}
+
+func TestChanges(t *testing.T) {
+	old := `{"machine":"lab-web","image":"os:1","cpus":1,"memory":1,"disk":10,"network":"lan","bridge":"sp-a","tpm":false,"secure_boot":false,"root_ssh_keys":["k1"]}`
+	cases := map[string]struct {
+		new  string
+		want string
+	}{
+		"one setting":      {strings.Replace(old, `"memory":1`, `"memory":2`, 1), "memory"},
+		"several, sorted":  {strings.NewReplacer(`"cpus":1`, `"cpus":4`, `"tpm":false`, `"tpm":true`).Replace(old), "cpus, tpm"},
+		"list":             {strings.Replace(old, `["k1"]`, `["k1","k2"]`, 1), "root_ssh_keys"},
+		"setting added":    {strings.Replace(old, `"tpm":false`, `"tpm":false,"hostname":"web"`, 1), "hostname"},
+		"setting removed":  {strings.Replace(old, `,"root_ssh_keys":["k1"]`, ``, 1), "root_ssh_keys"},
+		"derived only":     {strings.Replace(old, `"bridge":"sp-a"`, `"bridge":"sp-b"`, 1), ""},
+		"network & bridge": {strings.NewReplacer(`"network":"lan"`, `"network":"dmz"`, `"sp-a"`, `"sp-b"`).Replace(old), "network"},
+		"same":             {old, ""},
+	}
+	for name, c := range cases {
+		if got := strings.Join(changes(c.new, old), ", "); got != c.want {
+			t.Errorf("%s: got %q, want %q", name, got, c.want)
+		}
+	}
+	if got := changes(old, ""); got != nil {
+		t.Errorf("unit with no recorded spec: %v", got)
+	}
+}
+
+func TestRenderSaysWhy(t *testing.T) {
+	d := vm("web", "h2", "disk")
+	e := have(vm("web", "h1", "disk"))
+	var buf bytes.Buffer
+	Render(&buf, []Action{{Op: Update, Desired: &d, Existing: &e, Changes: []string{"cpus", "memory"}}})
+	if !strings.Contains(buf.String(), "update: cpus, memory (restarts the VM, disk kept)") {
+		t.Errorf("got:\n%s", buf.String())
+	}
+	buf.Reset()
+	Render(&buf, []Action{{Op: Update, Desired: &d, Existing: &e}})
+	if !strings.Contains(buf.String(), "update: rendered differently by this version of spawnah") {
+		t.Errorf("got:\n%s", buf.String())
 	}
 }

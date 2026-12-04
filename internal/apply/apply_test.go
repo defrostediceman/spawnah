@@ -1,0 +1,397 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
+package apply
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/defrostediceman/spawnah/internal/config"
+	"github.com/defrostediceman/spawnah/internal/host"
+	"github.com/defrostediceman/spawnah/internal/plan"
+	"github.com/defrostediceman/spawnah/internal/resource"
+	"github.com/defrostediceman/spawnah/internal/unit"
+)
+
+const spec = `
+project = "lab"
+
+[network.lan]
+subnet = "10.50.0.0/24"
+
+[vm.web]
+image = "quay.io/example/os:1"
+memory = "4G"
+networks = ["lan"]
+
+[vm.web.inject]
+hostname = "web"
+root_ssh_keys = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTests test@example"]
+`
+
+type fakeSystemd struct {
+	calls  []string
+	failOn string
+}
+
+func (s *fakeSystemd) do(call string) error {
+	s.calls = append(s.calls, call)
+	if s.failOn != "" && strings.HasPrefix(call, s.failOn) {
+		return errors.New("systemd said no")
+	}
+	return nil
+}
+
+func (s *fakeSystemd) DaemonReload(context.Context) error        { return s.do("reload") }
+func (s *fakeSystemd) Enable(_ context.Context, u string) error  { return s.do("enable " + u) }
+func (s *fakeSystemd) Disable(_ context.Context, u string) error { return s.do("disable " + u) }
+func (s *fakeSystemd) Start(_ context.Context, u string) error   { return s.do("start " + u) }
+func (s *fakeSystemd) Restart(_ context.Context, u string) error { return s.do("restart " + u) }
+func (s *fakeSystemd) Stop(_ context.Context, u string) error    { return s.do("stop " + u) }
+
+type fixture struct {
+	t       *testing.T
+	root    string
+	unitDir string
+	sd      *fakeSystemd
+	a       *Applier
+	builds  int
+	downs   []string
+}
+
+func newFixture(t *testing.T) *fixture {
+	root := t.TempDir()
+	f := &fixture{t: t, root: root, unitDir: filepath.Join(root, "units"), sd: &fakeSystemd{}}
+	if err := os.MkdirAll(f.unitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(root, "base.raw")
+	if err := os.WriteFile(base, []byte("base disk"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.a = &Applier{
+		Systemd: f.sd,
+		Base: func(context.Context, string, uint64) (string, error) {
+			f.builds++
+			return base, nil
+		},
+		NetDown: func(bridge string) error { f.downs = append(f.downs, bridge); return nil },
+		Unit:    unit.Options{Bin: "/usr/local/bin/spawnah", UnitDir: f.unitDir},
+		Root:    root,
+		Logf:    t.Logf,
+	}
+	return f
+}
+
+// converge plans the spec against what is installed and applies it.
+func (f *fixture) converge(toml string) []plan.Action {
+	f.t.Helper()
+	c, err := config.Parse(toml, f.t.TempDir())
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	actions := plan.Diff(resource.FromConfig(c), f.existing())
+	f.sd.calls = nil
+	if err := f.a.Apply(context.Background(), actions); err != nil {
+		f.t.Fatal(err)
+	}
+	return actions
+}
+
+func (f *fixture) existing() []host.Existing {
+	f.t.Helper()
+	existing, err := host.Discover(f.unitDir, "lab")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	for i := range existing {
+		existing[i].Active = true
+	}
+	return existing
+}
+
+func (f *fixture) vmFile(name string) string {
+	return filepath.Join(f.root, resource.VMDir("lab", "web"), name)
+}
+
+func read(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestCreate(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+
+	want := "reload, enable spawnah-lab-net-lan.service, restart spawnah-lab-net-lan.service, " +
+		"reload, enable spawnah-lab-vm-web.service, restart spawnah-lab-vm-web.service"
+	if got := strings.Join(f.sd.calls, ", "); got != want {
+		t.Errorf("systemd calls:\n got %s\nwant %s", got, want)
+	}
+	if read(t, f.vmFile("disk.raw")) != "base disk" {
+		t.Error("vm disk is not a clone of the base")
+	}
+	if got := read(t, f.vmFile("creds/system.hostname")); got != "web" {
+		t.Errorf("hostname credential = %q", got)
+	}
+	if !strings.HasPrefix(read(t, f.vmFile("creds/ssh.authorized_keys.root")), "ssh-ed25519 ") {
+		t.Error("ssh key credential is wrong")
+	}
+	if info, _ := os.Stat(f.vmFile("creds/ssh.authorized_keys.root")); info.Mode().Perm() != 0o600 {
+		t.Errorf("credential mode = %v", info.Mode().Perm())
+	}
+	if _, err := os.Stat(f.vmFile("creds/" + unit.CredConsole)); !errors.Is(err, os.ErrNotExist) {
+		t.Error("console autologin was set up without being asked for")
+	}
+	if len(f.converge(spec)) != 0 {
+		t.Error("applying twice is not a no-op")
+	}
+
+	f.converge(spec + "console_autologin = true\nreboot_on_panic = true\n")
+	if got := read(t, f.vmFile("creds/"+unit.CredSysctl)); got != "kernel.panic = 10\n" {
+		t.Errorf("panic sysctl = %q", got)
+	}
+	if !strings.Contains(read(t, f.vmFile("creds/"+unit.CredConsole)), "--autologin root") {
+		t.Error("console autologin drop-in is missing")
+	}
+	f.converge(spec)
+	if _, err := os.Stat(f.vmFile("creds/" + unit.CredConsole)); !errors.Is(err, os.ErrNotExist) {
+		t.Error("console autologin stayed after it was turned off")
+	}
+}
+
+func TestUpdateKeepsDisk(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	if err := os.WriteFile(f.vmFile("disk.raw"), []byte("guest wrote this"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	changed := strings.Replace(spec, `memory = "4G"`, `memory = "8G"`, 1)
+	changed = strings.Replace(changed, `hostname = "web"`+"\n", "", 1)
+	f.converge(changed)
+
+	if got := strings.Join(f.sd.calls, ", "); got != "reload, enable spawnah-lab-vm-web.service, restart spawnah-lab-vm-web.service" {
+		t.Errorf("systemd calls: %s", got)
+	}
+	if read(t, f.vmFile("disk.raw")) != "guest wrote this" {
+		t.Error("update replaced the disk")
+	}
+	if f.builds != 1 {
+		t.Errorf("update built a disk (%d builds)", f.builds)
+	}
+	if _, err := os.Stat(f.vmFile("creds/system.hostname")); !errors.Is(err, os.ErrNotExist) {
+		t.Error("credential removed from the spec is still on disk")
+	}
+	if !strings.Contains(read(t, filepath.Join(f.unitDir, "spawnah-lab-vm-web.service")), "--ram=8589934592") {
+		t.Error("unit was not re-rendered")
+	}
+}
+
+func TestReplaceRebuildsDisk(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	for name, content := range map[string]string{"disk.raw": "guest wrote this", "tpm/state": "sealed"} {
+		if err := os.MkdirAll(filepath.Dir(f.vmFile(name)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f.vmFile(name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	f.converge(strings.Replace(spec, `memory = "4G"`, `disk = "40G"`, 1))
+
+	if f.sd.calls[0] != "stop spawnah-lab-vm-web.service" {
+		t.Errorf("replace did not stop the vm first: %v", f.sd.calls)
+	}
+	if read(t, f.vmFile("disk.raw")) != "base disk" {
+		t.Error("replace kept the old disk")
+	}
+	if _, err := os.Stat(f.vmFile("tpm/state")); !errors.Is(err, os.ErrNotExist) {
+		t.Error("replace kept the old TPM state")
+	}
+}
+
+func TestDeleteAndClean(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	leases := filepath.Join(f.root, resource.LeaseFile("lab", "lan"))
+	if err := os.MkdirAll(filepath.Dir(leases), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(leases, []byte("[]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	f.converge("project = \"lab\"\n")
+
+	want := "stop spawnah-lab-vm-web.service, disable spawnah-lab-vm-web.service, reload, " +
+		"stop spawnah-lab-net-lan.service, disable spawnah-lab-net-lan.service, reload"
+	if got := strings.Join(f.sd.calls, ", "); got != want {
+		t.Errorf("systemd calls:\n got %s\nwant %s", got, want)
+	}
+	if len(f.downs) != 1 || f.downs[0] != resource.BridgeName("lab", "lan") {
+		t.Errorf("net down calls = %v", f.downs)
+	}
+	if left := f.existing(); len(left) != 0 {
+		t.Errorf("units left: %v", left)
+	}
+	// Something a failed create left behind must not block the clean-up.
+	if err := os.MkdirAll(filepath.Join(f.root, resource.VMDir("lab", "half"), "creds"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.a.CleanProject("lab"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(f.root, resource.ProjectDir("lab"))); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("project directory left behind: %v", err)
+	}
+}
+
+func TestStartAndDown(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+
+	f.sd.calls = nil
+	if err := f.a.Down(context.Background(), f.existing()); err != nil {
+		t.Fatal(err)
+	}
+	want := "stop spawnah-lab-vm-web.service, disable spawnah-lab-vm-web.service, " +
+		"stop spawnah-lab-net-lan.service, disable spawnah-lab-net-lan.service"
+	if got := strings.Join(f.sd.calls, ", "); got != want {
+		t.Errorf("down:\n got %s\nwant %s", got, want)
+	}
+	if _, err := os.Stat(f.vmFile("disk.raw")); err != nil {
+		t.Errorf("down removed the disk: %v", err)
+	}
+
+	c, _ := config.Parse(spec, t.TempDir())
+	stopped := f.existing()
+	for i := range stopped {
+		stopped[i].Active = false
+	}
+	f.sd.calls = nil
+	if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), stopped)); err != nil {
+		t.Fatal(err)
+	}
+	want = "enable spawnah-lab-net-lan.service, start spawnah-lab-net-lan.service, " +
+		"enable spawnah-lab-vm-web.service, start spawnah-lab-vm-web.service"
+	if got := strings.Join(f.sd.calls, ", "); got != want {
+		t.Errorf("up after down:\n got %s\nwant %s", got, want)
+	}
+}
+
+func TestReplaceKeepsDiskWhenImageFails(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	if err := os.WriteFile(f.vmFile("disk.raw"), []byte("guest wrote this"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.a.Base = func(context.Context, string, uint64) (string, error) { return "", errors.New("no such image") }
+	c, _ := config.Parse(strings.Replace(spec, "os:1", "os:typo", 1), t.TempDir())
+	f.sd.calls = nil
+	err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
+	if err == nil || !strings.Contains(err.Error(), "no such image") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(f.sd.calls) != 0 {
+		t.Errorf("the VM was touched before its new image was had: %v", f.sd.calls)
+	}
+	if read(t, f.vmFile("disk.raw")) != "guest wrote this" {
+		t.Error("the old disk was lost to a replace that could not finish")
+	}
+}
+
+func TestCreateDoesNotAdoptLeftoverDisk(t *testing.T) {
+	f := newFixture(t)
+	if err := os.MkdirAll(filepath.Dir(f.vmFile("disk.raw")), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.vmFile("disk.raw"), []byte("some other image"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.converge(spec)
+	if read(t, f.vmFile("disk.raw")) != "base disk" {
+		t.Error("a new VM booted a disk left in its directory")
+	}
+}
+
+func TestStartRebuildsMissingDisk(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	if err := os.Remove(f.vmFile("disk.raw")); err != nil {
+		t.Fatal(err)
+	}
+	existing := f.existing()
+	for i := range existing {
+		existing[i].Active = false
+	}
+	c, _ := config.Parse(spec, t.TempDir())
+	if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), existing)); err != nil {
+		t.Fatal(err)
+	}
+	if read(t, f.vmFile("disk.raw")) != "base disk" {
+		t.Error("a VM was started without a disk")
+	}
+}
+
+func TestFailedDeleteIsFoundAgain(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	c, _ := config.Parse("project = \"lab\"\n", t.TempDir())
+	f.sd.failOn = "reload"
+	if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing())); err == nil {
+		t.Fatal("no error")
+	}
+	// Whatever was not finished must still be there to be planned again.
+	f.sd.failOn = ""
+	left := f.existing()
+	if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), left)); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.existing(); len(got) != 0 {
+		t.Errorf("left after the second run: %+v", got)
+	}
+	if _, err := os.Stat(filepath.Join(f.root, resource.VMDir("lab", "web"))); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("vm directory orphaned: %v", err)
+	}
+}
+
+func TestFailedImageLeavesNoVM(t *testing.T) {
+	f := newFixture(t)
+	f.a.Base = func(context.Context, string, uint64) (string, error) { return "", errors.New("no such image") }
+	c, _ := config.Parse(spec, t.TempDir())
+	err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), nil))
+	if err == nil || !strings.Contains(err.Error(), "vm.web: no such image") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.root, resource.VMDir("lab", "web"))); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("vm directory exists after a failed create: %v", err)
+	}
+	if got := f.existing(); len(got) != 1 || got[0].Kind != resource.KindNetwork {
+		t.Errorf("units after a failed vm create: %+v", got)
+	}
+}
+
+func TestApplyStopsAtFirstFailure(t *testing.T) {
+	f := newFixture(t)
+	f.sd.failOn = "restart spawnah-lab-net-lan"
+	c, _ := config.Parse(spec, t.TempDir())
+	err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), nil))
+	if err == nil || !strings.Contains(err.Error(), "network.lan: systemd said no") {
+		t.Fatalf("err = %v", err)
+	}
+	if f.builds != 0 {
+		t.Error("carried on to the vm after its network failed")
+	}
+}

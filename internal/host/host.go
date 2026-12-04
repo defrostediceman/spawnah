@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
 // Package host finds the spawnah resources that already exist on this
 // machine. There is no state file: each generated unit records what it is in
 // an [X-Spawnah] section, which systemd ignores.
@@ -11,6 +14,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/defrostediceman/spawnah/internal/hint"
 	"github.com/defrostediceman/spawnah/internal/resource"
 )
 
@@ -22,7 +26,13 @@ type Existing struct {
 	Name     string
 	Hash     string
 	DiskHash string
+	// Spec is the spec the unit was rendered from, as JSON. Empty for units
+	// written before it was recorded.
+	Spec     string
 	UnitPath string
+	// Active is whether the unit is running. Discover leaves it false; the
+	// caller fills it in from systemd.
+	Active bool
 }
 
 func (e Existing) UnitName() string { return filepath.Base(e.UnitPath) }
@@ -45,7 +55,8 @@ func Discover(unitDir, project string) ([]Existing, error) {
 		if err != nil {
 			return nil, err
 		}
-		// The glob also matches "lab-b" units when asked for "lab".
+		// Nothing but this project's units match the glob while project
+		// names have no "-" in them; this holds if that ever changes.
 		if e.Project != project {
 			continue
 		}
@@ -95,13 +106,20 @@ func readUnit(path string) (Existing, error) {
 			e.Hash = v
 		case "DiskHash":
 			e.DiskHash = v
+		case "Spec":
+			e.Spec = v
 		}
 	}
 	if err := sc.Err(); err != nil {
 		return Existing{}, fmt.Errorf("%s: %w", path, err)
 	}
-	if e.Project == "" || e.Name == "" || (e.Kind != resource.KindNetwork && e.Kind != resource.KindVM) {
-		return Existing{}, fmt.Errorf("%s: missing or incomplete [%s] section; not created by spawnah?", path, Section)
+	// The names are used to build paths that get removed, so they must be
+	// the ones the unit's own file name was made from.
+	named := e.Project != "" && e.Name != "" && filepath.Base(path) == resource.UnitName(e.Project, e.Kind, e.Name)
+	if !named || (e.Kind != resource.KindNetwork && e.Kind != resource.KindVM) {
+		return Existing{}, hint.New(
+			fmt.Sprintf("%s: its [%s] section is missing, incomplete or names another unit, so spawnah did not create it", path, Section),
+			"spawnah owns the unit names spawnah-<project>-*; move this file out of the way")
 	}
 	return e, nil
 }

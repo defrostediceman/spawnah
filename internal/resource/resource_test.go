@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
 package resource
 
 import (
@@ -90,4 +93,27 @@ func TestBridgeNamesDiffer(t *testing.T) {
 	if BridgeName("lab", "lan") == BridgeName("lab2", "lan") {
 		t.Error("bridge names collide across projects")
 	}
+}
+
+// Re-rendering every unit (a schema bump) must never look like a disk change,
+// which would rebuild every VM's disk.
+func TestSchemaVersionsAreIndependent(t *testing.T) {
+	disk := struct {
+		Image string
+		Disk  uint64
+	}{"quay.io/example/os:1", 10 << 30}
+	if hash("1", disk) == hash("2", disk) {
+		t.Error("hash ignores its version")
+	}
+	web := load(t, spec)[2]
+	if web.DiskHash != hash(diskSchema, disk0(web)) {
+		t.Error("DiskHash is not derived from diskSchema alone")
+	}
+}
+
+func disk0(r Resource) any {
+	return struct {
+		Image string
+		Disk  uint64
+	}{r.VM.Image, r.VM.Disk}
 }
