@@ -150,3 +150,22 @@ func TestClone(t *testing.T) {
 		t.Error("sparse copy differs from base")
 	}
 }
+
+func TestAuthFileGoesToPull(t *testing.T) {
+	auth := filepath.Join(t.TempDir(), "auth.json")
+	p := &fakePodman{}
+	b := &Builder{Run: p.run, CacheDir: t.TempDir(), AuthFile: auth, Logf: t.Logf}
+	// A login file that is not there is reported before podman is asked.
+	if _, err := b.Base(context.Background(), "registry.example/private/os:1", 1<<20); err == nil || len(p.calls) != 0 {
+		t.Fatalf("err = %v, calls = %q", err, p.calls)
+	}
+	if err := os.WriteFile(auth, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Base(context.Background(), "registry.example/private/os:1", 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	if want := "podman pull --quiet --authfile=" + auth + " -- registry.example/private/os:1"; p.calls[0] != want {
+		t.Errorf("pull = %q; want %q", p.calls[0], want)
+	}
+}

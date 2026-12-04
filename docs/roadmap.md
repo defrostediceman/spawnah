@@ -43,7 +43,7 @@ Accepted. Not built yet unless marked. All fit the scope: they are things vmspaw
 | Credentials from files, by name | vmspawn's `--load-credential`. Never on a command line or in plan output |
 | Ephemeral root: every boot starts from the pristine image | vmspawn's `--ephemeral`, with the unit restarting on a clean exit |
 | One persistent data disk per VM, kept across rebuilds | vmspawn's `--bind-volume`, which `--ephemeral` accepts. `destroy` says it is deleted |
-| Private images: an auth file for pulling | podman's `--authfile` |
+| Private images: an auth file for pulling (built) | podman's `--authfile` |
 | bootc install options: filesystem, composefs, boot loader, kernel arguments | Arguments to `bootc install` |
 | A moved image tag is noticed | Resolve the digest at plan time and show the rebuild as a plan line |
 | A VM joins a bridge the host owns | The VM's tap is attached to a named bridge. spawnah serves no DHCP on it, adds no firewall rules for it and never deletes it. Hosts have other tools on them, and spawnah has to coexist |

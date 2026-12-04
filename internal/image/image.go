@@ -33,16 +33,39 @@ type Builder struct {
 	Run Runner
 	// CacheDir holds the base disks, named by what they were built from.
 	CacheDir string
+	// AuthFile, if set, is the registry login file podman is pointed at.
+	AuthFile string
 	Logf     func(format string, args ...any)
+}
+
+// pullArgs names the login file, if there is one. Without it podman looks
+// where it always does, which for root is not where a user's `podman login`
+// wrote.
+func (b *Builder) pullArgs(image string) []string {
+	args := []string{"pull", "--quiet"}
+	if b.AuthFile != "" {
+		args = append(args, "--authfile="+b.AuthFile)
+	}
+	return append(args, "--", image)
 }
 
 // Base pulls image and returns the path of its base disk at size bytes,
 // building the disk if it is not cached.
 func (b *Builder) Base(ctx context.Context, image string, size uint64) (string, error) {
 	b.Logf("pulling %s", image)
-	if _, err := b.Run(ctx, "podman", "pull", "--quiet", "--", image); err != nil {
-		return "", hint.Wrap(fmt.Errorf("pulling %s: %w", image, err),
-			"check the image name, and that root can pull it: sudo podman pull %s", image)
+	if b.AuthFile != "" {
+		if info, err := os.Stat(b.AuthFile); err != nil || !info.Mode().IsRegular() {
+			return "", hint.Wrap(fmt.Errorf("auth_file %s is not a file that is there", b.AuthFile),
+				"write one with: sudo podman login --authfile %s REGISTRY", b.AuthFile)
+		}
+	}
+	if _, err := b.Run(ctx, "podman", b.pullArgs(image)...); err != nil {
+		err = fmt.Errorf("pulling %s: %w", image, err)
+		if b.AuthFile != "" {
+			return "", hint.Wrap(err, "check the image name, and that %s has a login for its registry", b.AuthFile)
+		}
+		return "", hint.Wrap(err, "check the image name, and that root can pull it: sudo podman pull %s; "+
+			"auth_file in the spec names a login file for a private image", image)
 	}
 	out, err := b.Run(ctx, "podman", "image", "inspect", "--format", "{{.Digest}}", "--", image)
 	if err != nil {

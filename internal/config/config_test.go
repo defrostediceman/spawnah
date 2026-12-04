@@ -129,3 +129,15 @@ func TestMachineNameLength(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestAuthFile(t *testing.T) {
+	// The file need not be there: only a pull needs it.
+	c, err := Parse(`project="lab"`+"\nauth_file=\"auth.json\"\n", ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wd, _ := os.Getwd()
+	if c.AuthFile != filepath.Join(wd, "auth.json") {
+		t.Errorf("auth_file = %q", c.AuthFile)
+	}
+}
