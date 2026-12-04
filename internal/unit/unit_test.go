@@ -101,7 +101,7 @@ func TestVMUnit(t *testing.T) {
 		"--load-credential=ssh.authorized_keys.root:"+dir+"/creds/ssh.authorized_keys.root",
 		"--load-credential=system.hostname:"+dir+"/creds/system.hostname",
 		"ExecStartPost=/usr/local/bin/spawnah internal tap-attach --tap vt-lab-web --bridge "+web.VM.Bridge+" --timeout 30s",
-		"ExecStop=/usr/local/bin/spawnah internal vm-poweroff --machine lab-web --timeout 90s",
+		"ExecStop=/usr/local/bin/spawnah internal vm-poweroff --machine lab-web --timeout 90s --runtime "+dir+"/run\n",
 		"KillMode=mixed",
 		"DiskHash="+web.DiskHash+"\n")
 
@@ -194,4 +194,26 @@ func TestOwnCredentialsRefused(t *testing.T) {
 			t.Errorf("%s: err = %v", name, err)
 		}
 	}
+}
+
+func TestEphemeralVMUnit(t *testing.T) {
+	c, err := config.Parse("project = \"lab\"\n[vm.job]\nimage = \"x\"\nephemeral = true\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := Render(resource.FromConfig(c)[0], opts(t)).Content
+	overlay := "/var/lib/spawnah/lab/vms/job/run"
+	wantAll(t, "ephemeral", content,
+		"vm-run --socket /run/spawnah/lab-job/console --runtime "+overlay+" -- /usr/bin/systemd-vmspawn",
+		" --ephemeral ",
+		"vm-poweroff --machine lab-job --timeout 90s --runtime "+overlay+"\n",
+		"Restart=always\n")
+
+	plain := Render(resources(t)["vm.solo"], opts(t)).Content
+	for _, absent := range []string{"--ephemeral", "console --runtime", "Restart=always"} {
+		if strings.Contains(plain, absent) {
+			t.Errorf("a VM that is not ephemeral has %q:\n%s", absent, plain)
+		}
+	}
+	wantAll(t, "plain", plain, "Restart=on-failure\n")
 }

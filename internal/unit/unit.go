@@ -97,6 +97,21 @@ func vmService(r resource.Resource, o Options) string {
 	dir := resource.VMDir(r.Project, r.Name)
 
 	var deps, attach, mac string
+	run := []string{o.Bin, "internal", "vm-run", "--socket", console.SocketPath(v.Machine)}
+	// vmspawn keeps an ephemeral VM's writes in its runtime directory, which
+	// is in memory unless it is told of another: a guest that wrote a
+	// gigabyte would take a gigabyte of the host's RAM. Its control socket
+	// moves there with it. Every VM's power-off is told of the place, since
+	// it may be stopping a VM that was started while `ephemeral` was on.
+	overlay := resource.OverlayDir(r.Project, r.Name)
+	stop := []string{o.Bin, "internal", "vm-poweroff", "--machine", v.Machine, "--timeout", "90s", "--runtime", overlay}
+	restart := "on-failure"
+	if v.Ephemeral {
+		run = append(run, "--runtime", overlay)
+		// A guest that powers itself off has finished with this root and is
+		// due a new one. `systemctl stop` still stops it.
+		restart = "always"
+	}
 	if v.MAC != "" {
 		mac = "Environment=SYSTEMD_VMSPAWN_NETWORK_MAC=" + v.MAC + "\n"
 	}
@@ -122,7 +137,7 @@ RuntimeDirectoryMode=0700
 %sExecStop=%s
 KillMode=mixed
 TimeoutStopSec=120
-Restart=on-failure
+Restart=%s
 
 [Install]
 WantedBy=multi-user.target
@@ -130,10 +145,10 @@ WantedBy=multi-user.target
 %s`, r.Project, r.Name, deps,
 		strings.TrimPrefix(filepath.Dir(console.SocketPath(v.Machine)), "/run/"),
 		mac,
-		quoteArgs(append([]string{o.Bin, "internal", "vm-run", "--socket", console.SocketPath(v.Machine), "--"},
-			VMSpawnArgs(v, dir)...)...),
+		quoteArgs(append(append(run, "--"), VMSpawnArgs(v, dir)...)...),
 		attach,
-		quoteArgs(o.Bin, "internal", "vm-poweroff", "--machine", v.Machine, "--timeout", "90s"),
+		quoteArgs(stop...),
+		restart,
 		metadata(r))
 }
 
@@ -174,6 +189,9 @@ func VMSpawnArgs(v *resource.VM, dir string) []string {
 		fmt.Sprintf("--ram=%d", v.Memory),
 		"--console=interactive",
 		"--keep-unit",
+	}
+	if v.Ephemeral {
+		args = append(args, "--ephemeral")
 	}
 	if v.Bridge != "" {
 		args = append(args, "--network-tap")
