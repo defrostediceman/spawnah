@@ -291,6 +291,82 @@ func TestStartAndDown(t *testing.T) {
 	}
 }
 
+func TestReplaceKeepsDiskWhenImageFails(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	if err := os.WriteFile(f.vmFile("disk.raw"), []byte("guest wrote this"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.a.Base = func(context.Context, string, uint64) (string, error) { return "", errors.New("no such image") }
+	c, _ := config.Parse(strings.Replace(spec, "os:1", "os:typo", 1), t.TempDir())
+	f.sd.calls = nil
+	err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
+	if err == nil || !strings.Contains(err.Error(), "no such image") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(f.sd.calls) != 0 {
+		t.Errorf("the VM was touched before its new image was had: %v", f.sd.calls)
+	}
+	if read(t, f.vmFile("disk.raw")) != "guest wrote this" {
+		t.Error("the old disk was lost to a replace that could not finish")
+	}
+}
+
+func TestCreateDoesNotAdoptLeftoverDisk(t *testing.T) {
+	f := newFixture(t)
+	if err := os.MkdirAll(filepath.Dir(f.vmFile("disk.raw")), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.vmFile("disk.raw"), []byte("some other image"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.converge(spec)
+	if read(t, f.vmFile("disk.raw")) != "base disk" {
+		t.Error("a new VM booted a disk left in its directory")
+	}
+}
+
+func TestStartRebuildsMissingDisk(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	if err := os.Remove(f.vmFile("disk.raw")); err != nil {
+		t.Fatal(err)
+	}
+	existing := f.existing()
+	for i := range existing {
+		existing[i].Active = false
+	}
+	c, _ := config.Parse(spec, t.TempDir())
+	if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), existing)); err != nil {
+		t.Fatal(err)
+	}
+	if read(t, f.vmFile("disk.raw")) != "base disk" {
+		t.Error("a VM was started without a disk")
+	}
+}
+
+func TestFailedDeleteIsFoundAgain(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	c, _ := config.Parse("project = \"lab\"\n", t.TempDir())
+	f.sd.failOn = "reload"
+	if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing())); err == nil {
+		t.Fatal("no error")
+	}
+	// Whatever was not finished must still be there to be planned again.
+	f.sd.failOn = ""
+	left := f.existing()
+	if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), left)); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.existing(); len(got) != 0 {
+		t.Errorf("left after the second run: %+v", got)
+	}
+	if _, err := os.Stat(filepath.Join(f.root, resource.VMDir("lab", "web"))); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("vm directory orphaned: %v", err)
+	}
+}
+
 func TestFailedImageLeavesNoVM(t *testing.T) {
 	f := newFixture(t)
 	f.a.Base = func(context.Context, string, uint64) (string, error) { return "", errors.New("no such image") }

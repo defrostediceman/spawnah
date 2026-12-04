@@ -55,7 +55,8 @@ func Discover(unitDir, project string) ([]Existing, error) {
 		if err != nil {
 			return nil, err
 		}
-		// The glob also matches "lab-b" units when asked for "lab".
+		// Nothing but this project's units match the glob while project
+		// names have no "-" in them; this holds if that ever changes.
 		if e.Project != project {
 			continue
 		}
@@ -112,9 +113,12 @@ func readUnit(path string) (Existing, error) {
 	if err := sc.Err(); err != nil {
 		return Existing{}, fmt.Errorf("%s: %w", path, err)
 	}
-	if e.Project == "" || e.Name == "" || (e.Kind != resource.KindNetwork && e.Kind != resource.KindVM) {
+	// The names are used to build paths that get removed, so they must be
+	// the ones the unit's own file name was made from.
+	named := e.Project != "" && e.Name != "" && filepath.Base(path) == resource.UnitName(e.Project, e.Kind, e.Name)
+	if !named || (e.Kind != resource.KindNetwork && e.Kind != resource.KindVM) {
 		return Existing{}, hint.New(
-			fmt.Sprintf("%s: missing or incomplete [%s] section; not created by spawnah?", path, Section),
+			fmt.Sprintf("%s: its [%s] section is missing, incomplete or names another unit, so spawnah did not create it", path, Section),
 			"spawnah owns the unit names spawnah-<project>-*; move this file out of the way")
 	}
 	return e, nil

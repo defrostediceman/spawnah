@@ -157,9 +157,9 @@ func describe(a Action) string {
 		return "create"
 	case Update:
 		if vm {
-			return "update: " + why + " (restarts the vm, disk kept)"
+			return "update: " + why + " (restarts the VM, disk kept)"
 		}
-		return "update: " + why + " (restarts the network and the vms on it)"
+		return "update: " + why + " (restarts the network and the VMs on it)"
 	case Replace:
 		return "replace: " + why + " (disk rebuilt, DATA ON IT IS LOST)"
 	case Start:

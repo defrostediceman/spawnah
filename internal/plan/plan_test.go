@@ -150,7 +150,7 @@ func TestRenderSaysWhy(t *testing.T) {
 	e := have(vm("web", "h1", "disk"))
 	var buf bytes.Buffer
 	Render(&buf, []Action{{Op: Update, Desired: &d, Existing: &e, Changes: []string{"cpus", "memory"}}})
-	if !strings.Contains(buf.String(), "update: cpus, memory (restarts the vm, disk kept)") {
+	if !strings.Contains(buf.String(), "update: cpus, memory (restarts the VM, disk kept)") {
 		t.Errorf("got:\n%s", buf.String())
 	}
 	buf.Reset()

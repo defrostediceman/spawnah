@@ -78,7 +78,7 @@ type VM struct {
 	RebootOnPanic    bool `json:"reboot_on_panic,omitempty"`
 }
 
-// ID is how a resource is addressed in plans, e.g. "vm.web".
+// ID is how a resource is addressed in plans, such as "vm.web".
 func (r Resource) ID() string {
 	kind := "network"
 	if r.Kind == KindVM {
@@ -107,9 +107,8 @@ func UnitName(project string, kind Kind, name string) string {
 	return fmt.Sprintf("spawnah-%s-%s-%s.service", project, kind, name)
 }
 
-// UnitGlob matches every unit name a project could own. It can also match
-// units of a project whose name extends this one ("lab" vs "lab-b"), so
-// callers must check the Project recorded inside the unit.
+// UnitGlob matches every unit name a project could own. Callers still check
+// the Project recorded inside the unit.
 func UnitGlob(project string) string {
 	return filepath.Join(UnitDir, fmt.Sprintf("spawnah-%s-*.service", project))
 }

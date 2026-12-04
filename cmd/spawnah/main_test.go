@@ -267,8 +267,8 @@ func TestConsoleArguments(t *testing.T) {
 	f := newFixture(t)
 	f.env.root = true
 	for args, want := range map[string]string{
-		"console":      "usage: spawnah console",
-		"console nope": "no vm \"nope\" in the spec\nhint: the spec's vms are: web",
+		"console":      "console takes one VM name\nhint: usage: spawnah console",
+		"console nope": "no VM \"nope\" in the spec\nhint: the spec's VMs are: web",
 		"console web":  "console needs a terminal",
 	} {
 		f.out.Reset()
@@ -311,8 +311,7 @@ func TestConfirm(t *testing.T) {
 func TestPlanIgnoresOtherProjects(t *testing.T) {
 	f := newFixture(t)
 	f.install()
-	// "lab-b" units match the glob for "lab" but belong to another project.
-	f.writeSpec(strings.Replace(spec, `project = "lab"`, `project = "lab-b"`, 1))
+	f.writeSpec(strings.Replace(spec, `project = "lab"`, `project = "labb"`, 1))
 	f.install()
 
 	f.writeSpec("project = \"lab\"\n")
@@ -340,8 +339,34 @@ func TestPlanErrors(t *testing.T) {
 	if err := os.WriteFile(foreign, []byte("[Service]\nExecStart=/bin/true\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if code, out := f.plan(); code != exitError || !strings.Contains(out, "not created by spawnah") {
+	if code, out := f.plan(); code != exitError || !strings.Contains(out, "spawnah did not create it") {
 		t.Errorf("foreign unit: code %d\n%s", code, out)
+	}
+
+	// Nor is a unit whose recorded name is not the one in its file name:
+	// that name is used to build the paths destroy removes.
+	lying := "[X-Spawnah]\nProject=lab\nKind=vm\nName=../../..\nHash=x\n"
+	if err := os.WriteFile(foreign, []byte(lying), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := f.plan(); code != exitError || !strings.Contains(out, "spawnah did not create it") {
+		t.Errorf("unit naming another: code %d\n%s", code, out)
+	}
+	if err := os.Remove(foreign); err != nil {
+		t.Fatal(err)
+	}
+
+	// Several problems in a spec are one error, each on a line of its own.
+	f.writeSpec("project = \"Lab\"\nbogus = 1\n")
+	code, out := f.plan()
+	if code != exitError || !strings.Contains(out, "2 problems in the spec\n  unknown key") || !strings.Contains(out, "\nhint: ") {
+		t.Errorf("two problems: code %d\n%s", code, out)
+	}
+
+	// A file the spec names is not the spec file: the hint must not say so.
+	f.writeSpec(strings.Replace(spec, "[vm.web]", "[vm.web.inject]\nroot_ssh_keys = [\"/nonexistent/key.pub\"]\n[vm.web]", 1))
+	if code, out := f.plan(); code != exitError || strings.Contains(out, "-f FILE") || !strings.Contains(out, "/nonexistent/key.pub") {
+		t.Errorf("missing key file: code %d\n%s", code, out)
 	}
 }
 

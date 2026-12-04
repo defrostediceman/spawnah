@@ -68,7 +68,7 @@ Flags:
 // state is what spawnah needs to ask of systemd beyond changing it.
 type state interface {
 	apply.Systemd
-	// State is the unit's ActiveState, e.g. "active", "inactive", "failed".
+	// State is the unit's ActiveState, such as "active", "inactive" or "failed".
 	State(ctx context.Context, unit string) string
 }
 
@@ -79,9 +79,11 @@ type env struct {
 	unitDir string
 	systemd state
 	run     image.Runner
-	// bin is the path units use to call back into spawnah.
-	bin  string
-	root bool
+	// bin is the path units use to call back into spawnah. checkBin, when
+	// set, says whether units may safely be pointed at it.
+	bin      string
+	checkBin func(path string) error
+	root     bool
 	// verbose adds a failed command's own output to the error.
 	verbose bool
 }
@@ -113,16 +115,17 @@ func main() {
 		bin, err = filepath.EvalSymlinks(bin)
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "spawnah: finding my own path: %v\n", err)
+		fmt.Fprintf(os.Stderr, "spawnah: finding the spawnah binary: %v\n", err)
 		os.Exit(exitError)
 	}
 	e := env{
 		stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr,
-		unitDir: resource.UnitDir,
-		systemd: systemctl{run: runCommand},
-		run:     runCommand,
-		bin:     bin,
-		root:    os.Geteuid() == 0,
+		unitDir:  resource.UnitDir,
+		systemd:  systemctl{run: runCommand},
+		run:      runCommand,
+		bin:      bin,
+		checkBin: rootOwned,
+		root:     os.Geteuid() == 0,
 	}
 	os.Exit(run(e, os.Args[1:]))
 }
@@ -146,8 +149,7 @@ func run(e env, args []string) int {
 		fmt.Fprint(e.stdout, usage)
 		return exitOK
 	}
-	fmt.Fprintf(e.stderr, "spawnah: unknown command %q\n\n%s", args[0], usage)
-	return exitError
+	return e.fail(hint.New(fmt.Sprintf("unknown command %q", args[0]), "spawnah help lists the commands"))
 }
 
 // cmdSpec runs the commands that work from a spec file.
@@ -168,12 +170,10 @@ func cmdSpec(e env, name string, args []string) int {
 	}
 	if name == "console" {
 		if fs.NArg() != 1 {
-			fmt.Fprintln(e.stderr, "usage: spawnah console [-f FILE] VM")
-			return exitError
+			return e.fail(hint.New("console takes one VM name", "usage: spawnah console [-f FILE] VM"))
 		}
 	} else if fs.NArg() > 0 {
-		fmt.Fprintf(e.stderr, "spawnah %s: unexpected argument %q\n", name, fs.Arg(0))
-		return exitError
+		return e.fail(hint.New(fmt.Sprintf("%s: unexpected argument %q", name, fs.Arg(0)), "flags go before any other argument"))
 	}
 	if name != "plan" && name != "status" && !e.root {
 		return e.fail(hint.New(name+" must be run as root", "run it with sudo"))
@@ -183,11 +183,14 @@ func cmdSpec(e env, name string, args []string) int {
 	defer stop()
 
 	cfg, err := config.Load(*file)
-	if errors.Is(err, os.ErrNotExist) {
+	// Only the spec file itself being missing: a file the spec names, such
+	// as a key, can be missing too.
+	var missing *os.PathError
+	if errors.As(err, &missing) && missing.Path == *file && errors.Is(missing, os.ErrNotExist) {
 		return e.fail(hint.Wrap(err, "name the spec file with -f FILE"))
 	}
 	if err != nil {
-		return e.fail(fmt.Errorf("%s: %w", *file, err))
+		return e.fail(specError(*file, err))
 	}
 	if name == "console" {
 		if err := cmdConsole(e, cfg, fs.Arg(0)); err != nil {
@@ -258,6 +261,11 @@ func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error
 	plan.Render(e.stdout, actions)
 	if len(actions) == 0 {
 		return exitOK, nil
+	}
+	if e.checkBin != nil {
+		if err := e.checkBin(e.bin); err != nil {
+			return exitError, err
+		}
 	}
 	if !confirm(e, actions, yes) {
 		return exitError, errNotConfirmed
@@ -341,14 +349,51 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 	return exitOK, w.Flush()
 }
 
+// rootOwned refuses a spawnah binary that someone other than root could
+// replace. The units run it as root at every start, so a binary in a home
+// directory would hand root to whoever can write there.
+func rootOwned(bin string) error {
+	for p := bin; ; p = filepath.Dir(p) {
+		info, err := os.Stat(p)
+		if err != nil {
+			return err
+		}
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || st.Uid != 0 || info.Mode().Perm()&0o022 != 0 {
+			return hint.New(
+				fmt.Sprintf("the units would run %s as root, and a user other than root can change %s", bin, p),
+				"install spawnah where only root can write, such as /usr/local/bin, and run that copy")
+		}
+		if p == filepath.Dir(p) {
+			return nil
+		}
+	}
+}
+
+// specError puts a spec's problems under one cause line, so that several of
+// them still read as one error.
+func specError(file string, err error) error {
+	joined, ok := err.(interface{ Unwrap() []error }) //nolint:errorlint // Load returns the joined error itself
+	if !ok || len(joined.Unwrap()) < 2 {
+		return fmt.Errorf("%s: %w", file, err)
+	}
+	problems := joined.Unwrap()
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s: %d problems in the spec", file, len(problems))
+	for _, p := range problems {
+		fmt.Fprintf(&b, "\n  %v", p)
+	}
+	return hint.New(b.String(), "fix them and run the command again")
+}
+
 // cmdConsole attaches the terminal to a VM's console until it is detached.
 func cmdConsole(e env, cfg *config.Config, vm string) error {
 	if _, ok := cfg.VMs[vm]; !ok {
-		return hint.New(fmt.Sprintf("no vm %q in the spec", vm), "the spec's vms are: %s", strings.Join(vmNames(cfg), ", "))
+		return hint.New(fmt.Sprintf("no VM %q in the spec", vm), "the spec's VMs are: %s", strings.Join(vmNames(cfg), ", "))
 	}
 	in, ok := e.stdin.(*os.File)
 	if !ok {
-		return errors.New("console needs a terminal or a file as its input")
+		return hint.New("console needs a terminal or a file as its input", "run it from a terminal")
 	}
 	err := console.Attach(console.SocketPath(resource.MachineName(cfg.Project, vm)), in, e.stdout)
 	if errors.Is(err, console.ErrNotRunning) {

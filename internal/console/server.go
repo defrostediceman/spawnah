@@ -145,6 +145,9 @@ func (s *Server) accept(ln net.Listener, master *os.File) {
 			return
 		}
 		s.mu.Lock()
+		// With a deadline, as in output: a client that does not read must
+		// not hold up the console for the others.
+		_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
 		_, _ = conn.Write(s.recent)
 		s.clients[conn] = struct{}{}
 		s.mu.Unlock()

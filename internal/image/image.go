@@ -36,15 +36,15 @@ type Builder struct {
 	Logf     func(format string, args ...any)
 }
 
-// Base returns the path of the base disk for image at size bytes, pulling
-// the image and building the disk if it is not cached.
+// Base pulls image and returns the path of its base disk at size bytes,
+// building the disk if it is not cached.
 func (b *Builder) Base(ctx context.Context, image string, size uint64) (string, error) {
 	b.Logf("pulling %s", image)
-	if _, err := b.Run(ctx, "podman", "pull", "--quiet", image); err != nil {
+	if _, err := b.Run(ctx, "podman", "pull", "--quiet", "--", image); err != nil {
 		return "", hint.Wrap(fmt.Errorf("pulling %s: %w", image, err),
 			"check the image name, and that root can pull it: sudo podman pull %s", image)
 	}
-	out, err := b.Run(ctx, "podman", "image", "inspect", "--format", "{{.Digest}}", image)
+	out, err := b.Run(ctx, "podman", "image", "inspect", "--format", "{{.Digest}}", "--", image)
 	if err != nil {
 		return "", fmt.Errorf("inspecting %s: %w", image, err)
 	}
@@ -118,14 +118,20 @@ func createSparse(path string, size uint64) error {
 
 // Clone copies the base disk to dst, which must not exist. On a filesystem
 // with reflinks the copy shares the base's blocks and is instant; otherwise
-// the data is copied and holes are kept as holes.
+// the data is copied and holes are kept as holes. dst appears only once the
+// copy is complete and on disk, so an interrupted clone never leaves a disk
+// that looks whole.
 func Clone(base, dst string) (err error) {
+	if _, err := os.Lstat(dst); err == nil {
+		return fmt.Errorf("%s: %w", dst, os.ErrExist)
+	}
 	in, err := os.Open(base)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	tmp := dst + ".tmp"
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}
@@ -133,15 +139,20 @@ func Clone(base, dst string) (err error) {
 		if cerr := out.Close(); err == nil {
 			err = cerr
 		}
+		if err == nil {
+			err = os.Rename(tmp, dst)
+		}
 		if err != nil {
-			_ = os.Remove(dst)
+			_ = os.Remove(tmp)
 		}
 	}()
 
-	if unix.IoctlFileClone(int(out.Fd()), int(in.Fd())) == nil {
-		return nil
+	if unix.IoctlFileClone(int(out.Fd()), int(in.Fd())) != nil {
+		if err := copySparse(out, in); err != nil {
+			return err
+		}
 	}
-	return copySparse(out, in)
+	return out.Sync()
 }
 
 // copySparse copies only the regions of in that hold data.

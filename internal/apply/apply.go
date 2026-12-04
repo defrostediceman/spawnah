@@ -70,8 +70,20 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 	case plan.Delete:
 		return a.remove(ctx, *act.Existing)
 	case plan.Start:
+		// A VM whose disk has gone, after a replace that failed part-way
+		// for instance, gets a new one.
+		if act.Desired.Kind == resource.KindVM {
+			if err := a.prepareVM(ctx, *act.Desired); err != nil {
+				return err
+			}
+		}
 		return a.start(ctx, act.Desired.UnitName(), false)
 	case plan.Replace:
+		// The new base disk first: if the image cannot be had, the VM and
+		// its old disk are left as they were.
+		if _, err := a.Base(ctx, act.Desired.VM.Image, act.Desired.VM.Disk); err != nil {
+			return err
+		}
 		if err := a.Systemd.Stop(ctx, act.Desired.UnitName()); err != nil {
 			return err
 		}
@@ -79,6 +91,16 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 		// installation mean nothing to the new one.
 		if err := os.RemoveAll(a.path(resource.VMDir(act.Desired.Project, act.Desired.Name))); err != nil {
 			return err
+		}
+	case plan.Create:
+		// No unit owned this VM, so neither did anything own what is in its
+		// directory: the leavings of a create or delete that failed
+		// part-way. Booting a disk found there would run an image the spec
+		// may not name.
+		if act.Desired.Kind == resource.KindVM {
+			if err := os.RemoveAll(a.path(resource.VMDir(act.Desired.Project, act.Desired.Name))); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -176,21 +198,26 @@ func (a *Applier) remove(ctx context.Context, e host.Existing) error {
 	if err := a.Systemd.Disable(ctx, name); err != nil {
 		return err
 	}
+	// The unit goes last: while it exists the resource is still found, so a
+	// removal that fails part-way is finished by the next run.
+	if e.Kind == resource.KindVM {
+		if err := os.RemoveAll(a.path(resource.VMDir(e.Project, e.Name))); err != nil {
+			return err
+		}
+	} else {
+		// The daemon removes its bridge and rules when stopped; this covers
+		// one that was killed instead.
+		if err := a.NetDown(resource.BridgeName(e.Project, e.Name)); err != nil {
+			return err
+		}
+		if err := os.RemoveAll(filepath.Dir(a.path(resource.LeaseFile(e.Project, e.Name)))); err != nil {
+			return err
+		}
+	}
 	if err := os.Remove(e.UnitPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := a.Systemd.DaemonReload(ctx); err != nil {
-		return err
-	}
-	if e.Kind == resource.KindVM {
-		return os.RemoveAll(a.path(resource.VMDir(e.Project, e.Name)))
-	}
-	// The daemon removes its bridge and rules when stopped; this covers one
-	// that was killed instead.
-	if err := a.NetDown(resource.BridgeName(e.Project, e.Name)); err != nil {
-		return err
-	}
-	return os.RemoveAll(filepath.Dir(a.path(resource.LeaseFile(e.Project, e.Name))))
+	return a.Systemd.DaemonReload(ctx)
 }
 
 // Down stops and disables everything that exists, VMs before the networks

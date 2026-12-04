@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/defrostediceman/spawnah/internal/image"
 )
@@ -27,8 +29,14 @@ func (c *commandError) Unwrap() error { return c.err }
 
 // runCommand runs a host command and returns its standard output.
 func runCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
-	// Only systemctl and podman are run, with arguments from a validated spec.
+	// Only systemctl, podman and systemd-vmspawn are run; arguments come from
+	// a validated spec or are fixed.
 	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // see above
+	// Interrupted, a command is asked to stop before it is killed: podman
+	// passes the request on to the container building a disk, which would
+	// otherwise carry on after spawnah had gone.
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 30 * time.Second
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
