@@ -1,0 +1,180 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package image turns a bootc container image into VM disks: one base disk
+// per image and size, built once with `bootc install to-disk` and cached,
+// then cloned for each VM.
+package image
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"golang.org/x/sys/unix"
+)
+
+// Filesystem is the root filesystem of built disks. Stock bootc images carry
+// no install configuration, so one has to be named.
+const Filesystem = "xfs"
+
+// Runner runs a host command and returns its standard output.
+type Runner func(ctx context.Context, name string, args ...string) ([]byte, error)
+
+type Builder struct {
+	Run Runner
+	// CacheDir holds the base disks, named by what they were built from.
+	CacheDir string
+	Logf     func(format string, args ...any)
+}
+
+// Base returns the path of the base disk for image at size bytes, pulling
+// the image and building the disk if it is not cached.
+func (b *Builder) Base(ctx context.Context, image string, size uint64) (string, error) {
+	b.Logf("pulling %s", image)
+	if _, err := b.Run(ctx, "podman", "pull", "--quiet", image); err != nil {
+		return "", fmt.Errorf("pulling %s: %w", image, err)
+	}
+	out, err := b.Run(ctx, "podman", "image", "inspect", "--format", "{{.Digest}}", image)
+	if err != nil {
+		return "", fmt.Errorf("inspecting %s: %w", image, err)
+	}
+	digest := strings.TrimSpace(string(out))
+	if !strings.HasPrefix(digest, "sha256:") {
+		return "", fmt.Errorf("inspecting %s: unexpected digest %q", image, digest)
+	}
+
+	base := filepath.Join(b.CacheDir, cacheKey(digest, size)+".raw")
+	if _, err := os.Stat(base); err == nil {
+		b.Logf("using cached disk for %s", digest)
+		return base, nil
+	}
+
+	// Build in a directory of its own and move the result into place, so a
+	// failed or interrupted build never leaves a disk that looks complete.
+	if err := os.MkdirAll(b.CacheDir, 0o700); err != nil {
+		return "", err
+	}
+	work, err := os.MkdirTemp(b.CacheDir, ".build-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(work)
+
+	disk := filepath.Join(work, "disk.raw")
+	if err := createSparse(disk, size); err != nil {
+		return "", err
+	}
+	b.Logf("building a %d MiB disk from %s (this takes a few minutes)", size>>20, image)
+	if _, err := b.Run(ctx, "podman", installArgs(image, work)...); err != nil {
+		return "", fmt.Errorf("bootc install of %s: %w", image, err)
+	}
+	if err := os.Rename(disk, base); err != nil {
+		return "", err
+	}
+	return base, nil
+}
+
+func cacheKey(digest string, size uint64) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s\n%d\n%s\n", digest, size, Filesystem))
+	return hex.EncodeToString(sum[:])[:32]
+}
+
+// installArgs is the podman command that installs image onto the disk file
+// in work. bootc needs the host's devices and container storage to do it.
+func installArgs(image, work string) []string {
+	return []string{
+		"run", "--rm", "--privileged", "--pid=host",
+		"--security-opt", "label=type:unconfined_t",
+		"-v", "/dev:/dev",
+		"-v", "/var/lib/containers:/var/lib/containers",
+		"-v", work + ":/output",
+		image,
+		"bootc", "install", "to-disk", "--via-loopback", "--generic-image",
+		"--filesystem", Filesystem, "--wipe", "/output/disk.raw",
+	}
+}
+
+func createSparse(path string, size uint64) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if size > 1<<62 {
+		return fmt.Errorf("disk size %d is too large", size)
+	}
+	return f.Truncate(int64(size))
+}
+
+// Clone copies the base disk to dst, which must not exist. On a filesystem
+// with reflinks the copy shares the base's blocks and is instant; otherwise
+// the data is copied and holes are kept as holes.
+func Clone(base, dst string) (err error) {
+	in, err := os.Open(base)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := out.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			_ = os.Remove(dst)
+		}
+	}()
+
+	if unix.IoctlFileClone(int(out.Fd()), int(in.Fd())) == nil {
+		return nil
+	}
+	return copySparse(out, in)
+}
+
+// copySparse copies only the regions of in that hold data.
+func copySparse(out, in *os.File) error {
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	size := info.Size()
+	if err := out.Truncate(size); err != nil {
+		return err
+	}
+	fd := int(in.Fd())
+	var off int64
+	for off < size {
+		data, err := unix.Seek(fd, off, unix.SEEK_DATA)
+		if errors.Is(err, unix.ENXIO) {
+			break // only a hole is left
+		}
+		if err != nil {
+			return err
+		}
+		hole, err := unix.Seek(fd, data, unix.SEEK_HOLE)
+		if err != nil {
+			return err
+		}
+		if _, err := in.Seek(data, io.SeekStart); err != nil {
+			return err
+		}
+		if _, err := out.Seek(data, io.SeekStart); err != nil {
+			return err
+		}
+		if _, err := io.CopyN(out, in, hole-data); err != nil {
+			return err
+		}
+		off = hole
+	}
+	return nil
+}
