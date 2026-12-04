@@ -13,6 +13,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/defrostediceman/spawnah/internal/hint"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 )
@@ -52,6 +53,14 @@ func ensureBridge(name string, gateway netip.Addr, bits int) error {
 		return fmt.Errorf("%s exists and is a %s, not a bridge", name, link.Type())
 	}
 
+	// The network is IPv4 only. Left on, IPv6 would give the bridge a
+	// link-local address guests can reach, and let a guest's router
+	// advertisement give the host an address and a default route.
+	off := fmt.Sprintf("/proc/sys/net/ipv6/conf/%s/disable_ipv6", name)
+	if err := os.WriteFile(off, []byte("1\n"), 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("turning IPv6 off on bridge %s: %w", name, err)
+	}
+
 	addr, err := netlink.ParseAddr(fmt.Sprintf("%s/%d", gateway, bits))
 	if err != nil {
 		return err
@@ -61,6 +70,35 @@ func ensureBridge(name string, gateway netip.Addr, bits int) error {
 	}
 	if err := netlink.LinkSetUp(link); err != nil {
 		return fmt.Errorf("bringing up bridge %s: %w", name, err)
+	}
+	return nil
+}
+
+// subnetFree refuses a subnet that overlaps an address already on another
+// interface: another project's network, or a network the host is on. Two
+// interfaces with one subnet leave the kernel with conflicting routes.
+func subnetFree(bridge string, subnet netip.Prefix) error {
+	addrs, err := netlink.AddrList(nil, netlink.FAMILY_V4)
+	if err != nil {
+		return err
+	}
+	for _, a := range addrs {
+		ip, ok := netip.AddrFromSlice(a.IP.To4())
+		ones, _ := a.Mask.Size()
+		if !ok || ip.IsLoopback() {
+			continue
+		}
+		other := netip.PrefixFrom(ip, ones).Masked()
+		if !other.Overlaps(subnet) {
+			continue
+		}
+		link, err := netlink.LinkByIndex(a.LinkIndex)
+		if err != nil || link.Attrs().Name == bridge {
+			continue
+		}
+		return hint.New(
+			fmt.Sprintf("subnet %s overlaps %s on %s", subnet, other, link.Attrs().Name),
+			"give the network a subnet nothing else on this host uses")
 	}
 	return nil
 }

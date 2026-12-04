@@ -45,11 +45,14 @@ func Run(ctx context.Context, c Config) error {
 	if c.Logf == nil {
 		c.Logf = func(string, ...any) {}
 	}
-	pool, err := NewPool(c.Subnet, c.LeaseFile)
+	pool, err := NewPool(c.Subnet, c.LeaseFile, c.Logf)
 	if err != nil {
 		return err
 	}
 
+	if err := subnetFree(c.Bridge, c.Subnet); err != nil {
+		return err
+	}
 	if err := ensureBridge(c.Bridge, pool.Gateway(), c.Subnet.Bits()); err != nil {
 		return err
 	}
@@ -61,7 +64,7 @@ func Run(ctx context.Context, c Config) error {
 	if err := applyFirewall(c.Bridge, c.Subnet, c.NAT); err != nil {
 		return err
 	}
-	srv, err := newDHCPServer(pool, c.NAT, c.Logf).serve(c.Bridge)
+	srv, stopped, err := newDHCPServer(pool, c.NAT, c.Logf).serve(c.Bridge)
 	if err != nil {
 		return fmt.Errorf("dhcp on %s: %w", c.Bridge, err)
 	}
@@ -72,9 +75,15 @@ func Run(ctx context.Context, c Config) error {
 		c.Logf("sd_notify: %v", err)
 	}
 
-	<-ctx.Done()
-	_ = srv.Close()
-	return Down(c.Bridge)
+	select {
+	case <-ctx.Done():
+		_ = srv.Close()
+		return Down(c.Bridge)
+	case err := <-stopped:
+		// The bridge and rules are left for the restarted daemon to adopt,
+		// so running VMs stay connected.
+		return fmt.Errorf("dhcp on %s stopped: %w", c.Bridge, err)
+	}
 }
 
 // Down removes a network's firewall rules and bridge. It is safe to call for

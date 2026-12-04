@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,7 +17,7 @@ import (
 
 func testPool(t *testing.T, cidr string) (*Pool, *time.Time) {
 	t.Helper()
-	p, err := NewPool(netip.MustParsePrefix(cidr), filepath.Join(t.TempDir(), "nets", "lan", "leases.json"))
+	p, err := NewPool(netip.MustParsePrefix(cidr), filepath.Join(t.TempDir(), "nets", "lan", "leases.json"), t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,32 +26,40 @@ func testPool(t *testing.T, cidr string) (*Pool, *time.Time) {
 	return p, &now
 }
 
+// lease takes mac through an offer and the request that makes it a lease.
+func lease(t *testing.T, p *Pool, mac, hostname string) netip.Addr {
+	t.Helper()
+	ip, ok := p.Offer(mac)
+	if !ok || !p.Request(mac, ip, hostname) {
+		t.Fatalf("%s: no lease (offered %s, %v)", mac, ip, ok)
+	}
+	return ip
+}
+
 func TestPoolAllocation(t *testing.T) {
 	p, now := testPool(t, "10.0.0.0/29") // usable: .2 to .6 (.1 gateway, .7 broadcast)
 
-	a, ok := p.Offer("aa", "web")
-	if !ok || a.String() != "10.0.0.2" {
-		t.Fatalf("first offer = %s, %v", a, ok)
+	a := lease(t, p, "aa", "web")
+	if a.String() != "10.0.0.2" {
+		t.Fatalf("first lease = %s", a)
 	}
-	if again, _ := p.Offer("aa", ""); again != a {
+	if again, _ := p.Offer("aa"); again != a {
 		t.Errorf("same client got %s then %s", a, again)
 	}
 	for i, mac := range []string{"bb", "cc", "dd", "ee"} {
-		ip, ok := p.Offer(mac, "")
-		if want := netip.AddrFrom4([4]byte{10, 0, 0, byte(3 + i)}); !ok || ip != want {
-			t.Fatalf("%s: got %s, %v; want %s", mac, ip, ok, want)
+		ip := lease(t, p, mac, "")
+		if want := netip.AddrFrom4([4]byte{10, 0, 0, byte(3 + i)}); ip != want {
+			t.Fatalf("%s: got %s, want %s", mac, ip, want)
 		}
 	}
-	if ip, ok := p.Offer("ff", ""); ok {
+	if ip, ok := p.Offer("ff"); ok {
 		t.Fatalf("full pool handed out %s", ip)
 	}
 
 	// An expired lease is reclaimed only once the pool has nothing free.
 	*now = now.Add(LeaseTime + time.Minute)
-	if _, ok := p.Offer("bb", ""); !ok { // bb renews and is fresh again
-		t.Fatal("renewal failed")
-	}
-	ip, ok := p.Offer("ff", "")
+	lease(t, p, "bb", "") // bb renews and is fresh again
+	ip, ok := p.Offer("ff")
 	if !ok || ip.String() != "10.0.0.2" {
 		t.Fatalf("reclaim: got %s, %v", ip, ok)
 	}
@@ -59,39 +68,89 @@ func TestPoolAllocation(t *testing.T) {
 	}
 }
 
+func TestPoolOffersAreShortLived(t *testing.T) {
+	p, now := testPool(t, "10.0.0.0/29")
+
+	// Discovers alone fill the pool only for as long as an offer lasts.
+	for _, mac := range []string{"a1", "a2", "a3", "a4", "a5"} {
+		if _, ok := p.Offer(mac); !ok {
+			t.Fatalf("%s: no offer", mac)
+		}
+	}
+	if ip, ok := p.Offer("bb"); ok {
+		t.Fatalf("offered %s while every address was on offer", ip)
+	}
+	if again, _ := p.Offer("a1"); again.String() != "10.0.0.2" {
+		t.Errorf("a repeated discover moved the offer to %s", again)
+	}
+	if leases, _ := ReadLeases(p.path); len(leases) != 0 {
+		t.Errorf("offers were stored as leases: %+v", leases)
+	}
+
+	*now = now.Add(offerTime + time.Second)
+	ip, ok := p.Offer("bb")
+	if !ok || ip.String() != "10.0.0.2" {
+		t.Fatalf("after the offers lapsed: %s, %v", ip, ok)
+	}
+	if p.Request("a1", ip, "") {
+		t.Error("a lapsed offer was confirmed")
+	}
+}
+
 func TestPoolRequestAndRelease(t *testing.T) {
 	p, _ := testPool(t, "10.0.0.0/24")
-	ip, _ := p.Offer("aa", "web")
+	ip, _ := p.Offer("aa")
 
-	if !p.Request("aa", ip, "") {
-		t.Error("client cannot confirm its own offer")
-	}
 	if p.Request("bb", ip, "") {
-		t.Error("another client confirmed an address it does not hold")
+		t.Error("another client confirmed an address it was not offered")
 	}
 	if p.Request("aa", ip.Next(), "") {
 		t.Error("client confirmed an address it was not offered")
 	}
+	if !p.Request("aa", ip, "web") {
+		t.Error("client cannot confirm its own offer")
+	}
+
+	// Only the holder, naming the address it holds, can release it.
+	p.Release("bb", ip)
+	p.Release("aa", ip.Next())
+	if !p.Request("aa", ip, "") {
+		t.Error("a release that did not match the lease ended it")
+	}
 
 	// A released address stays with its client while others are free.
-	p.Release("aa")
-	if other, _ := p.Offer("bb", ""); other == ip {
+	p.Release("aa", ip)
+	if other := lease(t, p, "bb", ""); other == ip {
 		t.Error("released address given to another client while the pool had room")
 	}
-	if back, _ := p.Offer("aa", ""); back != ip {
+	if back, _ := p.Offer("aa"); back != ip {
 		t.Errorf("returning client got %s, had %s", back, ip)
+	}
+}
+
+func TestPoolDecline(t *testing.T) {
+	p, _ := testPool(t, "10.0.0.0/24")
+	ip := lease(t, p, "aa", "")
+
+	// The address is in use by something else: the client must get another.
+	p.Decline("aa", ip)
+	if next := lease(t, p, "aa", ""); next == ip {
+		t.Errorf("declined address %s handed straight back", ip)
+	}
+	if other := lease(t, p, "bb", ""); other == ip {
+		t.Errorf("declined address %s handed to another client", ip)
 	}
 }
 
 func TestPoolPersists(t *testing.T) {
 	p, _ := testPool(t, "10.0.0.0/24")
-	ip, _ := p.Offer("aa", "web")
+	ip := lease(t, p, "aa", "web")
 
-	q, err := NewPool(p.subnet, p.path)
+	q, err := NewPool(p.subnet, p.path, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := q.Offer("aa", ""); got != ip {
+	if got, _ := q.Offer("aa"); got != ip {
 		t.Errorf("after reload: %s, want %s", got, ip)
 	}
 	leases, err := ReadLeases(p.path)
@@ -100,19 +159,37 @@ func TestPoolPersists(t *testing.T) {
 	}
 
 	// Leases from before a subnet change are dropped.
-	moved, err := NewPool(netip.MustParsePrefix("10.9.0.0/24"), p.path)
+	moved, err := NewPool(netip.MustParsePrefix("10.9.0.0/24"), p.path, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := moved.Offer("aa", ""); got.String() != "10.9.0.2" {
+	if got, _ := moved.Offer("aa"); got.String() != "10.9.0.2" {
 		t.Errorf("after subnet change: %s", got)
 	}
 
-	if err := os.WriteFile(p.path, []byte("not json"), 0o644); err != nil {
-		t.Fatal(err)
+	// A damaged lease file must not keep the network down.
+	for _, content := range []string{"not json", "", `[{"mac":`} {
+		if err := os.WriteFile(p.path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fresh, err := NewPool(p.subnet, p.path, t.Logf)
+		if err != nil {
+			t.Fatalf("lease file %q: %v", content, err)
+		}
+		if got := lease(t, fresh, "cc", ""); got.String() != "10.0.0.2" {
+			t.Errorf("lease file %q: first lease %s", content, got)
+		}
 	}
-	if _, err := NewPool(p.subnet, p.path); err == nil {
-		t.Error("corrupt lease file accepted")
+}
+
+func TestCleanHostname(t *testing.T) {
+	for in, want := range map[string]string{
+		"web": "web", "Web-1": "Web-1", "": "", "a\nb": "", "-x": "", "a b": "",
+		"x\x1b[2J": "", strings.Repeat("a", 64): "",
+	} {
+		if got := cleanHostname(in); got != want {
+			t.Errorf("cleanHostname(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 

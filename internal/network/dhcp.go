@@ -25,6 +25,10 @@ type dhcpServer struct {
 	router bool
 	dns    []net.IP
 	logf   func(format string, args ...any)
+	// busy bounds the requests handled at once. One that arrives when it is
+	// full is dropped, and the client asks again: a guest flooding the
+	// server cannot make it queue work without limit.
+	busy chan struct{}
 }
 
 func newDHCPServer(pool *Pool, nat bool, logf func(string, ...any)) *dhcpServer {
@@ -33,6 +37,7 @@ func newDHCPServer(pool *Pool, nat bool, logf func(string, ...any)) *dhcpServer 
 		mask:   net.CIDRMask(pool.subnet.Bits(), 32),
 		router: nat,
 		logf:   logf,
+		busy:   make(chan struct{}, 8),
 	}
 	if nat {
 		s.dns = hostResolvers()
@@ -84,21 +89,30 @@ func newDHCPConn(bridge string, gateway net.IP) (*dhcpConn, error) {
 }
 
 // serve answers DHCP on the bridge until the returned server is closed.
-func (s *dhcpServer) serve(bridge string) (*server4.Server, error) {
+// stopped receives the reason serving ended, which it does on its own if the
+// socket fails, when the bridge is taken away for instance.
+func (s *dhcpServer) serve(bridge string) (srv *server4.Server, stopped <-chan error, err error) {
 	conn, err := newDHCPConn(bridge, net.IP(s.pool.Gateway().AsSlice()))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	srv, err := server4.NewServer(bridge, nil, s.handle, server4.WithConn(conn))
+	srv, err = server4.NewServer(bridge, nil, s.handle, server4.WithConn(conn))
 	if err != nil {
 		_ = conn.Close()
-		return nil, err
+		return nil, nil, err
 	}
-	go func() { _ = srv.Serve() }()
-	return srv, nil
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve() }()
+	return srv, done, nil
 }
 
 func (s *dhcpServer) handle(conn net.PacketConn, _ net.Addr, req *dhcpv4.DHCPv4) {
+	select {
+	case s.busy <- struct{}{}:
+		defer func() { <-s.busy }()
+	default:
+		return
+	}
 	resp := s.reply(req)
 	if resp == nil {
 		return
@@ -122,10 +136,11 @@ func (s *dhcpServer) reply(req *dhcpv4.DHCPv4) *dhcpv4.DHCPv4 {
 		return nil
 	}
 	mac := req.ClientHWAddr.String()
+	hostname := cleanHostname(req.HostName())
 
 	switch req.MessageType() {
 	case dhcpv4.MessageTypeDiscover:
-		ip, ok := s.pool.Offer(mac, req.HostName())
+		ip, ok := s.pool.Offer(mac)
 		if !ok {
 			s.logf("dhcp: no free address for %s", mac)
 			return nil
@@ -138,15 +153,23 @@ func (s *dhcpServer) reply(req *dhcpv4.DHCPv4) *dhcpv4.DHCPv4 {
 			want = req.ClientIPAddr // renewing
 		}
 		ip, ok := netip.AddrFromSlice(want.To4())
-		if !ok || !s.pool.Request(mac, ip, req.HostName()) {
+		if !ok || !s.pool.Request(mac, ip, hostname) {
 			s.logf("dhcp: refused %s for %s", want, mac)
 			return s.build(req, dhcpv4.MessageTypeNak, netip.Addr{})
 		}
-		s.logf("dhcp: leased %s to %s %s", ip, mac, req.HostName())
+		s.logf("dhcp: leased %s to %s %s", ip, mac, hostname)
 		return s.build(req, dhcpv4.MessageTypeAck, ip)
 
-	case dhcpv4.MessageTypeRelease, dhcpv4.MessageTypeDecline:
-		s.pool.Release(mac)
+	case dhcpv4.MessageTypeRelease:
+		if ip, ok := netip.AddrFromSlice(req.ClientIPAddr.To4()); ok {
+			s.pool.Release(mac, ip)
+		}
+
+	case dhcpv4.MessageTypeDecline:
+		if ip, ok := netip.AddrFromSlice(req.RequestedIPAddress().To4()); ok {
+			s.logf("dhcp: %s declined %s: already in use", mac, ip)
+			s.pool.Decline(mac, ip)
+		}
 	}
 	return nil
 }

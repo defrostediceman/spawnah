@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"sync"
 	"time"
@@ -19,6 +21,26 @@ import (
 // address across renewals and, while the pool has room, after expiry too.
 const LeaseTime = time.Hour
 
+// offerTime is how long an offered address is held for a client that has not
+// yet asked for it. Only a request makes a lease, so a guest that floods
+// discovers ties addresses up for a minute, not an hour.
+const offerTime = time.Minute
+
+// declined prefixes the key of an address a client reported as already in
+// use on the network. It is kept out of the pool for a lease time.
+const declined = "declined "
+
+var leaseHostnameRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+
+// cleanHostname keeps a client's name only if it is a plain hostname label:
+// the name is the guest's to choose, and it is logged and stored.
+func cleanHostname(name string) string {
+	if leaseHostnameRe.MatchString(name) {
+		return name
+	}
+	return ""
+}
+
 type Lease struct {
 	MAC      string     `json:"mac"`
 	IP       netip.Addr `json:"ip"`
@@ -26,29 +48,47 @@ type Lease struct {
 	Expires  time.Time  `json:"expires"`
 }
 
+type offer struct {
+	ip      netip.Addr
+	expires time.Time
+}
+
 // Pool hands out the addresses of one subnet, keyed by client MAC, and keeps
-// them in a file so they survive a restart.
+// the leases in a file so they survive a restart.
 type Pool struct {
 	mu      sync.Mutex
 	subnet  netip.Prefix
 	gateway netip.Addr
 	path    string
 	now     func() time.Time
+	logf    func(format string, args ...any)
 	leases  map[string]Lease // by MAC
+	offers  map[string]offer // by MAC; never stored
 }
 
 // NewPool loads the leases stored at path, if any. Leases outside subnet (the
-// subnet was changed) are dropped.
-func NewPool(subnet netip.Prefix, path string) (*Pool, error) {
+// subnet was changed) are dropped. A lease file that cannot be read as leases
+// is started afresh: refusing to serve would take the network down for it.
+func NewPool(subnet netip.Prefix, path string, logf func(format string, args ...any)) (*Pool, error) {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
 	p := &Pool{
 		subnet:  subnet.Masked(),
 		gateway: subnet.Masked().Addr().Next(),
 		path:    path,
 		now:     time.Now,
+		logf:    logf,
 		leases:  map[string]Lease{},
+		offers:  map[string]offer{},
 	}
 	stored, err := ReadLeases(path)
-	if err != nil {
+	var syntax *json.SyntaxError
+	var mismatch *json.UnmarshalTypeError
+	switch {
+	case errors.As(err, &syntax), errors.As(err, &mismatch), errors.Is(err, io.ErrUnexpectedEOF):
+		logf("dhcp: starting with no leases: %v", err)
+	case err != nil:
 		return nil, err
 	}
 	for _, l := range stored {
@@ -86,81 +126,117 @@ func (p *Pool) usable(ip netip.Addr) bool {
 	return p.subnet.Contains(ip.Next()) // the broadcast address has no successor in the subnet
 }
 
-// Offer returns the address for mac: the one it already holds, else a free
-// one, else one whose lease has expired. ok is false when the pool is full.
-func (p *Pool) Offer(mac, hostname string) (ip netip.Addr, ok bool) {
+// Offer returns the address for mac: the one it already holds or was just
+// offered, else a free one, else one whose lease has expired. ok is false
+// when the pool is full. The address is held for a short while; it becomes a
+// lease only when the client asks for it with Request.
+func (p *Pool) Offer(mac string) (ip netip.Addr, ok bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	now := p.now()
 	if l, held := p.leases[mac]; held {
-		p.grant(mac, l.IP, hostname)
 		return l.IP, true
 	}
 	taken := map[netip.Addr]string{}
 	for m, l := range p.leases {
 		taken[l.IP] = m
 	}
+	offered := map[netip.Addr]bool{}
+	for m, o := range p.offers {
+		if o.expires.Before(now) {
+			delete(p.offers, m)
+			continue
+		}
+		if m == mac {
+			return o.ip, true
+		}
+		offered[o.ip] = true
+	}
 	var expired netip.Addr
 	for ip := p.gateway.Next(); p.usable(ip); ip = ip.Next() {
+		if offered[ip] {
+			continue
+		}
 		owner, used := taken[ip]
 		if !used {
-			p.grant(mac, ip, hostname)
+			p.offers[mac] = offer{ip: ip, expires: now.Add(offerTime)}
 			return ip, true
 		}
-		if !expired.IsValid() && p.leases[owner].Expires.Before(p.now()) {
+		if !expired.IsValid() && p.leases[owner].Expires.Before(now) {
 			expired = ip
 		}
 	}
 	if expired.IsValid() {
 		delete(p.leases, taken[expired])
-		p.grant(mac, expired, hostname)
+		p.offers[mac] = offer{ip: expired, expires: now.Add(offerTime)}
 		return expired, true
 	}
 	return netip.Addr{}, false
 }
 
-// Request confirms that mac may use want: it is the address mac was offered or
-// already holds.
+// Request makes or renews mac's lease on want, if want is the address mac
+// holds or was offered.
 func (p *Pool) Request(mac string, want netip.Addr, hostname string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	l, held := p.leases[mac]
-	if !held || l.IP != want {
+	if l, held := p.leases[mac]; held {
+		if l.IP != want {
+			return false
+		}
+	} else if o, ok := p.offers[mac]; !ok || o.ip != want || o.expires.Before(p.now()) {
 		return false
 	}
-	p.grant(mac, want, hostname)
+	delete(p.offers, mac)
+	if hostname == "" {
+		hostname = p.leases[mac].Hostname
+	}
+	p.leases[mac] = Lease{MAC: mac, IP: want, Hostname: hostname, Expires: p.now().Add(LeaseTime)}
+	p.save()
 	return true
 }
 
-// Release ends mac's lease. Its address stays reserved for it until the pool
-// needs it, so a VM that restarts gets the same address back.
-func (p *Pool) Release(mac string) {
+// Release ends mac's lease on ip. The address stays reserved for mac until
+// the pool needs it, so a VM that restarts gets the same address back.
+func (p *Pool) Release(mac string, ip netip.Addr) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if l, held := p.leases[mac]; held {
+	if l, held := p.leases[mac]; held && l.IP == ip {
 		l.Expires = p.now()
 		p.leases[mac] = l
 		p.save()
 	}
 }
 
-// grant records the lease and stores the pool. Callers hold p.mu.
-func (p *Pool) grant(mac string, ip netip.Addr, hostname string) {
-	if hostname == "" {
-		hostname = p.leases[mac].Hostname
+// Decline takes ip away from mac, which found it already in use on the
+// network, and keeps it out of the pool for a lease time.
+func (p *Pool) Decline(mac string, ip netip.Addr) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if l, held := p.leases[mac]; held && l.IP == ip {
+		delete(p.leases, mac)
+		key := declined + ip.String()
+		p.leases[key] = Lease{MAC: key, IP: ip, Expires: p.now().Add(LeaseTime)}
+		p.save()
 	}
-	p.leases[mac] = Lease{MAC: mac, IP: ip, Hostname: hostname, Expires: p.now().Add(LeaseTime)}
-	p.save()
 }
 
 // save writes the pool atomically. A failure is not fatal to serving: the
 // leases in memory stay authoritative until the next successful write.
+// Callers hold p.mu.
 func (p *Pool) save() {
 	if p.path == "" {
 		return
 	}
+	if err := p.write(); err != nil {
+		p.logf("dhcp: leases not saved: %v", err)
+	}
+}
+
+func (p *Pool) write() error {
 	leases := make([]Lease, 0, len(p.leases))
 	for _, l := range p.leases {
 		leases = append(leases, l)
@@ -168,14 +244,27 @@ func (p *Pool) save() {
 	sort.Slice(leases, func(i, j int) bool { return leases[i].IP.Less(leases[j].IP) })
 	data, err := json.MarshalIndent(leases, "", "  ")
 	if err != nil {
-		return
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(p.path), 0o750); err != nil {
-		return
+		return err
 	}
 	tmp := p.path + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
-		return
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
 	}
-	_ = os.Rename(tmp, p.path)
+	// Synced before the rename: a lease file cut short by a power loss
+	// would otherwise replace a good one.
+	_, err = f.Write(append(data, '\n'))
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp, p.path)
 }
