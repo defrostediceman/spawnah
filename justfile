@@ -65,6 +65,17 @@ spawnah *args:
     exec dist/dev/spawnah "$@"
 
 [group('dev')]
+install dir="/usr/local/bin":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # spawnah's units call back into the binary, so it has to live where
+    # systemd may run it: a home directory will not do under SELinux. On an
+    # image-based host /usr/local is read-only; /var/opt/spawnah/bin works there
+    just go go build -o dist/dev/spawnah ./cmd/spawnah
+    sudo install -D -m 0755 dist/dev/spawnah "{{ dir }}/spawnah"
+    ! command -v restorecon >/dev/null || sudo restorecon -F "{{ dir }}/spawnah"
+
+[group('dev')]
 clean:
     rm -rf {{ dist }}
 

@@ -26,6 +26,9 @@ type Existing struct {
 	Hash     string
 	DiskHash string
 	UnitPath string
+	// Active is whether the unit is running. Discover leaves it false; the
+	// caller fills it in from systemd.
+	Active bool
 }
 
 func (e Existing) UnitName() string { return filepath.Base(e.UnitPath) }

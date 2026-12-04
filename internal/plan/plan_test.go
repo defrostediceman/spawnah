@@ -21,7 +21,7 @@ func vm(name, hash, disk string) resource.Resource {
 }
 
 func have(r resource.Resource) host.Existing {
-	return host.Existing{Project: r.Project, Kind: r.Kind, Name: r.Name, Hash: r.Hash, DiskHash: r.DiskHash}
+	return host.Existing{Project: r.Project, Kind: r.Kind, Name: r.Name, Hash: r.Hash, DiskHash: r.DiskHash, Active: true}
 }
 
 func summarise(actions []Action) string {
@@ -60,6 +60,18 @@ func TestDiffOpsAndOrder(t *testing.T) {
 	want := "-vm.old ~network.lan +network.dmz ~vm.web -/+vm.db +vm.cache -network.gone"
 	if got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
+
+func TestDiffStartsStopped(t *testing.T) {
+	d := []resource.Resource{net("lan", "a"), vm("web", "b", "c"), vm("db", "old", "c")}
+	stopped := have(d[1])
+	stopped.Active = false
+	changed := have(vm("db", "new", "c"))
+	changed.Active = false // an update restarts it anyway
+	got := summarise(Diff(d, []host.Existing{have(d[0]), stopped, changed}))
+	if want := ">vm.web ~vm.db"; got != want {
+		t.Errorf("got %s; want %s", got, want)
 	}
 }
 

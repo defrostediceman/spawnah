@@ -12,10 +12,14 @@ bridge over netlink, writes its NAT or isolation rules to an nftables table of
 its own and serves DHCP itself, on a packet socket that a host firewall cannot
 block.
 
-Status: early development. `plan` works; `up`, `down` and `destroy` do not exist yet.
+Status: early development.
 
 ```bash
-spawnah plan -f examples/lab.toml
+spawnah plan    -f examples/lab.toml   # show what would change
+spawnah up      -f examples/lab.toml   # make the host match the spec
+spawnah status  -f examples/lab.toml   # state and addresses
+spawnah down    -f examples/lab.toml   # stop everything, keep disks
+spawnah destroy -f examples/lab.toml   # remove everything, disks included
 ```
 
 ```
@@ -25,9 +29,33 @@ spawnah plan -f examples/lab.toml
 Plan: 2 to create.
 ```
 
-`plan` exits 0 when the host matches the spec, 2 when it does not and 1 on error.
+`plan` exits 0 when the host matches the spec, 2 when it does not and 1 on
+error. `up`, `down` and `destroy` need root. `up` and `destroy` ask before
+anything that loses data (replacing or deleting a VM's disk) unless given `-y`.
+
+A VM's disk is built from a bootc image with `bootc install to-disk`, once per
+image and size, and cloned for each VM. SSH keys and the hostname reach the
+guest as systemd credentials at boot, so the disk itself is never edited.
 
 See [`examples/lab.toml`](examples/lab.toml) for the spec.
+
+## Requirements
+
+- systemd with `systemd-vmspawn`, and the QEMU, UEFI firmware and `swtpm` it runs
+- KVM
+- podman, to pull images and run `bootc install`
+
+The spawnah binary must be installed where systemd may execute it, such as
+`/usr/local/bin`: its units call back into it.
+
+## Limits
+
+- A VM joins at most one network.
+- For a VM on a network, the project and VM names together are at most 11
+  characters.
+- IPv4 only.
+- A change to an image tag's contents is not noticed; the disk is rebuilt only
+  when the image reference or disk size in the spec changes.
 
 | Path | What |
 |---|---|
@@ -37,6 +65,8 @@ See [`examples/lab.toml`](examples/lab.toml) for the spec.
 | `internal/host` | Finding spawnah's resources on this host |
 | `internal/plan` | The difference between spec and host, as ordered actions |
 | `internal/unit` | The systemd unit a resource is installed as |
+| `internal/apply` | Carrying out a plan: units, disks, systemd |
+| `internal/image` | Base disks from bootc images, cached and cloned |
 | `internal/network` | A network's daemon: bridge, firewall rules and DHCP server |
 | `internal/vmctl` | Clean power-off through `systemd-vmspawn`'s control socket |
 | `docs/vmspawn-notes.md` | `systemd-vmspawn` behaviour the design relies on |
@@ -50,6 +80,6 @@ with the same Go.
 ```bash
 just ci                  # what every PR must pass: lint, gosec, govulncheck, tests, race, reproducible build
 just test-e2e            # needs sudo: a real bridge, firewall table and DHCP exchange on this host
-just spawnah plan -f examples/lab.toml
+just install             # build and install to /usr/local/bin (or `just install <dir>`)
 just --list
 ```

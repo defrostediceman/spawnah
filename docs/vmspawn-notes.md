@@ -13,6 +13,7 @@ Checked by hand on Fedora 45, systemd 262.1, bootc 1.17.1, with `quay.io/fedora/
 - `--network-tap` creates a tap named `vt-<machine>`, down and with no master. The tap's own MAC changes on every start; the guest's NIC MAC is stable across restarts.
 - `--tpm=yes --tpm-state=<dir>` starts swtpm with state in `<dir>`; the guest sees `/dev/tpm0` and the state survives restarts.
 - `--load-credential=ssh.authorized_keys.root:<file>` gives working root SSH on fedora-bootc with no change to the disk.
+- `--load-credential=system.hostname:<file>` sets the hostname, but only if the file has no trailing newline; with one, systemd logs the hostname as invalid and ignores it.
 
 ## Stopping
 

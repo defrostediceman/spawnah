@@ -20,6 +20,7 @@ const (
 	Update     // re-render and restart; a VM keeps its disk
 	Replace    // VM only: disk is rebuilt, data on it is lost
 	Delete
+	Start // matches the spec but is not running
 )
 
 type Action struct {
@@ -78,6 +79,8 @@ func Diff(desired []resource.Resource, existing []host.Existing) []Action {
 			a = Action{Op: Replace, Desired: d, Existing: e}
 		case e.Hash != d.Hash:
 			a = Action{Op: Update, Desired: d, Existing: e}
+		case !e.Active:
+			a = Action{Op: Start, Desired: d, Existing: e}
 		default:
 			continue
 		}
@@ -110,7 +113,7 @@ func DestroyAll(existing []host.Existing) []Action {
 	return Diff(nil, existing)
 }
 
-var symbols = map[Op]string{Create: "+", Update: "~", Replace: "-/+", Delete: "-"}
+var symbols = map[Op]string{Create: "+", Update: "~", Replace: "-/+", Delete: "-", Start: ">"}
 
 func describe(a Action) string {
 	vm := a.Kind() == resource.KindVM
@@ -124,6 +127,8 @@ func describe(a Action) string {
 		return "update (restarts the network and the vms on it)"
 	case Replace:
 		return "replace (disk rebuilt, DATA ON IT IS LOST)"
+	case Start:
+		return "start (stopped)"
 	default:
 		if vm {
 			return "delete (disk removed, DATA ON IT IS LOST)"
@@ -151,7 +156,7 @@ func Render(w io.Writer, actions []Action) {
 	for _, c := range []struct {
 		op   Op
 		verb string
-	}{{Create, "create"}, {Update, "update"}, {Replace, "replace"}, {Delete, "delete"}} {
+	}{{Create, "create"}, {Update, "update"}, {Replace, "replace"}, {Delete, "delete"}, {Start, "start"}} {
 		if n := counts[c.op]; n > 0 {
 			parts = append(parts, fmt.Sprintf("%d to %s", n, c.verb))
 		}

@@ -5,12 +5,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/defrostediceman/spawnah/internal/config"
+	"github.com/defrostediceman/spawnah/internal/plan"
 	"github.com/defrostediceman/spawnah/internal/resource"
 	"github.com/defrostediceman/spawnah/internal/unit"
 )
@@ -27,6 +29,24 @@ memory = "4G"
 networks = ["lan"]
 `
 
+// fakeState reports every unit as running unless told otherwise.
+type fakeState struct {
+	stopped map[string]bool
+}
+
+func (s *fakeState) DaemonReload(context.Context) error    { return nil }
+func (s *fakeState) Enable(context.Context, string) error  { return nil }
+func (s *fakeState) Disable(context.Context, string) error { return nil }
+func (s *fakeState) Start(context.Context, string) error   { return nil }
+func (s *fakeState) Restart(context.Context, string) error { return nil }
+func (s *fakeState) Stop(context.Context, string) error    { return nil }
+func (s *fakeState) State(_ context.Context, unit string) string {
+	if s.stopped[unit] {
+		return "inactive"
+	}
+	return "active"
+}
+
 type fixture struct {
 	t        *testing.T
 	dir      string
@@ -40,7 +60,10 @@ func newFixture(t *testing.T) *fixture {
 	out := &bytes.Buffer{}
 	f := &fixture{
 		t: t, dir: dir, specPath: filepath.Join(dir, "spawnah.toml"), out: out,
-		env: env{stdout: out, stderr: out, unitDir: filepath.Join(dir, "system")},
+		env: env{
+			stdin: strings.NewReader(""), stdout: out, stderr: out,
+			unitDir: filepath.Join(dir, "system"), systemd: &fakeState{}, bin: "/usr/local/bin/spawnah",
+		},
 	}
 	if err := os.MkdirAll(f.env.unitDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -108,6 +131,73 @@ func TestPlanLifecycle(t *testing.T) {
 	}
 	if strings.Index(out, "vm.web") > strings.Index(out, "network.lan") {
 		t.Errorf("vm must be deleted before its network:\n%s", out)
+	}
+}
+
+func TestPlanShowsStopped(t *testing.T) {
+	f := newFixture(t)
+	f.install()
+	f.env.systemd.(*fakeState).stopped = map[string]bool{"spawnah-lab-vm-web.service": true}
+	if code, out := f.plan(); code != exitChanges || !strings.Contains(out, "> vm.web") || !strings.Contains(out, "1 to start") {
+		t.Fatalf("code %d\n%s", code, out)
+	}
+}
+
+func TestStatus(t *testing.T) {
+	f := newFixture(t)
+	f.out.Reset()
+	if code := run(f.env, []string{"status", "-f", f.specPath}); code != exitOK {
+		t.Fatalf("code %d\n%s", code, f.out)
+	}
+	for _, want := range []string{"network.lan  absent  10.50.0.0/24", "vm.web       absent  -"} {
+		if !strings.Contains(f.out.String(), want) {
+			t.Errorf("missing %q in:\n%s", want, f.out)
+		}
+	}
+	f.install()
+	f.out.Reset()
+	run(f.env, []string{"status", "-f", f.specPath})
+	if !strings.Contains(f.out.String(), "network.lan  active") {
+		t.Errorf("after install:\n%s", f.out)
+	}
+}
+
+func TestChangingCommandsNeedRoot(t *testing.T) {
+	f := newFixture(t)
+	for _, cmd := range []string{"up", "down", "destroy"} {
+		f.out.Reset()
+		if code := run(f.env, []string{cmd, "-f", f.specPath}); code != exitError || !strings.Contains(f.out.String(), "must be run as root") {
+			t.Errorf("%s: code %d, %s", cmd, code, f.out)
+		}
+	}
+}
+
+func TestConfirm(t *testing.T) {
+	f := newFixture(t)
+	f.install()
+	existing, err := discover(context.Background(), f.env, "lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	destroy := plan.DestroyAll(existing)
+	create := plan.Diff(nil, nil)
+
+	if !confirm(f.env, create, false) {
+		t.Error("asked about a plan that destroys nothing")
+	}
+	if !confirm(f.env, destroy, true) {
+		t.Error("-y did not skip the question")
+	}
+	if confirm(f.env, destroy, false) {
+		t.Error("destroyed data with no answer on stdin")
+	}
+	f.env.stdin = strings.NewReader("y\n")
+	if confirm(f.env, destroy, false) {
+		t.Error("accepted \"y\"; only \"yes\" should do")
+	}
+	f.env.stdin = strings.NewReader("yes\n")
+	if !confirm(f.env, destroy, false) {
+		t.Error("refused \"yes\"")
 	}
 }
 
