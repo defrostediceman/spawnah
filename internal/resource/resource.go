@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
 // Package resource turns a validated spec into the concrete things spawnah
 // manages on a host, with deterministic names and content hashes.
 package resource
@@ -92,6 +95,11 @@ func ProjectDir(project string) string { return filepath.Join(DataDir, project) 
 // VMDir holds a VM's disk, TPM state and credentials.
 func VMDir(project, name string) string {
 	return filepath.Join(ProjectDir(project), "vms", name)
+}
+
+// LeaseFile is where a network's DHCP leases are kept.
+func LeaseFile(project, network string) string {
+	return filepath.Join(ProjectDir(project), "nets", network, "leases.json")
 }
 
 // BridgeName is a stable interface name within the kernel's 15 character limit.

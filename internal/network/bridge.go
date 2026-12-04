@@ -1,0 +1,113 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
+package network
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"time"
+
+	"github.com/vishvananda/netlink"
+)
+
+func isNotFound(err error) bool {
+	var nf netlink.LinkNotFoundError
+	return errors.As(err, &nf)
+}
+
+// bridgeMAC is a stable, locally administered address. Without one a bridge
+// takes the lowest MAC of its ports, so it would change as VMs come and go.
+func bridgeMAC(name string) net.HardwareAddr {
+	sum := sha256.Sum256([]byte("spawnah bridge " + name))
+	mac := net.HardwareAddr(sum[:6])
+	mac[0] = mac[0]&0xfe | 0x02 // unicast, locally administered
+	return mac
+}
+
+// ensureBridge creates the bridge if it is missing, gives it the gateway
+// address and brings it up. An existing bridge is adopted with its ports, so
+// a restarted daemon does not disconnect running VMs.
+func ensureBridge(name string, gateway netip.Addr, bits int) error {
+	link, err := netlink.LinkByName(name)
+	switch {
+	case isNotFound(err):
+		attrs := netlink.NewLinkAttrs()
+		attrs.Name = name
+		attrs.HardwareAddr = bridgeMAC(name)
+		br := &netlink.Bridge{LinkAttrs: attrs}
+		if err := netlink.LinkAdd(br); err != nil {
+			return fmt.Errorf("creating bridge %s: %w", name, err)
+		}
+		link = br
+	case err != nil:
+		return err
+	case link.Type() != "bridge":
+		return fmt.Errorf("%s exists and is a %s, not a bridge", name, link.Type())
+	}
+
+	addr, err := netlink.ParseAddr(fmt.Sprintf("%s/%d", gateway, bits))
+	if err != nil {
+		return err
+	}
+	if err := netlink.AddrReplace(link, addr); err != nil {
+		return fmt.Errorf("addressing bridge %s: %w", name, err)
+	}
+	if err := netlink.LinkSetUp(link); err != nil {
+		return fmt.Errorf("bringing up bridge %s: %w", name, err)
+	}
+	return nil
+}
+
+func deleteBridge(name string) error {
+	link, err := netlink.LinkByName(name)
+	if isNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if link.Type() != "bridge" {
+		return fmt.Errorf("%s is a %s, not a bridge; leaving it alone", name, link.Type())
+	}
+	return netlink.LinkDel(link)
+}
+
+// AttachTap waits for a VM's tap device to appear, then joins it to the
+// bridge and brings it up. systemd-vmspawn creates the tap down and
+// unattached shortly after it starts.
+func AttachTap(ctx context.Context, tap, bridge string) error {
+	br, err := netlink.LinkByName(bridge)
+	if err != nil {
+		return fmt.Errorf("bridge %s: %w", bridge, err)
+	}
+	for {
+		link, err := netlink.LinkByName(tap)
+		if err == nil {
+			if err := netlink.LinkSetMaster(link, br); err != nil {
+				return fmt.Errorf("attaching %s to %s: %w", tap, bridge, err)
+			}
+			return netlink.LinkSetUp(link)
+		}
+		if !isNotFound(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("tap %s did not appear: %w", tap, ctx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// enableForwarding turns on IPv4 routing for the host, which a NAT network
+// needs in both directions. It is left on at teardown: other software on the
+// host may depend on it by then.
+func enableForwarding() error {
+	return os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1\n"), 0o600)
+}

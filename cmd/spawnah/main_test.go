@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
 package main
 
 import (
@@ -60,15 +63,11 @@ func (f *fixture) install() {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	o := unit.Options{Bin: "/usr/local/bin/spawnah", UnitDir: f.env.unitDir, NetworkdDir: filepath.Join(f.dir, "network")}
+	o := unit.Options{Bin: "/usr/local/bin/spawnah", UnitDir: f.env.unitDir}
 	for _, r := range resource.FromConfig(c) {
-		for _, file := range unit.Files(r, o) {
-			if err := os.MkdirAll(filepath.Dir(file.Path), 0o755); err != nil {
-				f.t.Fatal(err)
-			}
-			if err := os.WriteFile(file.Path, []byte(file.Content), 0o644); err != nil {
-				f.t.Fatal(err)
-			}
+		file := unit.Render(r, o)
+		if err := os.WriteFile(file.Path, []byte(file.Content), 0o644); err != nil {
+			f.t.Fatal(err)
 		}
 	}
 }

@@ -1,6 +1,10 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
 package unit
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -49,16 +53,7 @@ func resources(t *testing.T) map[string]resource.Resource {
 }
 
 func opts(t *testing.T) Options {
-	dir := t.TempDir()
-	return Options{Bin: "/usr/local/bin/spawnah", UnitDir: filepath.Join(dir, "system"), NetworkdDir: filepath.Join(dir, "network")}
-}
-
-func byExt(files []File) map[string]string {
-	out := map[string]string{}
-	for _, f := range files {
-		out[filepath.Ext(f.Path)] = f.Content
-	}
-	return out
+	return Options{Bin: "/usr/local/bin/spawnah", UnitDir: t.TempDir()}
 }
 
 func wantAll(t *testing.T, name, got string, wants ...string) {
@@ -70,87 +65,66 @@ func wantAll(t *testing.T, name, got string, wants ...string) {
 	}
 }
 
-func TestNetworkFiles(t *testing.T) {
+func TestNetworkUnit(t *testing.T) {
 	rs, o := resources(t), opts(t)
 	lan := rs["network.lan"]
-	files := Files(lan, o)
-	if len(files) != 3 || filepath.Base(files[0].Path) != "spawnah-lab-net-lan.service" {
-		t.Fatalf("files = %v", files)
+	f := Render(lan, o)
+	if filepath.Base(f.Path) != "spawnah-lab-net-lan.service" || filepath.Dir(f.Path) != o.UnitDir {
+		t.Errorf("path = %s", f.Path)
 	}
-	f := byExt(files)
-	br := lan.Network.Bridge
-
-	wantAll(t, "service", f[".service"],
-		"ExecStart=/usr/local/bin/spawnah internal net-up --bridge "+br+" --subnet 10.50.0.0/24 --mode nat",
-		"ExecStop=/usr/local/bin/spawnah internal net-down --bridge "+br,
+	wantAll(t, "service", f.Content,
+		"Type=notify",
+		"ExecStart=/usr/local/bin/spawnah internal netd --bridge "+lan.Network.Bridge+
+			" --subnet 10.50.0.0/24 --mode nat --leases /var/lib/spawnah/lab/nets/lan/leases.json",
 		"[X-Spawnah]\nProject=lab\nKind=net\nName=lan\nHash="+lan.Hash+"\n")
-	wantAll(t, "netdev", f[".netdev"], "Name="+br+"\nKind=bridge")
-	wantAll(t, "network", f[".network"], "[Match]\nName="+br, "Address=10.50.0.1/24", "DHCPServer=yes", "IPMasquerade=ipv4")
 
-	iso := byExt(Files(rs["network.dmz"], o))[".network"]
-	if strings.Contains(iso, "IPMasquerade") {
-		t.Errorf("isolated network masquerades:\n%s", iso)
-	}
-	wantAll(t, "isolated", iso, "EmitRouter=no")
+	wantAll(t, "isolated", Render(rs["network.dmz"], o).Content, "--mode isolated")
 }
 
-func TestVMFiles(t *testing.T) {
+func TestVMUnit(t *testing.T) {
 	rs, o := resources(t), opts(t)
 	web := rs["vm.web"]
-	f := byExt(Files(web, o))
 	dir := "/var/lib/spawnah/lab/vms/web"
 
-	wantAll(t, "service", f[".service"],
+	wantAll(t, "service", Render(web, o).Content,
 		"Requires=spawnah-lab-net-lan.service\nAfter=spawnah-lab-net-lan.service",
 		"ExecStart=/usr/bin/systemd-vmspawn --machine=lab-web --image="+dir+"/disk.raw --cpus=2 --ram=4294967296 --console=headless --keep-unit --network-tap --tpm=yes --tpm-state="+dir+"/tpm --secure-boot=no",
 		"--load-credential=ssh.authorized_keys.root:"+dir+"/creds/ssh.authorized_keys.root",
 		"--load-credential=system.hostname:"+dir+"/creds/system.hostname",
+		"ExecStartPost=/usr/local/bin/spawnah internal tap-attach --tap vt-lab-web --bridge "+web.VM.Bridge+" --timeout 30s",
 		"ExecStop=/usr/local/bin/spawnah internal vm-poweroff --machine lab-web --timeout 90s",
 		"KillMode=mixed",
 		"DiskHash="+web.DiskHash+"\n")
-	wantAll(t, "tap", f[".network"], "[Match]\nKind=tun\nName=vt-lab-web", "Bridge="+web.VM.Bridge)
 
-	solo := Files(rs["vm.solo"], o)
-	if len(solo) != 1 {
-		t.Fatalf("vm without a network: files = %v", solo)
-	}
-	if s := solo[0].Content; strings.Contains(s, "--network-tap") || strings.Contains(s, "Requires=") || strings.Contains(s, "--load-credential") {
-		t.Errorf("vm without a network or inject:\n%s", s)
-	}
-	wantAll(t, "solo", solo[0].Content, "--tpm=no")
-}
-
-// Paths must cover every file Files can produce, or delete would leave some behind.
-func TestPathsCoverFiles(t *testing.T) {
-	rs, o := resources(t), opts(t)
-	for id, r := range rs {
-		have := map[string]bool{}
-		for _, p := range Paths(r.Project, r.Kind, r.Name, o) {
-			have[p] = true
-		}
-		for _, f := range Files(r, o) {
-			if !have[f.Path] {
-				t.Errorf("%s: Paths lacks %s", id, f.Path)
-			}
+	solo := Render(rs["vm.solo"], o).Content
+	for _, absent := range []string{"--network-tap", "Requires=", "--load-credential", "tap-attach"} {
+		if strings.Contains(solo, absent) {
+			t.Errorf("vm without a network or inject has %q:\n%s", absent, solo)
 		}
 	}
+	wantAll(t, "solo", solo, "--tpm=no")
 }
 
-// Networkd files must sort ahead of systemd's own 80-vm-vt.network.
-func TestNetworkdFilesSortFirst(t *testing.T) {
-	rs, o := resources(t), opts(t)
-	for _, f := range Files(rs["vm.web"], o)[1:] {
-		if base := filepath.Base(f.Path); base >= "80-vm-vt.network" {
-			t.Errorf("%s does not sort before 80-vm-vt.network", base)
-		}
-	}
-}
-
+// Every unit must be readable back by discovery.
 func TestMetadataRoundTrip(t *testing.T) {
 	rs, o := resources(t), opts(t)
-	for id, r := range rs {
-		if !strings.Contains(Files(r, o)[0].Content, "["+host.Section+"]") {
-			t.Errorf("%s: unit has no %s section", id, host.Section)
+	for _, r := range rs {
+		f := Render(r, o)
+		if err := os.WriteFile(f.Path, []byte(f.Content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	found, err := host.Discover(o.UnitDir, "lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != len(rs) {
+		t.Fatalf("discovered %d of %d", len(found), len(rs))
+	}
+	for _, e := range found {
+		r := rs[e.ID()]
+		if e.Hash != r.Hash || e.DiskHash != r.DiskHash || e.Project != "lab" {
+			t.Errorf("%s: discovered %+v, rendered hash %s disk %s", e.ID(), e, r.Hash, r.DiskHash)
 		}
 	}
 }

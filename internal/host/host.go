@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
 // Package host finds the spawnah resources that already exist on this
 // machine. There is no state file: each generated unit records what it is in
 // an [X-Spawnah] section, which systemd ignores.

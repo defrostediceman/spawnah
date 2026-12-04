@@ -1,0 +1,114 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"net/netip"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/defrostediceman/spawnah/internal/config"
+	"github.com/defrostediceman/spawnah/internal/network"
+	"github.com/defrostediceman/spawnah/internal/vmctl"
+)
+
+// cmdInternal runs the commands spawnah's own systemd units call. They are
+// not part of the user interface and may change between versions; units are
+// re-rendered by `spawnah up`.
+func cmdInternal(e env, args []string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(e.stderr, "spawnah internal: missing command")
+		return exitError
+	}
+	cmds := map[string]func(env, *flag.FlagSet, []string) error{
+		"netd":        internalNetd,
+		"net-down":    internalNetDown,
+		"tap-attach":  internalTapAttach,
+		"vm-poweroff": internalVMPowerOff,
+	}
+	cmd, ok := cmds[args[0]]
+	if !ok {
+		fmt.Fprintf(e.stderr, "spawnah internal: unknown command %q\n", args[0])
+		return exitError
+	}
+	fs := flag.NewFlagSet("internal "+args[0], flag.ContinueOnError)
+	fs.SetOutput(e.stderr)
+	if err := cmd(e, fs, args[1:]); err != nil {
+		fmt.Fprintf(e.stderr, "spawnah internal %s: %v\n", args[0], err)
+		return exitError
+	}
+	return exitOK
+}
+
+// internalNetd is a network's service: it runs until systemd stops it.
+func internalNetd(e env, fs *flag.FlagSet, args []string) error {
+	bridge := fs.String("bridge", "", "bridge interface name")
+	subnet := fs.String("subnet", "", "IPv4 subnet in CIDR form")
+	mode := fs.String("mode", config.ModeNAT, "nat or isolated")
+	leases := fs.String("leases", "", "DHCP lease file")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	prefix, err := netip.ParsePrefix(*subnet)
+	if err != nil {
+		return fmt.Errorf("--subnet: %w", err)
+	}
+	if *mode != config.ModeNAT && *mode != config.ModeIsolated {
+		return fmt.Errorf("--mode %q: want %s or %s", *mode, config.ModeNAT, config.ModeIsolated)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	return network.Run(ctx, network.Config{
+		Bridge:    *bridge,
+		Subnet:    prefix,
+		NAT:       *mode == config.ModeNAT,
+		LeaseFile: *leases,
+		Logf:      func(format string, a ...any) { fmt.Fprintf(e.stderr, format+"\n", a...) },
+	})
+}
+
+func internalNetDown(_ env, fs *flag.FlagSet, args []string) error {
+	bridge := fs.String("bridge", "", "bridge interface name")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *bridge == "" {
+		return fmt.Errorf("--bridge is required")
+	}
+	return network.Down(*bridge)
+}
+
+func internalTapAttach(_ env, fs *flag.FlagSet, args []string) error {
+	tap := fs.String("tap", "", "tap interface name")
+	bridge := fs.String("bridge", "", "bridge interface name")
+	timeout := fs.Duration("timeout", 30*time.Second, "how long to wait for the tap")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *tap == "" || *bridge == "" {
+		return fmt.Errorf("--tap and --bridge are required")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+	return network.AttachTap(ctx, *tap, *bridge)
+}
+
+func internalVMPowerOff(_ env, fs *flag.FlagSet, args []string) error {
+	machine := fs.String("machine", "", "machine name")
+	timeout := fs.Duration("timeout", 90*time.Second, "how long to wait for the guest to shut down")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *machine == "" {
+		return fmt.Errorf("--machine is required")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+	return vmctl.PowerOff(ctx, vmctl.RuntimeDir, *machine)
+}

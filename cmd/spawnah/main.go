@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
 // Command spawnah makes a host's virtual machines and networks match a
 // declarative TOML spec.
 package main
@@ -59,6 +62,8 @@ func run(e env, args []string) int {
 	switch args[0] {
 	case "plan":
 		return cmdPlan(e, args[1:])
+	case "internal":
+		return cmdInternal(e, args[1:])
 	case "version", "--version":
 		fmt.Fprintf(e.stdout, "spawnah %s (%s)\n", version, commit)
 		return exitOK

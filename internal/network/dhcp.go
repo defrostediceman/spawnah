@@ -1,0 +1,167 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
+package network
+
+import (
+	"bufio"
+	"net"
+	"net/netip"
+	"os"
+	"strings"
+
+	"github.com/insomniacslk/dhcp/dhcpv4"
+	"github.com/insomniacslk/dhcp/dhcpv4/server4"
+)
+
+// dhcpServer answers DHCP on one bridge from a Pool.
+type dhcpServer struct {
+	pool *Pool
+	mask net.IPMask
+	// router and dns are advertised only on networks with a way out.
+	router bool
+	dns    []net.IP
+	logf   func(format string, args ...any)
+}
+
+func newDHCPServer(pool *Pool, nat bool, logf func(string, ...any)) *dhcpServer {
+	s := &dhcpServer{
+		pool:   pool,
+		mask:   net.CIDRMask(pool.subnet.Bits(), 32),
+		router: nat,
+		logf:   logf,
+	}
+	if nat {
+		s.dns = hostResolvers()
+	}
+	return s
+}
+
+// serve listens on the bridge until the returned server is closed.
+func (s *dhcpServer) serve(bridge string) (*server4.Server, error) {
+	srv, err := server4.NewServer(bridge, &net.UDPAddr{IP: net.IPv4zero, Port: dhcpv4.ServerPort}, s.handle)
+	if err != nil {
+		return nil, err
+	}
+	go func() { _ = srv.Serve() }()
+	return srv, nil
+}
+
+func (s *dhcpServer) handle(conn net.PacketConn, _ net.Addr, req *dhcpv4.DHCPv4) {
+	resp := s.reply(req)
+	if resp == nil {
+		return
+	}
+	// A client without an address yet cannot be reached by unicast from a UDP
+	// socket (there is no ARP entry for it), so answer those by broadcast.
+	dst := &net.UDPAddr{IP: net.IPv4bcast, Port: dhcpv4.ClientPort}
+	if ci := req.ClientIPAddr; ci != nil && !ci.IsUnspecified() && resp.MessageType() == dhcpv4.MessageTypeAck {
+		dst.IP = ci
+	}
+	if _, err := conn.WriteTo(resp.ToBytes(), dst); err != nil {
+		s.logf("dhcp: reply to %s: %v", req.ClientHWAddr, err)
+	}
+}
+
+// reply builds the answer to req, or nil when there is nothing to say.
+func (s *dhcpServer) reply(req *dhcpv4.DHCPv4) *dhcpv4.DHCPv4 {
+	if req.OpCode != dhcpv4.OpcodeBootRequest || len(req.ClientHWAddr) == 0 {
+		return nil
+	}
+	gateway := net.IP(s.pool.Gateway().AsSlice())
+	// The client picked another server's offer.
+	if id := req.ServerIdentifier(); id != nil && !id.Equal(gateway) {
+		return nil
+	}
+	mac := req.ClientHWAddr.String()
+
+	switch req.MessageType() {
+	case dhcpv4.MessageTypeDiscover:
+		ip, ok := s.pool.Offer(mac, req.HostName())
+		if !ok {
+			s.logf("dhcp: no free address for %s", mac)
+			return nil
+		}
+		return s.build(req, dhcpv4.MessageTypeOffer, ip)
+
+	case dhcpv4.MessageTypeRequest:
+		want := req.RequestedIPAddress()
+		if want == nil || want.IsUnspecified() {
+			want = req.ClientIPAddr // renewing
+		}
+		ip, ok := netip.AddrFromSlice(want.To4())
+		if !ok || !s.pool.Request(mac, ip, req.HostName()) {
+			s.logf("dhcp: refused %s for %s", want, mac)
+			return s.build(req, dhcpv4.MessageTypeNak, netip.Addr{})
+		}
+		s.logf("dhcp: leased %s to %s %s", ip, mac, req.HostName())
+		return s.build(req, dhcpv4.MessageTypeAck, ip)
+
+	case dhcpv4.MessageTypeRelease, dhcpv4.MessageTypeDecline:
+		s.pool.Release(mac)
+	}
+	return nil
+}
+
+func (s *dhcpServer) build(req *dhcpv4.DHCPv4, kind dhcpv4.MessageType, ip netip.Addr) *dhcpv4.DHCPv4 {
+	gateway := net.IP(s.pool.Gateway().AsSlice())
+	mods := []dhcpv4.Modifier{
+		dhcpv4.WithMessageType(kind),
+		dhcpv4.WithServerIP(gateway),
+		dhcpv4.WithOption(dhcpv4.OptServerIdentifier(gateway)),
+	}
+	if kind != dhcpv4.MessageTypeNak {
+		mods = append(mods,
+			dhcpv4.WithYourIP(net.IP(ip.AsSlice())),
+			dhcpv4.WithNetmask(s.mask),
+			dhcpv4.WithLeaseTime(uint32(LeaseTime.Seconds())),
+		)
+		if s.router {
+			mods = append(mods, dhcpv4.WithRouter(gateway))
+		}
+		if len(s.dns) > 0 {
+			mods = append(mods, dhcpv4.WithDNS(s.dns...))
+		}
+	}
+	resp, err := dhcpv4.NewReplyFromRequest(req, mods...)
+	if err != nil {
+		s.logf("dhcp: building reply for %s: %v", req.ClientHWAddr, err)
+		return nil
+	}
+	return resp
+}
+
+// hostResolvers returns the DNS servers this host uses, for guests to use
+// too. systemd-resolved's stub (127.0.0.53) is no use to a guest, so its list
+// of upstream servers is read first.
+func hostResolvers() []net.IP {
+	for _, path := range []string{"/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"} {
+		if ips := resolversIn(path); len(ips) > 0 {
+			return ips
+		}
+	}
+	return nil
+}
+
+func resolversIn(path string) []net.IP {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+
+	var ips []net.IP
+	sc := bufio.NewScanner(f)
+	for sc.Scan() && len(ips) < 3 {
+		fields := strings.Fields(sc.Text())
+		if len(fields) < 2 || fields[0] != "nameserver" {
+			continue
+		}
+		ip := net.ParseIP(fields[1]).To4()
+		if ip == nil || ip.IsLoopback() {
+			continue
+		}
+		ips = append(ips, ip)
+	}
+	return ips
+}
