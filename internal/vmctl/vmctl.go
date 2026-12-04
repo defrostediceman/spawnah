@@ -20,7 +20,10 @@ import (
 // RuntimeDir is where systemd-vmspawn keeps each machine's sockets.
 const RuntimeDir = "/run/systemd/vmspawn"
 
-func socketPath(runtimeDir, machine string) string {
+// SocketPath is a machine's control socket. runtimeDir is RuntimeDir unless
+// vmspawn was started with another in $RUNTIME_DIRECTORY; either way it makes
+// a directory there named after the machine.
+func SocketPath(runtimeDir, machine string) string {
 	return filepath.Join(runtimeDir, machine, "control")
 }
 
@@ -66,9 +69,19 @@ func call(ctx context.Context, socket, method string) error {
 // gone, which is when vmspawn removes its control socket. A machine that is
 // not running is already off. The error when ctx ends first tells the caller
 // the VM is still up; systemd then stops what is left.
-func PowerOff(ctx context.Context, runtimeDir, machine string) error {
-	socket := socketPath(runtimeDir, machine)
-	if _, err := os.Stat(socket); errors.Is(err, os.ErrNotExist) {
+//
+// The machine's socket is looked for in each of runtimeDirs: the unit that
+// stops a VM may be a newer one than started it, with another idea of where
+// vmspawn keeps its sockets.
+func PowerOff(ctx context.Context, machine string, runtimeDirs ...string) error {
+	socket := ""
+	for _, dir := range runtimeDirs {
+		if _, err := os.Stat(SocketPath(dir, machine)); err == nil {
+			socket = SocketPath(dir, machine)
+			break
+		}
+	}
+	if socket == "" {
 		return nil
 	}
 	if err := call(ctx, socket, "io.systemd.MachineInstance.PowerOff"); err != nil {

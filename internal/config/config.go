@@ -30,6 +30,11 @@ const (
 // that, still fits in an interface name.
 const maxMachineLen = 12
 
+// maxEphemeralLen is the longest project and VM name together for an
+// ephemeral VM. vmspawn's sockets for one are under the VM's data directory,
+// which has both names in it twice, and a socket's path is at most 107 bytes.
+const maxEphemeralLen = 32
+
 type Config struct {
 	Project string `toml:"project"`
 	// AuthFile is a registry login file, in podman's format, for pulling the
@@ -63,7 +68,10 @@ type VM struct {
 	IP         string `toml:"ip"`
 	TPM        bool   `toml:"tpm"`
 	SecureBoot bool   `toml:"secure_boot"`
-	Inject     Inject `toml:"inject"`
+	// Ephemeral makes every start begin from the VM's disk as it stands: what
+	// the guest writes is thrown away when the VM stops.
+	Ephemeral bool   `toml:"ephemeral"`
+	Inject    Inject `toml:"inject"`
 }
 
 type Inject struct {
@@ -168,6 +176,10 @@ func Parse(data, baseDir string) (*Config, error) {
 		if n := len(c.Project) + 1 + len(name); len(v.Networks) > 0 && n > maxMachineLen {
 			errs = append(errs, fmt.Errorf("vm.%s: project and VM name together are %d characters; a VM on a network allows %d",
 				name, n-1, maxMachineLen-1))
+		}
+		if n := len(c.Project) + len(name); v.Ephemeral && n > maxEphemeralLen {
+			errs = append(errs, fmt.Errorf("vm.%s: project and VM name together are %d characters; an ephemeral VM allows %d",
+				name, n, maxEphemeralLen))
 		}
 		for _, err := range v.validate(c.Networks, baseDir) {
 			errs = append(errs, fmt.Errorf("vm.%s: %w", name, err))

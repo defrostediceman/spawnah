@@ -5,6 +5,8 @@ package resource
 
 import (
 	"net"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/defrostediceman/spawnah/internal/config"
@@ -159,5 +161,15 @@ func TestNoCredentialsKeepsHash(t *testing.T) {
 		if got := load(t, spec+extra)[2]; got.Hash != plain.Hash {
 			t.Errorf("%q: hash %s; want %s", extra, got.Hash, plain.Hash)
 		}
+	}
+}
+
+// config's limit on an ephemeral VM's names must keep vmspawn's sockets, the
+// longest of which is named in eight bytes, inside a socket address.
+func TestOverlaySocketFits(t *testing.T) {
+	project, vm := strings.Repeat("p", 16), strings.Repeat("v", 16)
+	path := filepath.Join(OverlayDir(project, vm), MachineName(project, vm), "tpm.sock")
+	if len(path) > 107 {
+		t.Errorf("%d bytes: %s", len(path), path)
 	}
 }
