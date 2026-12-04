@@ -58,6 +58,10 @@ type Inject struct {
 	// RootSSHKeys entries are either a literal public key or a path to one.
 	// Load replaces paths with the file's contents.
 	RootSSHKeys []string `toml:"root_ssh_keys"`
+	// ConsoleAutologin logs root in on the VM's console without a password,
+	// for images that ship with no way to log in. Off, the console shows
+	// whatever login the image provides.
+	ConsoleAutologin bool `toml:"console_autologin"`
 }
 
 var (

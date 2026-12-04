@@ -142,9 +142,8 @@ const (
 	CredConsole = "systemd.unit-dropin.serial-getty@hvc0.service" //nolint:gosec // a credential's name, not a secret
 )
 
-// ConsoleDropIn logs root in on the VM's console without a password. Only
-// root on the host can reach that console, and root on the host can already
-// read the VM's disk. agetty's own "agetty.autologin" credential would be
+// ConsoleDropIn logs root in on the VM's console without a password, for
+// VMs that ask for it. agetty's own "agetty.autologin" credential would be
 // simpler, but Fedora's SELinux policy stops agetty reading it.
 const ConsoleDropIn = `[Service]
 ExecStart=
@@ -162,7 +161,6 @@ func VMSpawnArgs(v *resource.VM, dir string) []string {
 		fmt.Sprintf("--ram=%d", v.Memory),
 		"--console=interactive",
 		"--keep-unit",
-		"--load-credential=" + CredConsole + ":" + filepath.Join(dir, "creds", CredConsole),
 	}
 	if v.Bridge != "" {
 		args = append(args, "--network-tap")
@@ -183,6 +181,9 @@ func VMSpawnArgs(v *resource.VM, dir string) []string {
 		args = append(args, "--secure-boot=no", "--efi-nvram-state="+filepath.Join(dir, "efi-vars"))
 	}
 	creds := filepath.Join(dir, "creds")
+	if v.ConsoleAutologin {
+		args = append(args, "--load-credential="+CredConsole+":"+filepath.Join(creds, CredConsole))
+	}
 	if len(v.RootSSHKeys) > 0 {
 		args = append(args, "--load-credential="+CredSSHKeys+":"+filepath.Join(creds, CredSSHKeys))
 	}

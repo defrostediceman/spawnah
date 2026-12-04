@@ -133,7 +133,10 @@ func (a *Applier) prepareVM(ctx context.Context, r resource.Resource) error {
 	if err := os.MkdirAll(creds, 0o700); err != nil {
 		return err
 	}
-	want := map[string]string{unit.CredConsole: unit.ConsoleDropIn}
+	want := map[string]string{}
+	if r.VM.ConsoleAutologin {
+		want[unit.CredConsole] = unit.ConsoleDropIn
+	}
 	if len(r.VM.RootSSHKeys) > 0 {
 		want[unit.CredSSHKeys] = strings.Join(r.VM.RootSSHKeys, "\n") + "\n"
 	}

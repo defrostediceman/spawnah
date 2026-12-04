@@ -72,6 +72,9 @@ type VM struct {
 	SecureBoot  bool     `json:"secure_boot"`
 	Hostname    string   `json:"hostname,omitempty"`
 	RootSSHKeys []string `json:"root_ssh_keys,omitempty"`
+	// ConsoleAutologin is omitted when off so that VMs made before the
+	// setting existed keep their hash.
+	ConsoleAutologin bool `json:"console_autologin,omitempty"`
 }
 
 // ID is how a resource is addressed in plans, e.g. "vm.web".
@@ -145,6 +148,8 @@ func FromConfig(c *config.Config) []Resource {
 			SecureBoot:  v.SecureBoot,
 			Hostname:    v.Inject.Hostname,
 			RootSSHKeys: v.Inject.RootSSHKeys,
+
+			ConsoleAutologin: v.Inject.ConsoleAutologin,
 		}
 		if len(v.Networks) > 0 {
 			spec.Network = v.Networks[0]

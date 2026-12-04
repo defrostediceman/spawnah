@@ -149,8 +149,20 @@ func TestCreate(t *testing.T) {
 	if info, _ := os.Stat(f.vmFile("creds/ssh.authorized_keys.root")); info.Mode().Perm() != 0o600 {
 		t.Errorf("credential mode = %v", info.Mode().Perm())
 	}
+	if _, err := os.Stat(f.vmFile("creds/" + unit.CredConsole)); !errors.Is(err, os.ErrNotExist) {
+		t.Error("console autologin was set up without being asked for")
+	}
 	if len(f.converge(spec)) != 0 {
 		t.Error("applying twice is not a no-op")
+	}
+
+	f.converge(spec + "console_autologin = true\n")
+	if !strings.Contains(read(t, f.vmFile("creds/"+unit.CredConsole)), "--autologin root") {
+		t.Error("console autologin drop-in is missing")
+	}
+	f.converge(spec)
+	if _, err := os.Stat(f.vmFile("creds/" + unit.CredConsole)); !errors.Is(err, os.ErrNotExist) {
+		t.Error("console autologin stayed after it was turned off")
 	}
 }
 

@@ -13,5 +13,6 @@ networks = ["lan"]
 tpm      = true
 
 [vm.web.inject]
-hostname      = "web"
-root_ssh_keys = ["~/.ssh/id_ed25519.pub"]
+hostname          = "web"
+root_ssh_keys     = ["~/.ssh/id_ed25519.pub"]
+console_autologin = true
