@@ -111,13 +111,15 @@ func (a *Applier) start(ctx context.Context, name string, restart bool) error {
 // the spec. An existing disk is never touched.
 func (a *Applier) prepareVM(ctx context.Context, r resource.Resource) error {
 	dir := a.path(resource.VMDir(r.Project, r.Name))
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
 	disk := filepath.Join(dir, "disk.raw")
 	if _, err := os.Stat(disk); errors.Is(err, os.ErrNotExist) {
+		// The base disk first: if the image cannot be had, nothing of the
+		// VM has been created yet.
 		base, err := a.Base(ctx, r.VM.Image, r.VM.Disk)
 		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
 		if err := image.Clone(base, disk); err != nil {
@@ -197,17 +199,11 @@ func (a *Applier) Down(ctx context.Context, existing []host.Existing) error {
 	return nil
 }
 
-// CleanProject removes a project's data directory once nothing is left in it
-// but empty directories.
+// CleanProject removes a project's data directory. Call it once every
+// resource of the project is gone: whatever is left then belongs to nothing,
+// such as the directory of a VM whose creation failed part-way.
 func (a *Applier) CleanProject(project string) error {
-	dir := a.path(resource.ProjectDir(project))
-	for _, sub := range []string{"vms", "nets", ""} {
-		err := os.Remove(filepath.Join(dir, sub))
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
-	return nil
+	return os.RemoveAll(a.path(resource.ProjectDir(project)))
 }
 
 // writeFile replaces path atomically.

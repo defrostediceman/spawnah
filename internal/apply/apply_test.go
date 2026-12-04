@@ -231,6 +231,10 @@ func TestDeleteAndClean(t *testing.T) {
 	if left := f.existing(); len(left) != 0 {
 		t.Errorf("units left: %v", left)
 	}
+	// Something a failed create left behind must not block the clean-up.
+	if err := os.MkdirAll(filepath.Join(f.root, resource.VMDir("lab", "half"), "creds"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.a.CleanProject("lab"); err != nil {
 		t.Fatal(err)
 	}
@@ -269,6 +273,22 @@ func TestStartAndDown(t *testing.T) {
 		"enable spawnah-lab-vm-web.service, start spawnah-lab-vm-web.service"
 	if got := strings.Join(f.sd.calls, ", "); got != want {
 		t.Errorf("up after down:\n got %s\nwant %s", got, want)
+	}
+}
+
+func TestFailedImageLeavesNoVM(t *testing.T) {
+	f := newFixture(t)
+	f.a.Base = func(context.Context, string, uint64) (string, error) { return "", errors.New("no such image") }
+	c, _ := config.Parse(spec, t.TempDir())
+	err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), nil))
+	if err == nil || !strings.Contains(err.Error(), "vm.web: no such image") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.root, resource.VMDir("lab", "web"))); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("vm directory exists after a failed create: %v", err)
+	}
+	if got := f.existing(); len(got) != 1 || got[0].Kind != resource.KindNetwork {
+		t.Errorf("units after a failed vm create: %+v", got)
 	}
 }
 
