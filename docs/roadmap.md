@@ -6,8 +6,8 @@ What spawnah is for, what feedback it has taken on, and what it has turned down.
 
 spawnah makes one host's VMs and virtual networks match a TOML file. These choices are fixed, and requests are judged against them:
 
-- VMs run under `systemd-vmspawn`. There is no second backend.
-- spawnah creates its own networks: a bridge over netlink, an nftables table of its own and its own DHCP server.
+- spawnah is systemd-native. VMs run under `systemd-vmspawn`. Containers under `systemd-nspawn` are planned, in the same model.
+- spawnah creates its own networks: a bridge over netlink, an nftables table of its own and its own DHCP server. A VM may also join a bridge the host owns; spawnah attaches to it and never changes or removes it.
 - The spec is the only interface for changing things. There is no imperative command set beside it.
 - No state file. What exists is read back from the units spawnah wrote.
 - Nothing is needed from the host beyond systemd, KVM and podman.
@@ -40,16 +40,12 @@ All fit the scope: they are things vmspawn, bootc or spawnah's own DHCP server a
 | Fixed addresses: a VM's `mac` and `ip` reserved in DHCP | spawnah serves DHCP, so a reservation is a pool entry. A reservation must lie inside the network's subnet and is taken out of the dynamic pool |
 | Credentials from files, by name | vmspawn's `--load-credential`. Never on a command line or in plan output |
 | Ephemeral root: every boot starts from the pristine image | vmspawn's `--ephemeral`, with the unit restarting on a clean exit |
-| One persistent data disk per VM, kept across rebuilds | vmspawn's `--extra-drive`. `destroy` says it is deleted |
+| One persistent data disk per VM, kept across rebuilds | vmspawn's `--bind-volume`, which `--ephemeral` accepts. `destroy` says it is deleted |
 | Private images: an auth file for pulling | podman's `--authfile` |
 | bootc install options: filesystem, composefs, boot loader, kernel arguments | Arguments to `bootc install` |
 | A moved image tag is noticed | Resolve the digest at plan time and show the rebuild as a plan line |
-
-### Needs a decision
-
-| Item | Question |
-|---|---|
-| A host command run before each boot, to refresh a credential file (single-use runner tokens) | It is one `ExecStartPre=` line, but it makes the spec run arbitrary commands as root. A fixed, narrower form may be better |
+| A VM joins a bridge the host owns | The VM's tap is attached to a named bridge. spawnah serves no DHCP on it, adds no firewall rules for it and never deletes it. Hosts have other tools on them, and spawnah has to coexist |
+| A credential whose value comes from a host command, run before each boot | For single-use tokens. The command's output becomes that one credential; it is not a general hook |
 
 ### Later
 
@@ -62,13 +58,16 @@ In scope, not needed yet.
 | Pruning cached base disks | Must count every user of a disk by asking the units, never by inferring from files |
 | BIOS guests | vmspawn has `--firmware=bios`; untested |
 | Using an existing qcow2 disk | vmspawn reads qcow2; adopting a disk spawnah did not build needs its own rules |
+| Secure Boot with the operator's own keys | A firmware-variables template per VM, holding those keys. The firmware itself stays the host's |
+| Containers under `systemd-nspawn` | The same spec, plan and unit model, for OCI images |
+| Networks rendered as systemd-networkd files | An alternative to the built-in netlink path, for hosts that already run networkd. Netlink stays the default |
+| Units generated at boot from a spec shipped in the host image | For image-based hosts. A generator cannot build disks, so that work would move into the units |
 
 ### Declined
 
 | Item | Reason |
 |---|---|
-| Attaching VMs to bridges another tool owns | spawnah creates its networks. A bridge it did not make is one it cannot reason about or clean up |
 | A VNC console | vmspawn offers a serial console or a local window, not a remote display. `spawnah console` is the console |
 | Snapshots, export to other formats | Not part of making a host match a spec |
-| Other backends (libvirt) | The scope |
+| A libvirt backend | Not planned. spawnah replaces libvirt on a host; it does not drive it. To be looked at again if a UI becomes a requirement |
 | Imperative commands beside the spec | Two ways to change a host means two things to keep correct |
