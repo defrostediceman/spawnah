@@ -86,7 +86,8 @@ WantedBy=multi-user.target
 
 %s`, r.Project, r.Name,
 		quoteArgs(o.Bin, "internal", "netd", "--bridge", n.Bridge, "--subnet", n.Subnet.String(), "--mode", n.Mode,
-			"--leases", resource.LeaseFile(r.Project, r.Name)),
+			"--leases", resource.LeaseFile(r.Project, r.Name),
+			"--units", o.UnitDir, "--project", r.Project, "--network", r.Name),
 		metadata(r))
 }
 
@@ -94,7 +95,10 @@ func vmService(r resource.Resource, o Options) string {
 	v := r.VM
 	dir := resource.VMDir(r.Project, r.Name)
 
-	var deps, attach string
+	var deps, attach, mac string
+	if v.MAC != "" {
+		mac = "Environment=SYSTEMD_VMSPAWN_NETWORK_MAC=" + v.MAC + "\n"
+	}
 	if v.Network != "" {
 		netUnit := resource.UnitName(r.Project, resource.KindNetwork, v.Network)
 		deps = fmt.Sprintf("Requires=%s\nAfter=%s\n", netUnit, netUnit)
@@ -113,7 +117,7 @@ Description=spawnah vm %s/%s
 Type=exec
 RuntimeDirectory=%s
 RuntimeDirectoryMode=0700
-ExecStart=%s
+%sExecStart=%s
 %sExecStop=%s
 KillMode=mixed
 TimeoutStopSec=120
@@ -124,6 +128,7 @@ WantedBy=multi-user.target
 
 %s`, r.Project, r.Name, deps,
 		strings.TrimPrefix(filepath.Dir(console.SocketPath(v.Machine)), "/run/"),
+		mac,
 		quoteArgs(append([]string{o.Bin, "internal", "vm-run", "--socket", console.SocketPath(v.Machine), "--"},
 			VMSpawnArgs(v, dir)...)...),
 		attach,

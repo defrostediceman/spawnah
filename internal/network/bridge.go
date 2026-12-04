@@ -15,7 +15,6 @@ import (
 
 	"github.com/defrostediceman/spawnah/internal/hint"
 	"github.com/vishvananda/netlink"
-	"golang.org/x/sys/unix"
 )
 
 func isNotFound(err error) bool {
@@ -149,28 +148,4 @@ func AttachTap(ctx context.Context, tap, bridge string) error {
 // host may depend on it by then.
 func enableForwarding() error {
 	return os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1\n"), 0o600)
-}
-
-// GuestMACs returns the MAC addresses the bridge has seen behind a tap, which
-// are the guest's network cards. It is how a VM's DHCP lease is found without
-// asking the guest.
-func GuestMACs(tap string) ([]string, error) {
-	link, err := netlink.LinkByName(tap)
-	if err != nil {
-		return nil, err
-	}
-	entries, err := netlink.NeighList(link.Attrs().Index, unix.AF_BRIDGE)
-	if err != nil {
-		return nil, err
-	}
-	own := link.Attrs().HardwareAddr.String()
-	var macs []string
-	for _, e := range entries {
-		// Permanent entries are the tap's own address, not learned ones.
-		if e.State&netlink.NUD_PERMANENT != 0 || e.HardwareAddr.String() == own {
-			continue
-		}
-		macs = append(macs, e.HardwareAddr.String())
-	}
-	return macs, nil
 }

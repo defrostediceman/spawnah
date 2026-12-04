@@ -4,6 +4,7 @@
 package network
 
 import (
+	"errors"
 	"net"
 	"net/netip"
 	"os"
@@ -139,6 +140,77 @@ func TestPoolDecline(t *testing.T) {
 	}
 	if other := lease(t, p, "bb", ""); other == ip {
 		t.Errorf("declined address %s handed to another client", ip)
+	}
+}
+
+func TestPoolReservations(t *testing.T) {
+	p, now := testPool(t, "10.0.0.0/29") // usable: .2 to .6
+	fixed := map[string]netip.Addr{"ff": netip.MustParseAddr("10.0.0.2")}
+	var readErr error
+	p.reserved = func() (map[string]netip.Addr, error) { return fixed, readErr }
+
+	// A reserved address is never handed to anyone else, even first in line.
+	if got := lease(t, p, "aa", ""); got.String() != "10.0.0.3" {
+		t.Errorf("dynamic client got %s", got)
+	}
+	if got := lease(t, p, "ff", ""); got.String() != "10.0.0.2" {
+		t.Errorf("reserved client got %s", got)
+	}
+	if p.Request("ff", netip.MustParseAddr("10.0.0.4"), "") {
+		t.Error("reserved client was allowed a different address")
+	}
+	if p.Request("bb", netip.MustParseAddr("10.0.0.2"), "") {
+		t.Error("another client took a reserved address")
+	}
+	for _, mac := range []string{"bb", "cc", "dd"} {
+		lease(t, p, mac, "")
+	}
+	if ip, ok := p.Offer("ee"); ok {
+		t.Errorf("full pool gave out %s", ip)
+	}
+
+	// An address reserved after someone leased it moves to its new owner,
+	// once the list is read again.
+	fixed["gg"] = netip.MustParseAddr("10.0.0.3")
+	*now = now.Add(reservedFor + time.Second)
+	if p.Request("aa", netip.MustParseAddr("10.0.0.3"), "") {
+		t.Error("the old holder renewed an address now reserved for another")
+	}
+	if got := lease(t, p, "gg", ""); got.String() != "10.0.0.3" {
+		t.Errorf("newly reserved client got %s", got)
+	}
+
+	stored, _ := ReadLeases(p.path)
+	for _, l := range stored {
+		if l.MAC == "aa" {
+			t.Errorf("the evicted lease is still stored: %+v", l)
+		}
+	}
+
+	// While the list cannot be read, the last one stays in force.
+	readErr = errors.New("unit directory unreadable")
+	*now = now.Add(reservedFor + time.Second)
+	if p.Request("bb", netip.MustParseAddr("10.0.0.2"), "") {
+		t.Error("a reserved address was given away while the list could not be read")
+	}
+	readErr = nil
+
+	// A reserved address found in use by something else is not handed out
+	// again and again.
+	p.Decline("gg", netip.MustParseAddr("10.0.0.3"))
+	if ip, ok := p.Offer("gg"); ok {
+		t.Errorf("declined reserved address %s offered again", ip)
+	}
+	*now = now.Add(LeaseTime + time.Second)
+	if got := lease(t, p, "gg", ""); got.String() != "10.0.0.3" {
+		t.Errorf("after the decline lapsed: %s", got)
+	}
+
+	// A reservation outside the subnet is ignored, not served.
+	fixed["hh"] = netip.MustParseAddr("192.0.2.9")
+	*now = now.Add(reservedFor + time.Second)
+	if ip, ok := p.Offer("hh"); ok && ip.String() == "192.0.2.9" {
+		t.Errorf("offered %s from outside the subnet", ip)
 	}
 }
 

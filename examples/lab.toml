@@ -10,6 +10,7 @@ cpus     = 2
 memory   = "4G"
 disk     = "20G"
 networks = ["lan"]
+ip       = "10.50.0.10"
 tpm      = true
 
 [vm.web.inject]

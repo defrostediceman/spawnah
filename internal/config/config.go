@@ -5,8 +5,10 @@
 package config
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"os/user"
@@ -43,14 +45,21 @@ type Network struct {
 }
 
 type VM struct {
-	Image      string   `toml:"image"`
-	CPUs       int      `toml:"cpus"`
-	Memory     Size     `toml:"memory"`
-	Disk       Size     `toml:"disk"`
-	Networks   []string `toml:"networks"`
-	TPM        bool     `toml:"tpm"`
-	SecureBoot bool     `toml:"secure_boot"`
-	Inject     Inject   `toml:"inject"`
+	Image    string   `toml:"image"`
+	CPUs     int      `toml:"cpus"`
+	Memory   Size     `toml:"memory"`
+	Disk     Size     `toml:"disk"`
+	Networks []string `toml:"networks"`
+	// MAC is the address of the VM's network card. Left out of the spec,
+	// Load derives one from the project and VM names for a VM on a network,
+	// so it is the same every time.
+	MAC string `toml:"mac"`
+	// IP is the address the VM's network always leases to it. Empty, the
+	// VM gets one from the network's pool.
+	IP         string `toml:"ip"`
+	TPM        bool   `toml:"tpm"`
+	SecureBoot bool   `toml:"secure_boot"`
+	Inject     Inject `toml:"inject"`
 }
 
 type Inject struct {
@@ -138,8 +147,12 @@ func Parse(data, baseDir string) (*Config, error) {
 		for _, err := range v.validate(c.Networks, baseDir) {
 			errs = append(errs, fmt.Errorf("vm.%s: %w", name, err))
 		}
+		if v.MAC == "" && len(v.Networks) > 0 {
+			v.MAC = deriveMAC(c.Project, name)
+		}
 		c.VMs[name] = v
 	}
+	errs = append(errs, addressClashes(c.VMs)...)
 
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
@@ -224,6 +237,24 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 			errs = append(errs, fmt.Errorf("networks: %q listed twice", n))
 		}
 	}
+	if v.MAC != "" {
+		mac, err := net.ParseMAC(v.MAC)
+		switch {
+		case err != nil || len(mac) != 6:
+			errs = append(errs, fmt.Errorf("mac %q: want six bytes, such as 52:54:00:12:34:56", v.MAC))
+		case mac.String() == "00:00:00:00:00:00":
+			errs = append(errs, fmt.Errorf("mac %q: is not an address a card can have", v.MAC))
+		case mac[0]&1 != 0:
+			errs = append(errs, fmt.Errorf("mac %q: is a group address, not one card's", v.MAC))
+		case len(v.Networks) == 0:
+			errs = append(errs, errors.New("mac: the VM is on no network"))
+		default:
+			v.MAC = mac.String()
+		}
+	}
+	if v.IP != "" {
+		errs = append(errs, v.validateIP(nets)...)
+	}
 	if h := v.Inject.Hostname; h != "" && !hostnameRe.MatchString(h) {
 		errs = append(errs, fmt.Errorf("inject.hostname %q: not a valid hostname", h))
 	}
@@ -237,6 +268,64 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 		keys = append(keys, key)
 	}
 	v.Inject.RootSSHKeys = keys
+	return errs
+}
+
+// validateIP checks a fixed address against the network the VM is on.
+func (v *VM) validateIP(nets map[string]Network) []error {
+	ip, err := netip.ParseAddr(v.IP)
+	if err != nil || !ip.Is4() {
+		return []error{fmt.Errorf("ip %q: not an IPv4 address", v.IP)}
+	}
+	v.IP = ip.String()
+	if len(v.Networks) == 0 {
+		return []error{errors.New("ip: the VM is on no network")}
+	}
+	n, ok := nets[v.Networks[0]]
+	if !ok || !n.Prefix.IsValid() {
+		return nil // reported as the network's problem
+	}
+	p := n.Prefix
+	switch {
+	case !p.Contains(ip):
+		return []error{fmt.Errorf("ip %s: outside network %s (%s)", ip, v.Networks[0], p)}
+	case ip == p.Addr(), ip == p.Addr().Next():
+		return []error{fmt.Errorf("ip %s: is the network's own or the host's address on %s", ip, v.Networks[0])}
+	case !p.Contains(ip.Next()):
+		return []error{fmt.Errorf("ip %s: is the broadcast address of %s", ip, v.Networks[0])}
+	}
+	return nil
+}
+
+// deriveMAC is a stable, locally administered address for a VM's network
+// card, so its DHCP lease can be found, and reserved, without asking the
+// guest.
+func deriveMAC(project, vm string) string {
+	sum := sha256.Sum256([]byte("spawnah vm " + project + "/" + vm))
+	mac := net.HardwareAddr(sum[:6])
+	mac[0] = mac[0]&0xfe | 0x02 // unicast, locally administered
+	return mac.String()
+}
+
+// addressClashes reports MAC and fixed IP addresses given to more than one VM.
+func addressClashes(vms map[string]VM) []error {
+	var errs []error
+	macs, ips := map[string]string{}, map[string]string{}
+	for _, name := range sortedKeys(vms) {
+		v := vms[name]
+		if other, ok := macs[v.MAC]; ok && v.MAC != "" {
+			errs = append(errs, fmt.Errorf("vm.%s: mac %s is also vm.%s's", name, v.MAC, other))
+		}
+		macs[v.MAC] = name
+		if v.IP == "" || len(v.Networks) == 0 {
+			continue
+		}
+		key := v.Networks[0] + " " + v.IP
+		if other, ok := ips[key]; ok {
+			errs = append(errs, fmt.Errorf("vm.%s: ip %s is also vm.%s's", name, v.IP, other))
+		}
+		ips[key] = name
+	}
 	return errs
 }
 
