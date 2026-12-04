@@ -217,3 +217,14 @@ func TestEphemeralVMUnit(t *testing.T) {
 	}
 	wantAll(t, "plain", plain, "Restart=on-failure\n")
 }
+
+func TestDataDiskUnit(t *testing.T) {
+	c, err := config.Parse("project = \"lab\"\n[vm.job]\nimage = \"x\"\ndata = \"1G\"\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAll(t, "data", Render(resource.FromConfig(c)[0], opts(t)).Content, " --bind-volume=fs:spawnah-lab-job::read-only=no ")
+	if plain := Render(resources(t)["vm.solo"], opts(t)).Content; strings.Contains(plain, "--bind-volume") {
+		t.Errorf("a VM with no data disk has one:\n%s", plain)
+	}
+}

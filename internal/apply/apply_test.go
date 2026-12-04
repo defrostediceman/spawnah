@@ -421,3 +421,113 @@ func TestMissingCredentialFileStopsBeforeAnyChange(t *testing.T) {
 		t.Error("the unit does not load the credential")
 	}
 }
+
+func TestDataDisk(t *testing.T) {
+	f := newFixture(t)
+	data := filepath.Join(f.root, resource.DataPath("lab", "web"))
+	withData := func(size, disk string) string {
+		return strings.Replace(spec, "memory = \"4G\"", "memory = \"4G\"\ndisk = \""+disk+"\"\ndata = \""+size+"\"", 1)
+	}
+	size := func() int64 {
+		info, err := os.Stat(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Size()
+	}
+
+	f.converge(withData("64M", "10G"))
+	if size() != 64<<20 {
+		t.Fatalf("data disk is %d bytes", size())
+	}
+	if err := os.WriteFile(data, []byte("guest data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(data, 64<<20); err != nil {
+		t.Fatal(err)
+	}
+
+	// A rebuilt VM keeps it, and a larger size grows it without touching
+	// what is there.
+	if actions := f.converge(withData("128M", "12G")); len(actions) != 1 || actions[0].Op != plan.Replace {
+		t.Fatalf("actions = %v", actions)
+	}
+	if got := read(t, data)[:10]; got != "guest data" || size() != 128<<20 {
+		t.Errorf("after replace: %q, %d bytes", got, size())
+	}
+
+	// A smaller size is refused before anything is stopped.
+	c, err := config.Parse(withData("64M", "12G"), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.sd.calls = nil
+	err = f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
+	if err == nil || !strings.Contains(err.Error(), "never shrunk") || len(f.sd.calls) != 0 {
+		t.Errorf("err = %v, systemd calls = %q", err, f.sd.calls)
+	}
+
+	// Out of the spec it is detached and kept; it goes with the VM.
+	f.converge(spec)
+	if size() != 128<<20 {
+		t.Error("the data disk went when the spec stopped asking for it")
+	}
+	f.converge("project = \"lab\"\n")
+	if _, err := os.Stat(data); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the data disk outlived its VM: %v", err)
+	}
+}
+
+func TestLeftoverDataDisk(t *testing.T) {
+	f := newFixture(t)
+	data := filepath.Join(f.root, resource.DataPath("lab", "web"))
+	withData := strings.Replace(spec, "memory = \"4G\"", "memory = \"4G\"\ndata = \"64M\"", 1)
+	if err := os.MkdirAll(filepath.Dir(data), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Something that is not a plain file is refused before any action runs,
+	// the network's included.
+	if err := os.Mkdir(data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c, err := config.Parse(withData, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
+	if err == nil || !strings.Contains(err.Error(), "not a plain file") || len(f.sd.calls) != 0 {
+		t.Fatalf("err = %v, systemd calls = %q", err, f.sd.calls)
+	}
+	if err := os.Remove(data); err != nil {
+		t.Fatal(err)
+	}
+
+	// A disk with no unit, as after a unit file is lost, is taken up again
+	// with what is on it.
+	if err := os.WriteFile(data, []byte("guest data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.converge(withData)
+	if got := read(t, data); !strings.HasPrefix(got, "guest data") || len(got) != 64<<20 {
+		t.Errorf("leftover disk: %q..., %d bytes", got[:10], len(got))
+	}
+
+	// Removing the project takes every disk of it, whatever owns them.
+	stray := filepath.Join(f.root, resource.DataPath("lab", "gone"))
+	other := filepath.Join(f.root, resource.DataPath("lab2", "web"))
+	for _, p := range []string{stray, other} {
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.a.CleanProject("lab"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stray); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a stray data disk of the project is left: %v", err)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Errorf("another project's data disk was removed: %v", err)
+	}
+}

@@ -80,6 +80,7 @@ reboot ten seconds after a panic instead.
 | `vm.NAME.tpm` | `false` | A virtual TPM whose state is kept with the disk |
 | `vm.NAME.secure_boot` | `false` | Boot with Secure Boot enforced, using the firmware's vendor keys |
 | `vm.NAME.ephemeral` | `false` | What the guest writes is thrown away at every stop. See ephemeral VMs, below |
+| `vm.NAME.data` | none | The size of a second, persistent disk, at least 64M. See data disks, below |
 | `vm.NAME.inject.hostname` | none | |
 | `vm.NAME.inject.root_ssh_keys` | none | Public keys, or paths to files of them |
 | `vm.NAME.inject.console_autologin` | `false` | See the console, above |
@@ -167,6 +168,25 @@ must not see what the last one left: a CI runner, for instance.
   stop from the host, gives a new root.
 - The TPM's state and the firmware's variables are kept across starts.
   Credentials are passed in again at each one.
+
+## Data disks
+
+`data = "20G"` gives a VM a second disk that outlives the first. It is kept
+when the VM's disk is rebuilt for a new image or size, and it is not thrown
+away with an ephemeral VM's root.
+
+- The guest sees an empty second virtio disk from early boot, `/dev/vdb` on the
+  images tested. It has no serial number, so give its filesystem a label and
+  mount it by that. Formatting and mounting it is the image's job: a line in
+  `/etc/fstab` with `x-systemd.makefs` does both.
+- A larger `data` grows the disk at the next `up`, which restarts the VM;
+  growing the filesystem is the guest's job. A smaller one is refused.
+- A disk left behind under the VM's name, by a unit file that was lost for
+  instance, is attached again and not replaced.
+- Taking `data` out of the spec detaches the disk and keeps it. Putting it back
+  attaches the same disk.
+- Deleting the VM, or `destroy`, deletes the disk.
+- The disk is the file `/var/lib/storage/spawnah-PROJECT-NAME.volume`.
 
 ## Guest images
 

@@ -13,7 +13,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 
+	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/hint"
 	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/image"
@@ -50,6 +52,19 @@ func (a *Applier) path(p string) string { return filepath.Join(a.Root, p) }
 // Apply carries out the actions in order and stops at the first failure.
 // What was done before it stays done; running `up` again continues.
 func (a *Applier) Apply(ctx context.Context, actions []plan.Action) error {
+	// What can be found wrong beforehand is, for every action, before the
+	// first of them stops or removes anything.
+	for _, act := range actions {
+		if act.Desired == nil || act.Desired.Kind != resource.KindVM {
+			continue
+		}
+		if err := checkCredentials(act.Desired.VM); err != nil {
+			return fmt.Errorf("%s: %w", act.ID(), err)
+		}
+		if err := a.checkData(*act.Desired); err != nil {
+			return fmt.Errorf("%s: %w", act.ID(), err)
+		}
+	}
 	for _, act := range actions {
 		a.Logf("%s: %s", act.ID(), verb(act.Op))
 		if err := a.one(ctx, act); err != nil {
@@ -67,13 +82,6 @@ func verb(op plan.Op) string {
 }
 
 func (a *Applier) one(ctx context.Context, act plan.Action) error {
-	// Before anything is stopped or removed: a VM that could not start again
-	// is better left running as it was.
-	if act.Desired != nil && act.Desired.Kind == resource.KindVM {
-		if err := checkCredentials(act.Desired.VM); err != nil {
-			return err
-		}
-	}
 	switch act.Op {
 	case plan.Delete:
 		return a.remove(ctx, *act.Existing)
@@ -104,7 +112,9 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 		// No unit owned this VM, so neither did anything own what is in its
 		// directory: the leavings of a create or delete that failed
 		// part-way. Booting a disk found there would run an image the spec
-		// may not name.
+		// may not name. A data disk left under the VM's name is another
+		// matter and is taken up again: it holds what was meant to outlast
+		// everything else, a lost unit included.
 		if act.Desired.Kind == resource.KindVM {
 			if err := os.RemoveAll(a.path(resource.VMDir(act.Desired.Project, act.Desired.Name))); err != nil {
 				return err
@@ -182,6 +192,10 @@ func (a *Applier) prepareVM(ctx context.Context, r resource.Resource) error {
 		return err
 	}
 
+	if err := a.prepareData(r); err != nil {
+		return err
+	}
+
 	creds := filepath.Join(dir, "creds")
 	if err := os.MkdirAll(creds, 0o700); err != nil {
 		return err
@@ -216,6 +230,71 @@ func (a *Applier) prepareVM(ctx context.Context, r resource.Resource) error {
 	return nil
 }
 
+// prepareData makes sure the VM's data disk exists at the size the spec
+// gives. It is made empty: the guest formats it. A disk that exists is only
+// ever grown, and one the spec no longer asks for is left where it is until
+// the VM is deleted, so taking `data` out of a spec loses nothing. checkData
+// has passed what is at the path.
+func (a *Applier) prepareData(r resource.Resource) error {
+	if r.VM.Data == 0 {
+		return nil
+	}
+	path := a.path(resource.DataPath(r.Project, r.Name))
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // built from validated names
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if have := uint64(info.Size()); have < r.VM.Data { //nolint:gosec // a file's size is not negative
+		return f.Truncate(int64(r.VM.Data)) //nolint:gosec // config bounds the size
+	}
+	return nil
+}
+
+// checkData looks at what is where the VM's data disk goes. Something that
+// is not a plain file is not spawnah's to write through, and a smaller disk
+// than there is would cut off whatever the guest keeps at its end.
+func (a *Applier) checkData(r resource.Resource) error {
+	if r.VM.Data == 0 {
+		return nil
+	}
+	path := a.path(resource.DataPath(r.Project, r.Name))
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return hint.Wrap(fmt.Errorf("%s is where the data disk goes and is not a plain file", path),
+			"move it out of the way")
+	}
+	if have := uint64(info.Size()); have > r.VM.Data { //nolint:gosec // a file's size is not negative
+		return hint.Wrap(fmt.Errorf("the data disk is %s and the spec asks for %s: a disk is never shrunk",
+			config.Size(have), config.Size(r.VM.Data)),
+			"set data to the size it has, or remove %s to start a new one", path)
+	}
+	return nil
+}
+
+// removeData deletes a VM's data disk, whether or not the VM's spec still
+// asked for one: a disk the spec dropped is kept only as long as the VM.
+func (a *Applier) removeData(project, vm string) error {
+	err := os.Remove(a.path(resource.DataPath(project, vm)))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
 // remove stops a resource and deletes everything it owns.
 func (a *Applier) remove(ctx context.Context, e host.Existing) error {
 	name := e.UnitName()
@@ -229,6 +308,9 @@ func (a *Applier) remove(ctx context.Context, e host.Existing) error {
 	// removal that fails part-way is finished by the next run.
 	if e.Kind == resource.KindVM {
 		if err := os.RemoveAll(a.path(resource.VMDir(e.Project, e.Name))); err != nil {
+			return err
+		}
+		if err := a.removeData(e.Project, e.Name); err != nil {
 			return err
 		}
 	} else {
@@ -267,6 +349,17 @@ func (a *Applier) Down(ctx context.Context, existing []host.Existing) error {
 // resource of the project is gone: whatever is left then belongs to nothing,
 // such as the directory of a VM whose creation failed part-way.
 func (a *Applier) CleanProject(project string) error {
+	// Data disks are kept outside the project's directory. A project's name
+	// has no "-" in it, so the pattern matches no other project's.
+	volumes, err := filepath.Glob(a.path(resource.DataPath(project, "*")))
+	if err != nil {
+		return err
+	}
+	for _, v := range volumes {
+		if err := os.Remove(v); err != nil {
+			return err
+		}
+	}
 	return os.RemoveAll(a.path(resource.ProjectDir(project)))
 }
 

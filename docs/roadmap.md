@@ -42,7 +42,7 @@ Accepted. Not built yet unless marked. All fit the scope: they are things vmspaw
 | Fixed addresses: a VM's `mac` and `ip` reserved in DHCP (built) | spawnah serves DHCP, so a reservation is a pool entry. A reservation must lie inside the network's subnet and is taken out of the dynamic pool. The network reads reservations from the VMs' units, so there is still no state file |
 | Credentials from files, by name (built) | vmspawn's `--load-credential`. The value is never on a command line or in plan output |
 | Ephemeral root: every boot starts from the pristine image (built) | vmspawn's `--ephemeral`, with the unit restarting on a clean exit |
-| One persistent data disk per VM, kept across rebuilds | vmspawn's `--bind-volume`, which `--ephemeral` accepts. `destroy` says it is deleted |
+| One persistent data disk per VM, kept across rebuilds (built) | vmspawn's `--bind-volume`, which `--ephemeral` accepts. A delete says a data disk goes with the VM |
 | Private images: an auth file for pulling (built) | podman's `--authfile` |
 | bootc install options: filesystem, composefs, boot loader, kernel arguments | Arguments to `bootc install` |
 | A moved image tag is noticed | Resolve the digest at plan time and show the rebuild as a plan line |
