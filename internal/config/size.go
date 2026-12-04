@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
 package config
 
 import (
@@ -37,7 +40,7 @@ func ParseSize(s string) (Size, error) {
 	}
 	n, err := strconv.ParseUint(t, 10, 64)
 	if err != nil {
-		return 0, fmt.Errorf("invalid size %q (want e.g. 512M, 4G)", s)
+		return 0, fmt.Errorf("invalid size %q: want a number with K, M, G or T, such as 512M or 4G", s)
 	}
 	v := Size(n) * mult
 	if n != 0 && v/mult != Size(n) {

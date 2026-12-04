@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
 // Package config parses and validates the spawnah TOML spec.
 package config
 
@@ -20,6 +23,10 @@ const (
 	ModeNAT      = "nat"
 	ModeIsolated = "isolated"
 )
+
+// maxMachineLen is the longest "<project>-<vm>" whose tap name, "vt-" plus
+// that, still fits in an interface name.
+const maxMachineLen = 12
 
 type Config struct {
 	Project  string             `toml:"project"`
@@ -51,13 +58,25 @@ type Inject struct {
 	// RootSSHKeys entries are either a literal public key or a path to one.
 	// Load replaces paths with the file's contents.
 	RootSSHKeys []string `toml:"root_ssh_keys"`
+	// ConsoleAutologin logs root in on the VM's console without a password,
+	// for images that ship with no way to log in. Off, the console shows
+	// whatever login the image provides.
+	ConsoleAutologin bool `toml:"console_autologin"`
+	// RebootOnPanic makes the guest reboot ten seconds after a kernel panic.
+	// Off, a guest that panics does whatever its image says, which is
+	// usually to hang: the VM then stays running and unreachable.
+	RebootOnPanic bool `toml:"reboot_on_panic"`
 }
 
 var (
 	nameRe     = regexp.MustCompile(`^[a-z][a-z0-9-]{0,23}$`)
+	projectRe  = regexp.MustCompile(`^[a-z][a-z0-9]{0,23}$`)
 	hostnameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	sshKeyRe   = regexp.MustCompile(`^(ssh-|ecdsa-|sk-)\S+ \S+`)
 )
+
+// nameRule says what nameRe allows, for error messages.
+const nameRule = `must start with a letter and use only a-z, 0-9 and "-", at most 24 characters`
 
 // Load reads, defaults and validates a spec file. All problems found are
 // reported together.
@@ -81,8 +100,15 @@ func Parse(data, baseDir string) (*Config, error) {
 		errs = append(errs, fmt.Errorf("unknown key %q", k.String()))
 	}
 
-	if !nameRe.MatchString(c.Project) {
-		errs = append(errs, fmt.Errorf("project %q: must match %s", c.Project, nameRe))
+	// No "-" in a project: unit and machine names join project and resource
+	// name with one, and must not read two ways ("lab" + "b-web" against
+	// "lab-b" + "web").
+	if !projectRe.MatchString(c.Project) {
+		errs = append(errs, fmt.Errorf("project %q: must start with a letter and use only a-z and 0-9, at most 24 characters", c.Project))
+	}
+	// Projects keep their data beside the disk cache, which has this name.
+	if c.Project == "images" {
+		errs = append(errs, errors.New(`project "images": the name is reserved`))
 	}
 
 	for _, name := range sortedKeys(c.Networks) {
@@ -91,7 +117,7 @@ func Parse(data, baseDir string) (*Config, error) {
 			errs = append(errs, fmt.Errorf("network.%s: %w", name, err))
 		}
 		if !nameRe.MatchString(name) {
-			errs = append(errs, fmt.Errorf("network.%s: name must match %s", name, nameRe))
+			errs = append(errs, fmt.Errorf("network.%s: name "+nameRule, name))
 		}
 		c.Networks[name] = n
 	}
@@ -100,7 +126,14 @@ func Parse(data, baseDir string) (*Config, error) {
 	for _, name := range sortedKeys(c.VMs) {
 		v := c.VMs[name]
 		if !nameRe.MatchString(name) {
-			errs = append(errs, fmt.Errorf("vm.%s: name must match %s", name, nameRe))
+			errs = append(errs, fmt.Errorf("vm.%s: name "+nameRule, name))
+		}
+		// systemd-vmspawn names the VM's tap "vt-<project>-<vm>" and shortens
+		// it unpredictably past the kernel's 15 characters, so the network
+		// configuration could no longer match it.
+		if n := len(c.Project) + 1 + len(name); len(v.Networks) > 0 && n > maxMachineLen {
+			errs = append(errs, fmt.Errorf("vm.%s: project and VM name together are %d characters; a VM on a network allows %d",
+				name, n-1, maxMachineLen-1))
 		}
 		for _, err := range v.validate(c.Networks, baseDir) {
 			errs = append(errs, fmt.Errorf("vm.%s: %w", name, err))
@@ -129,7 +162,7 @@ func (n *Network) validate() error {
 		return fmt.Errorf("subnet %q: only IPv4 is supported", n.Subnet)
 	}
 	if p != p.Masked() {
-		return fmt.Errorf("subnet %q: host bits set (did you mean %s?)", n.Subnet, p.Masked())
+		return fmt.Errorf("subnet %q: host bits set; the network address is %s", n.Subnet, p.Masked())
 	}
 	if p.Bits() < 16 || p.Bits() > 29 {
 		return fmt.Errorf("subnet %q: prefix length must be between /16 and /29", n.Subnet)
@@ -158,6 +191,8 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 		errs = append(errs, errors.New("image is required"))
 	} else if strings.ContainsAny(v.Image, " \t\n") {
 		errs = append(errs, fmt.Errorf("image %q: contains whitespace", v.Image))
+	} else if strings.HasPrefix(v.Image, "-") {
+		errs = append(errs, fmt.Errorf("image %q: is not an image reference", v.Image))
 	}
 	if v.CPUs == 0 {
 		v.CPUs = 1
@@ -179,7 +214,7 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 	}
 	// systemd-vmspawn creates a single tap device per VM.
 	if len(v.Networks) > 1 {
-		errs = append(errs, errors.New("networks: only one network per vm is supported"))
+		errs = append(errs, errors.New("networks: only one network per VM is supported"))
 	}
 	for i, n := range v.Networks {
 		if _, ok := nets[n]; !ok {

@@ -1,0 +1,18 @@
+name: Setup just (pinned)
+description: >
+  Install just 1.59.0 from its release tarball, checked against a pinned SHA-256
+  on every run, with no cache: a cache could be written by a job that ran
+  untrusted code and restored into one that holds secrets or a write token.
+runs:
+  using: composite
+  steps:
+    - name: Install just 1.59.0 (hash-checked, uncached)
+      shell: bash
+      run: |
+        [[ "$(uname -m)" == x86_64 ]] || { echo "::error::these jobs run on x86_64"; exit 1; }
+        dir="$RUNNER_TEMP/just" && mkdir -p "$dir"
+        curl -fsSL --retry 3 -o "$dir/just.tgz" \
+          https://github.com/casey/just/releases/download/1.59.0/just-1.59.0-x86_64-unknown-linux-musl.tar.gz
+        echo "409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e  $dir/just.tgz" | sha256sum -c -
+        tar -xzf "$dir/just.tgz" -C "$dir" just
+        echo "$dir" >> "$GITHUB_PATH"

@@ -1,0 +1,314 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
+package network
+
+import (
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/insomniacslk/dhcp/dhcpv4"
+)
+
+func testPool(t *testing.T, cidr string) (*Pool, *time.Time) {
+	t.Helper()
+	p, err := NewPool(netip.MustParsePrefix(cidr), filepath.Join(t.TempDir(), "nets", "lan", "leases.json"), t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	p.now = func() time.Time { return now }
+	return p, &now
+}
+
+// lease takes mac through an offer and the request that makes it a lease.
+func lease(t *testing.T, p *Pool, mac, hostname string) netip.Addr {
+	t.Helper()
+	ip, ok := p.Offer(mac)
+	if !ok || !p.Request(mac, ip, hostname) {
+		t.Fatalf("%s: no lease (offered %s, %v)", mac, ip, ok)
+	}
+	return ip
+}
+
+func TestPoolAllocation(t *testing.T) {
+	p, now := testPool(t, "10.0.0.0/29") // usable: .2 to .6 (.1 gateway, .7 broadcast)
+
+	a := lease(t, p, "aa", "web")
+	if a.String() != "10.0.0.2" {
+		t.Fatalf("first lease = %s", a)
+	}
+	if again, _ := p.Offer("aa"); again != a {
+		t.Errorf("same client got %s then %s", a, again)
+	}
+	for i, mac := range []string{"bb", "cc", "dd", "ee"} {
+		ip := lease(t, p, mac, "")
+		if want := netip.AddrFrom4([4]byte{10, 0, 0, byte(3 + i)}); ip != want {
+			t.Fatalf("%s: got %s, want %s", mac, ip, want)
+		}
+	}
+	if ip, ok := p.Offer("ff"); ok {
+		t.Fatalf("full pool handed out %s", ip)
+	}
+
+	// An expired lease is reclaimed only once the pool has nothing free.
+	*now = now.Add(LeaseTime + time.Minute)
+	lease(t, p, "bb", "") // bb renews and is fresh again
+	ip, ok := p.Offer("ff")
+	if !ok || ip.String() != "10.0.0.2" {
+		t.Fatalf("reclaim: got %s, %v", ip, ok)
+	}
+	if p.Request("aa", a, "") {
+		t.Error("the client whose address was reclaimed can still confirm it")
+	}
+}
+
+func TestPoolOffersAreShortLived(t *testing.T) {
+	p, now := testPool(t, "10.0.0.0/29")
+
+	// Discovers alone fill the pool only for as long as an offer lasts.
+	for _, mac := range []string{"a1", "a2", "a3", "a4", "a5"} {
+		if _, ok := p.Offer(mac); !ok {
+			t.Fatalf("%s: no offer", mac)
+		}
+	}
+	if ip, ok := p.Offer("bb"); ok {
+		t.Fatalf("offered %s while every address was on offer", ip)
+	}
+	if again, _ := p.Offer("a1"); again.String() != "10.0.0.2" {
+		t.Errorf("a repeated discover moved the offer to %s", again)
+	}
+	if leases, _ := ReadLeases(p.path); len(leases) != 0 {
+		t.Errorf("offers were stored as leases: %+v", leases)
+	}
+
+	*now = now.Add(offerTime + time.Second)
+	ip, ok := p.Offer("bb")
+	if !ok || ip.String() != "10.0.0.2" {
+		t.Fatalf("after the offers lapsed: %s, %v", ip, ok)
+	}
+	if p.Request("a1", ip, "") {
+		t.Error("a lapsed offer was confirmed")
+	}
+}
+
+func TestPoolRequestAndRelease(t *testing.T) {
+	p, _ := testPool(t, "10.0.0.0/24")
+	ip, _ := p.Offer("aa")
+
+	if p.Request("bb", ip, "") {
+		t.Error("another client confirmed an address it was not offered")
+	}
+	if p.Request("aa", ip.Next(), "") {
+		t.Error("client confirmed an address it was not offered")
+	}
+	if !p.Request("aa", ip, "web") {
+		t.Error("client cannot confirm its own offer")
+	}
+
+	// Only the holder, naming the address it holds, can release it.
+	p.Release("bb", ip)
+	p.Release("aa", ip.Next())
+	if !p.Request("aa", ip, "") {
+		t.Error("a release that did not match the lease ended it")
+	}
+
+	// A released address stays with its client while others are free.
+	p.Release("aa", ip)
+	if other := lease(t, p, "bb", ""); other == ip {
+		t.Error("released address given to another client while the pool had room")
+	}
+	if back, _ := p.Offer("aa"); back != ip {
+		t.Errorf("returning client got %s, had %s", back, ip)
+	}
+}
+
+func TestPoolDecline(t *testing.T) {
+	p, _ := testPool(t, "10.0.0.0/24")
+	ip := lease(t, p, "aa", "")
+
+	// The address is in use by something else: the client must get another.
+	p.Decline("aa", ip)
+	if next := lease(t, p, "aa", ""); next == ip {
+		t.Errorf("declined address %s handed straight back", ip)
+	}
+	if other := lease(t, p, "bb", ""); other == ip {
+		t.Errorf("declined address %s handed to another client", ip)
+	}
+}
+
+func TestPoolPersists(t *testing.T) {
+	p, _ := testPool(t, "10.0.0.0/24")
+	ip := lease(t, p, "aa", "web")
+
+	q, err := NewPool(p.subnet, p.path, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := q.Offer("aa"); got != ip {
+		t.Errorf("after reload: %s, want %s", got, ip)
+	}
+	leases, err := ReadLeases(p.path)
+	if err != nil || len(leases) != 1 || leases[0].Hostname != "web" {
+		t.Errorf("ReadLeases = %+v, %v", leases, err)
+	}
+
+	// Leases from before a subnet change are dropped.
+	moved, err := NewPool(netip.MustParsePrefix("10.9.0.0/24"), p.path, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := moved.Offer("aa"); got.String() != "10.9.0.2" {
+		t.Errorf("after subnet change: %s", got)
+	}
+
+	// A damaged lease file must not keep the network down.
+	for _, content := range []string{"not json", "", `[{"mac":`} {
+		if err := os.WriteFile(p.path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fresh, err := NewPool(p.subnet, p.path, t.Logf)
+		if err != nil {
+			t.Fatalf("lease file %q: %v", content, err)
+		}
+		if got := lease(t, fresh, "cc", ""); got.String() != "10.0.0.2" {
+			t.Errorf("lease file %q: first lease %s", content, got)
+		}
+	}
+}
+
+func TestCleanHostname(t *testing.T) {
+	for in, want := range map[string]string{
+		"web": "web", "Web-1": "Web-1", "": "", "a\nb": "", "-x": "", "a b": "",
+		"x\x1b[2J": "", strings.Repeat("a", 64): "",
+	} {
+		if got := cleanHostname(in); got != want {
+			t.Errorf("cleanHostname(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func request(t *testing.T, kind dhcpv4.MessageType, mac string, mods ...dhcpv4.Modifier) *dhcpv4.DHCPv4 {
+	t.Helper()
+	hw, err := net.ParseMAC(mac)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := dhcpv4.New(append([]dhcpv4.Modifier{dhcpv4.WithHwAddr(hw), dhcpv4.WithMessageType(kind)}, mods...)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return req
+}
+
+func TestDHCPExchange(t *testing.T) {
+	p, _ := testPool(t, "10.50.0.0/24")
+	s := newDHCPServer(p, true, t.Logf)
+	s.dns = []net.IP{net.IPv4(192, 0, 2, 53)}
+	const mac = "52:54:00:00:00:01"
+
+	offer := s.reply(request(t, dhcpv4.MessageTypeDiscover, mac))
+	if offer == nil || offer.MessageType() != dhcpv4.MessageTypeOffer || offer.YourIPAddr.String() != "10.50.0.2" {
+		t.Fatalf("offer = %v", offer)
+	}
+	if r := offer.Router(); len(r) != 1 || r[0].String() != "10.50.0.1" {
+		t.Errorf("router = %v", r)
+	}
+	if d := offer.DNS(); len(d) != 1 || d[0].String() != "192.0.2.53" {
+		t.Errorf("dns = %v", d)
+	}
+	if ones, _ := offer.SubnetMask().Size(); ones != 24 {
+		t.Errorf("mask = %v", offer.SubnetMask())
+	}
+	if offer.ServerIdentifier().String() != "10.50.0.1" {
+		t.Errorf("server id = %v", offer.ServerIdentifier())
+	}
+
+	ack := s.reply(request(t, dhcpv4.MessageTypeRequest, mac,
+		dhcpv4.WithOption(dhcpv4.OptRequestedIPAddress(offer.YourIPAddr)),
+		dhcpv4.WithOption(dhcpv4.OptHostName("web"))))
+	if ack == nil || ack.MessageType() != dhcpv4.MessageTypeAck {
+		t.Fatalf("ack = %v", ack)
+	}
+	if leases, _ := ReadLeases(p.path); len(leases) != 1 || leases[0].Hostname != "web" || leases[0].MAC != mac {
+		t.Errorf("leases = %+v", leases)
+	}
+
+	// Renewal names the address in ciaddr rather than an option.
+	renew := request(t, dhcpv4.MessageTypeRequest, mac)
+	renew.ClientIPAddr = offer.YourIPAddr
+	if r := s.reply(renew); r == nil || r.MessageType() != dhcpv4.MessageTypeAck {
+		t.Errorf("renewal = %v", r)
+	}
+
+	nak := s.reply(request(t, dhcpv4.MessageTypeRequest, "52:54:00:00:00:02",
+		dhcpv4.WithOption(dhcpv4.OptRequestedIPAddress(offer.YourIPAddr))))
+	if nak == nil || nak.MessageType() != dhcpv4.MessageTypeNak {
+		t.Errorf("request for another client's address = %v", nak)
+	}
+
+	// A request addressed to a different server is not ours to answer.
+	other := request(t, dhcpv4.MessageTypeRequest, mac,
+		dhcpv4.WithOption(dhcpv4.OptServerIdentifier(net.IPv4(10, 50, 0, 99))))
+	if r := s.reply(other); r != nil {
+		t.Errorf("answered a request for another server: %v", r)
+	}
+}
+
+func TestDHCPIsolatedAdvertisesNoRoute(t *testing.T) {
+	p, _ := testPool(t, "10.60.0.0/24")
+	offer := newDHCPServer(p, false, t.Logf).reply(request(t, dhcpv4.MessageTypeDiscover, "52:54:00:00:00:01"))
+	if offer == nil {
+		t.Fatal("no offer")
+	}
+	if len(offer.Router()) != 0 || len(offer.DNS()) != 0 {
+		t.Errorf("isolated network advertises router %v, dns %v", offer.Router(), offer.DNS())
+	}
+}
+
+func TestResolversIn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "resolv.conf")
+	conf := "# comment\nnameserver 127.0.0.53\nnameserver 192.0.2.1\nnameserver fd00::1\nsearch lan\nnameserver 192.0.2.2\n"
+	if err := os.WriteFile(path, []byte(conf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := resolversIn(path)
+	if len(got) != 2 || got[0].String() != "192.0.2.1" || got[1].String() != "192.0.2.2" {
+		t.Errorf("resolvers = %v", got)
+	}
+}
+
+func TestNames(t *testing.T) {
+	if got := tableName("sp-0123abcdef"); got != "spawnah_sp_0123abcdef" {
+		t.Errorf("tableName = %s", got)
+	}
+	mac := bridgeMAC("sp-0123abcdef")
+	if mac[0]&0x01 != 0 || mac[0]&0x02 == 0 {
+		t.Errorf("bridge MAC %s is not a locally administered unicast address", mac)
+	}
+	if mac.String() != bridgeMAC("sp-0123abcdef").String() {
+		t.Error("bridge MAC is not stable")
+	}
+}
+
+func TestConfigValidate(t *testing.T) {
+	good := Config{Bridge: "sp-x", Subnet: netip.MustParsePrefix("10.0.0.0/24")}
+	if err := good.validate(); err != nil {
+		t.Error(err)
+	}
+	for _, c := range []Config{
+		{Subnet: good.Subnet},
+		{Bridge: "sp-x"},
+		{Bridge: "sp-x", Subnet: netip.MustParsePrefix("10.0.0.5/24")},
+		{Bridge: "sp-x", Subnet: netip.MustParsePrefix("fd00::/64")},
+	} {
+		if err := c.validate(); err == nil {
+			t.Errorf("%+v accepted", c)
+		}
+	}
+}

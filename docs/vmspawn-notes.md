@@ -1,4 +1,6 @@
-# systemd-vmspawn behaviour spawnah relies on
+# systemd-vmspawn behaviour, as measured
+
+What spawnah relies on today, and findings kept for features that are planned. Sections for planned features say so.
 
 Checked by hand on Fedora 45, systemd 262.1, bootc 1.17.1, with `quay.io/fedora/fedora-bootc:45`.
 
@@ -9,10 +11,38 @@ Checked by hand on Fedora 45, systemd 262.1, bootc 1.17.1, with `quay.io/fedora/
 
 ## Running a VM as a service
 
-- `--keep-unit` reuses the service's unit instead of registering a new scope; `--console=headless` needs no TTY.
+- `--keep-unit` reuses the service's unit instead of registering a new scope.
 - `--network-tap` creates a tap named `vt-<machine>`, down and with no master. The tap's own MAC changes on every start; the guest's NIC MAC is stable across restarts.
 - `--tpm=yes --tpm-state=<dir>` starts swtpm with state in `<dir>`; the guest sees `/dev/tpm0` and the state survives restarts.
 - `--load-credential=ssh.authorized_keys.root:<file>` gives working root SSH on fedora-bootc with no change to the disk.
+- `--load-credential=system.hostname:<file>` sets the hostname, but only if the file has no trailing newline; with one, systemd logs the hostname as invalid and ignores it.
+
+## Console
+
+- `--console=headless` gives the VM no console device at all, and `machinectl login` and `machinectl shell` do not support VMs ("Operation not supported").
+- `--console=interactive` on a pseudo-terminal carries the firmware, the boot loader and a getty on `hvc0`. spawnah runs vmspawn on a pseudo-terminal of its own for that reason.
+- In this mode vmspawn kills the VM when it reads Ctrl-] three times within a second, so spawnah never passes that byte on.
+- The `agetty.autologin` credential does not work on fedora-bootc 45: the guest's SELinux policy denies agetty reading the credential file. A drop-in for `serial-getty@hvc0.service`, passed as the `systemd.unit-dropin.serial-getty@hvc0.service` credential and adding `--autologin root`, does.
+
+## Guest kernel panic
+
+- A fedora-bootc 45 guest has `kernel.panic = 0`: after a panic it halts. The unit stays active, vmspawn's `Describe` still says running, and nothing on the host notices.
+- Stopping a VM in that state takes the full power-off timeout (90 seconds) before systemd kills it.
+- With `kernel.panic = 10` the guest reboots inside the same vmspawn process and the unit stays active throughout. The `sysctl.extra` credential sets it at boot without changing the image.
+
+## Runtime directory
+
+- With `RuntimeDirectory=` on its unit, vmspawn takes `$RUNTIME_DIRECTORY` as its own runtime directory and puts its control socket there instead of under `/run/systemd/vmspawn/<machine>`. spawnah clears the variable before starting vmspawn, so the socket stays where the power-off expects it.
+
+## Secure Boot
+
+- `--secure-boot=yes` alone only selects firmware capable of Secure Boot. With no keys enrolled the guest boots in setup mode (`Secure Boot: disabled (setup)`), enforcing nothing.
+- Adding `--firmware-features=enrolled-keys` selects firmware with the vendor keys enrolled; fedora-bootc 45 then boots with `SecureBoot enabled`.
+- The firmware's variables are kept in a file next to the disk by default. Variables made for one mode carry over to the other, so spawnah names the file by mode with `--efi-nvram-state=`.
+
+## Unit dependencies
+
+- A VM's unit has `Requires=` on its network's unit. When that network's service dies and `Restart=on-failure` brings it back, systemd restarts every VM that requires it. `RestartMode=direct` on the network's service stops that: the VMs keep running, and stay connected because the restarted daemon adopts the existing bridge.
 
 ## Stopping
 
@@ -22,4 +52,46 @@ Checked by hand on Fedora 45, systemd 262.1, bootc 1.17.1, with `quay.io/fedora/
 
 ## Firewall
 
-- With firewalld running (default zone `public`), a hand-made bridge is in no zone and DHCP requests from the guest reach the bridge but are dropped before the DHCP server. Putting the bridge in the `trusted` zone fixes it.
+- With firewalld running (default zone `public`), a hand-made bridge is in no zone, and DHCP requests from the guest reach the bridge but are dropped before a DHCP server listening on a UDP socket.
+- A packet socket on the bridge sees the requests before the packet filter does, so spawnah's DHCP server uses one and needs nothing from firewalld.
+
+## Image digests
+
+The cache key is in use; noticing a moved tag and the auth file are planned. Measured on `quay.io/fedora/fedora-bootc:45` with podman 6.1.3 and skopeo 1.24.1.
+
+- A multi-arch tag has two digests. The index digest is what `bootc install` prints, what the registry returns for the tag and what `skopeo inspect` reports. The platform manifest digest is what `podman image inspect --format {{.Digest}}` reports after a pull, and what spawnah keys its disk cache on.
+- When a tag moves the index digest always changes. The platform digest changes only if that architecture's build changed, so it is the right cache key.
+- The platform digest can be had without pulling, in about 0.7 seconds: read the tag's raw manifest, and if it is an index take the entry for this OS and architecture; otherwise hash the raw bytes. `podman manifest inspect` returns the index but re-serialises it, so its output must not be hashed.
+- Registry credentials are looked up in `$REGISTRY_AUTH_FILE`, then `$XDG_RUNTIME_DIR/containers/auth.json`, then `~/.config/containers/auth.json`. Root under `sudo` reads `/run/user/0/containers/auth.json`; a systemd service has no `XDG_RUNTIME_DIR` and reads `/run/containers/0/auth.json`. A user's `podman login` is therefore not seen by `sudo spawnah`.
+
+## Ephemeral root with a persistent data disk
+
+Planned, not built. Measured on systemd 262.1 with a Fedora Cloud Base 45 image.
+
+- `--ephemeral` refuses `--extra-drive=`, but works with `--bind-volume=fs:NAME`. The root is overlaid and discarded at exit; the volume is attached raw, without an overlay, and is there from early boot, so the guest's fstab can use it.
+- The `fs` storage provider is socket-activated and serves `/var/lib/storage/NAME.volume`, which may be a file, a directory or a symlink to either.
+- Pass `:read-only=no` (`--bind-volume=fs:NAME::read-only=no`). With the default, a volume the provider cannot write to (SELinux denies it for files outside `var_lib_t`) is attached read-only without an error and the guest's writes are lost.
+- A volume attached at boot cannot be removed while the VM runs.
+- Hot-attach through the control socket's `AddStorage` takes a file descriptor and works for `virtio-scsi` only; `virtio-blk` and `nvme` fail with "Bus 'pcie.0' does not support hotplugging". A hot-attached disk is gone when vmspawn exits.
+- Cloning a base disk by reflink needs XFS or btrfs under spawnah's data directory. On ext4 the clone is a sparse copy: about 2 seconds for a 5 GiB image holding 750 MiB.
+
+## Other bootc images
+
+Checked by hand with vmspawn 262.1, using the flags and credentials spawnah uses, not through spawnah itself.
+
+| Image | Guest |
+|---|---|
+| `quay.io/centos-bootc/centos-bootc` (stream 10) | kernel 6.12, systemd 257 |
+| `quay.io/almalinuxorg/almalinux-bootc:10-kitten` | kernel 6.12, systemd 257 |
+
+Both install with `bootc install to-disk`, boot through grub, and boot with Secure Boot off and enforced. All four credentials take effect: root SSH keys, hostname, the panic sysctl and the console autologin drop-in.
+
+Differences from Fedora 45:
+
+- The guest's SELinux policy does not block `agetty` autologin or SSH over vsock. spawnah's drop-in and varlink power-off work on all three, so nothing changes.
+- The kernel command line has no `console=`, so kernel messages do not reach `hvc0`. The console shows grub and the login prompt only.
+
+Two things to keep true:
+
+- The firmware variables file carries the Secure Boot mode. A disk first booted with Secure Boot off and then started with it on reuses the old file and comes up in setup mode. spawnah names the file by mode; a mode change must never reuse the other mode's file.
+- `bootc install` with `--pid=host` runs podman against the host's default image store. A separate store needs `CONTAINERS_STORAGE_CONF` pointing at a file that sets `graphroot` and `runroot`. This matters only if spawnah ever keeps its own store.

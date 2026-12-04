@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
 package config
 
 import (
@@ -67,6 +70,9 @@ func TestParseErrors(t *testing.T) {
 	cases := map[string]struct{ toml, want string }{
 		"unknown key":     {`project="lab"` + "\n" + `bogus = 1`, `unknown key "bogus"`},
 		"bad project":     {`project="Lab"`, "project"},
+		"dashed project":  {`project="lab-b"`, "only a-z and 0-9"},
+		"cache name":      {`project="images"`, "reserved"},
+		"option as image": {`project="lab"` + "\n[vm.a]\nimage=\"--root=/x\"", "not an image reference"},
 		"bad mode":        {`project="lab"` + "\n[network.a]\nmode=\"bridge\"\nsubnet=\"10.0.0.0/24\"", "mode"},
 		"host bits":       {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.5/24\"", "host bits set"},
 		"ipv6":            {`project="lab"` + "\n[network.a]\nsubnet=\"fd00::/64\"", "only IPv4"},
@@ -98,5 +104,17 @@ func TestParseReportsAllErrors(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("missing %q in:\n%v", want, err)
 		}
+	}
+}
+
+func TestMachineNameLength(t *testing.T) {
+	long := `project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.database1]\nimage=\"x\"\n"
+	// Without a network there is no tap to name, so the length is free.
+	if _, err := Parse(long, t.TempDir()); err != nil {
+		t.Errorf("no network: %v", err)
+	}
+	_, err := Parse(long+"networks=[\"a\"]\n", t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "together are 12 characters") {
+		t.Errorf("err = %v", err)
 	}
 }

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
 // Package resource turns a validated spec into the concrete things spawnah
 // manages on a host, with deterministic names and content hashes.
 package resource
@@ -14,9 +17,15 @@ import (
 	"github.com/defrostediceman/spawnah/internal/config"
 )
 
-// schema is mixed into every hash; bump it when the way a spec is realised on
-// the host changes, so existing resources show up as needing an update.
-const schema = "1"
+// schema is mixed into every resource's Hash; bump it when the way a spec is
+// realised on the host changes, so existing resources show up as needing an
+// update. diskSchema is mixed into DiskHash only, and bumping it makes every
+// VM's disk be rebuilt, losing its data: do that only when existing disks
+// cannot be used any more.
+const (
+	schema     = "1"
+	diskSchema = "1"
+)
 
 const (
 	DataDir = "/var/lib/spawnah"
@@ -63,9 +72,13 @@ type VM struct {
 	SecureBoot  bool     `json:"secure_boot"`
 	Hostname    string   `json:"hostname,omitempty"`
 	RootSSHKeys []string `json:"root_ssh_keys,omitempty"`
+	// ConsoleAutologin is omitted when off so that VMs made before the
+	// setting existed keep their hash.
+	ConsoleAutologin bool `json:"console_autologin,omitempty"`
+	RebootOnPanic    bool `json:"reboot_on_panic,omitempty"`
 }
 
-// ID is how a resource is addressed in plans, e.g. "vm.web".
+// ID is how a resource is addressed in plans, such as "vm.web".
 func (r Resource) ID() string {
 	kind := "network"
 	if r.Kind == KindVM {
@@ -74,15 +87,28 @@ func (r Resource) ID() string {
 	return kind + "." + r.Name
 }
 
+// SpecJSON is the resource's spec on one line, recorded in its unit so that a
+// later plan can say which settings differ.
+func (r Resource) SpecJSON() string {
+	var v any = r.VM
+	if r.Kind == KindNetwork {
+		v = r.Network
+	}
+	data, err := json.Marshal(v)
+	if err != nil {
+		panic(err) // specs are plain data
+	}
+	return string(data)
+}
+
 func (r Resource) UnitName() string { return UnitName(r.Project, r.Kind, r.Name) }
 
 func UnitName(project string, kind Kind, name string) string {
 	return fmt.Sprintf("spawnah-%s-%s-%s.service", project, kind, name)
 }
 
-// UnitGlob matches every unit name a project could own. It can also match
-// units of a project whose name extends this one ("lab" vs "lab-b"), so
-// callers must check the Project recorded inside the unit.
+// UnitGlob matches every unit name a project could own. Callers still check
+// the Project recorded inside the unit.
 func UnitGlob(project string) string {
 	return filepath.Join(UnitDir, fmt.Sprintf("spawnah-%s-*.service", project))
 }
@@ -92,6 +118,11 @@ func ProjectDir(project string) string { return filepath.Join(DataDir, project) 
 // VMDir holds a VM's disk, TPM state and credentials.
 func VMDir(project, name string) string {
 	return filepath.Join(ProjectDir(project), "vms", name)
+}
+
+// LeaseFile is where a network's DHCP leases are kept.
+func LeaseFile(project, network string) string {
+	return filepath.Join(ProjectDir(project), "nets", network, "leases.json")
 }
 
 // BridgeName is a stable interface name within the kernel's 15 character limit.
@@ -116,7 +147,7 @@ func FromConfig(c *config.Config) []Resource {
 		}
 		out = append(out, Resource{
 			Project: c.Project, Kind: KindNetwork, Name: name,
-			Hash: hash(spec), Network: spec,
+			Hash: hash(schema, spec), Network: spec,
 		})
 	}
 	for _, name := range sortedKeys(c.VMs) {
@@ -131,6 +162,9 @@ func FromConfig(c *config.Config) []Resource {
 			SecureBoot:  v.SecureBoot,
 			Hostname:    v.Inject.Hostname,
 			RootSSHKeys: v.Inject.RootSSHKeys,
+
+			ConsoleAutologin: v.Inject.ConsoleAutologin,
+			RebootOnPanic:    v.Inject.RebootOnPanic,
 		}
 		if len(v.Networks) > 0 {
 			spec.Network = v.Networks[0]
@@ -138,8 +172,8 @@ func FromConfig(c *config.Config) []Resource {
 		}
 		out = append(out, Resource{
 			Project: c.Project, Kind: KindVM, Name: name,
-			Hash: hash(spec),
-			DiskHash: hash(struct {
+			Hash: hash(schema, spec),
+			DiskHash: hash(diskSchema, struct {
 				Image string
 				Disk  uint64
 			}{spec.Image, spec.Disk}),
@@ -149,12 +183,12 @@ func FromConfig(c *config.Config) []Resource {
 	return out
 }
 
-func hash(v any) string {
+func hash(version string, v any) string {
 	data, err := json.Marshal(v)
 	if err != nil {
 		panic(err) // specs are plain data
 	}
-	sum := sha256.Sum256(append([]byte(schema+"\n"), data...))
+	sum := sha256.Sum256(append([]byte(version+"\n"), data...))
 	return hex.EncodeToString(sum[:])[:16]
 }
 
