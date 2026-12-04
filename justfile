@@ -98,7 +98,7 @@ test:
 test-e2e:
     #!/usr/bin/env bash
     set -euo pipefail
-    # not in `ci`: needs sudo. Makes a real bridge, nftables table & DHCP
+    # not part of `just ci`: needs sudo. Makes a real bridge, nftables table & DHCP
     # exchange on this host, and removes them again
     mkdir -p dist/e2e
     just go go test -tags e2e -c -o dist/e2e/network.test ./internal/network

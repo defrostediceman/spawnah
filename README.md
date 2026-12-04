@@ -8,8 +8,8 @@ There is no state file: everything spawnah creates is a systemd unit that
 records what it is, and `plan` compares those with the spec.
 
 Networking needs nothing from the host but the kernel. spawnah creates each
-bridge over netlink, writes its NAT or isolation rules to an nftables table of
-its own and serves DHCP itself, on a packet socket that a host firewall cannot
+bridge over netlink. Its NAT or isolation rules go in an nftables table of its
+own. It serves DHCP itself, on a packet socket that a host firewall cannot
 block.
 
 Status: early development.
@@ -25,9 +25,9 @@ spawnah destroy -f examples/lab.toml   # remove everything, disks included
 ```
 
 ```
-   ~ network.lan  update: subnet (restarts the network and the vms on it)
+   ~ network.lan  update: subnet (restarts the network and the VMs on it)
+   ~ vm.db        update: cpus, memory (restarts the VM, disk kept)
  -/+ vm.web       replace: disk (disk rebuilt, DATA ON IT IS LOST)
-   ~ vm.db        update: cpus, memory (restarts the vm, disk kept)
 
 Plan: 2 to update, 1 to replace.
 ```
@@ -60,7 +60,44 @@ A guest whose kernel panics normally halts, and the VM then stays running and
 unreachable. `reboot_on_panic = true` under `[vm.NAME.inject]` makes the guest
 reboot ten seconds after a panic instead.
 
-See [`examples/lab.toml`](examples/lab.toml) for the spec.
+## Spec
+
+[`examples/lab.toml`](examples/lab.toml) is an example. Every key:
+
+| Key | Default | What |
+|---|---|---|
+| `project` | required | Scopes everything the spec creates. Letters and digits, starting with a letter |
+| `network.NAME.mode` | `nat` | `nat`: guests reach the outside through the host. `isolated`: guests reach each other only |
+| `network.NAME.subnet` | required | An IPv4 network from /16 to /29. The host takes the first address |
+| `vm.NAME.image` | required | A bootc container image |
+| `vm.NAME.cpus` | `1` | |
+| `vm.NAME.memory` | `2G` | At least 256M |
+| `vm.NAME.disk` | `10G` | At least 4G |
+| `vm.NAME.networks` | none | At most one network from the spec |
+| `vm.NAME.tpm` | `false` | A virtual TPM whose state is kept with the disk |
+| `vm.NAME.secure_boot` | `false` | Boot with Secure Boot enforced, using the firmware's vendor keys |
+| `vm.NAME.inject.hostname` | none | |
+| `vm.NAME.inject.root_ssh_keys` | none | Public keys, or paths to files of them |
+| `vm.NAME.inject.console_autologin` | `false` | See the console, above |
+| `vm.NAME.inject.reboot_on_panic` | `false` | See above |
+
+## Networks
+
+- On a `nat` network guests can open connections to the outside and to the
+  host. Nothing outside can open one to a guest.
+- On an `isolated` network guests reach each other and get addresses, and
+  nothing else: not the outside, and not the host. The host can still open
+  connections to them, so SSH from the host works.
+- Guests on one network are not protected from each other. One can take
+  another's address, as on any shared switch.
+- A subnet must not overlap any other network the host is on, another
+  project's included.
+
+## Images
+
+`up` runs the image's own `bootc` as root on the host, with full privileges,
+to install it to a disk. Use only images you would run as root, and name them
+by digest (`image@sha256:...`) if the tag is not yours to control.
 
 ## Guest images
 
@@ -82,17 +119,23 @@ See [`examples/lab.toml`](examples/lab.toml) for the spec.
 - KVM
 - podman, to pull images and run `bootc install`
 
-`spawnah check` reports each of these as ok or failed.
+`spawnah check` reports each of these as ok or failed, and the two that only
+some VMs need (Secure Boot firmware and `swtpm`) as ok or missing.
 
-The spawnah binary must be installed where systemd may execute it, such as
-`/usr/local/bin`: its units call back into it.
+The spawnah binary must be installed where systemd may execute it and only
+root can write, such as `/usr/local/bin`: its units call back into it as root.
+`up` refuses to run from anywhere else.
 
 ## Limits
 
 - A VM joins at most one network.
 - For a VM on a network, the project and VM names together are at most 11
   characters.
-- IPv4 only.
+- IPv4 only. IPv6 is turned off on spawnah's bridges.
+- A VM's console passes on whatever the guest prints, terminal control
+  sequences included.
+- If something else flushes the host's whole nftables ruleset, a network's
+  rules are gone until its unit is restarted.
 - A change to an image tag's contents is not noticed; the disk is rebuilt only
   when the image reference or disk size in the spec changes.
 
@@ -109,7 +152,9 @@ The spawnah binary must be installed where systemd may execute it, such as
 | `internal/network` | A network's daemon: bridge, firewall rules and DHCP server |
 | `internal/console` | A VM's console, held on a socket while it runs as a service |
 | `internal/vmctl` | Clean power-off through `systemd-vmspawn`'s control socket |
-| `docs/vmspawn-notes.md` | `systemd-vmspawn` behaviour the design relies on |
+| `internal/hint` | The "what to do about it" line of an error |
+| `docs/vmspawn-notes.md` | `systemd-vmspawn` behaviour, as measured |
+| `docs/roadmap.md` | Scope, what is planned and what was turned down |
 
 ## Development
 

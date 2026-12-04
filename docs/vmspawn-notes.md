@@ -1,4 +1,6 @@
-# systemd-vmspawn behaviour spawnah relies on
+# systemd-vmspawn behaviour, as measured
+
+What spawnah relies on today, and findings kept for features that are planned. Sections for planned features say so.
 
 Checked by hand on Fedora 45, systemd 262.1, bootc 1.17.1, with `quay.io/fedora/fedora-bootc:45`.
 
@@ -9,7 +11,7 @@ Checked by hand on Fedora 45, systemd 262.1, bootc 1.17.1, with `quay.io/fedora/
 
 ## Running a VM as a service
 
-- `--keep-unit` reuses the service's unit instead of registering a new scope; `--console=headless` needs no TTY.
+- `--keep-unit` reuses the service's unit instead of registering a new scope.
 - `--network-tap` creates a tap named `vt-<machine>`, down and with no master. The tap's own MAC changes on every start; the guest's NIC MAC is stable across restarts.
 - `--tpm=yes --tpm-state=<dir>` starts swtpm with state in `<dir>`; the guest sees `/dev/tpm0` and the state survives restarts.
 - `--load-credential=ssh.authorized_keys.root:<file>` gives working root SSH on fedora-bootc with no change to the disk.
@@ -55,7 +57,7 @@ Checked by hand on Fedora 45, systemd 262.1, bootc 1.17.1, with `quay.io/fedora/
 
 ## Image digests
 
-Measured on `quay.io/fedora/fedora-bootc:45` with podman 6.1.3 and skopeo 1.24.1.
+The cache key is in use; noticing a moved tag and the auth file are planned. Measured on `quay.io/fedora/fedora-bootc:45` with podman 6.1.3 and skopeo 1.24.1.
 
 - A multi-arch tag has two digests. The index digest is what `bootc install` prints, what the registry returns for the tag and what `skopeo inspect` reports. The platform manifest digest is what `podman image inspect --format {{.Digest}}` reports after a pull, and what spawnah keys its disk cache on.
 - When a tag moves the index digest always changes. The platform digest changes only if that architecture's build changed, so it is the right cache key.
@@ -64,7 +66,7 @@ Measured on `quay.io/fedora/fedora-bootc:45` with podman 6.1.3 and skopeo 1.24.1
 
 ## Ephemeral root with a persistent data disk
 
-Measured on systemd 262.1 with a Fedora Cloud Base 45 image.
+Planned, not built. Measured on systemd 262.1 with a Fedora Cloud Base 45 image.
 
 - `--ephemeral` refuses `--extra-drive=`, but works with `--bind-volume=fs:NAME`. The root is overlaid and discarded at exit; the volume is attached raw, without an overlay, and is there from early boot, so the guest's fstab can use it.
 - The `fs` storage provider is socket-activated and serves `/var/lib/storage/NAME.volume`, which may be a file, a directory or a symlink to either.

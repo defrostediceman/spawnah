@@ -1,23 +1,21 @@
 /**
- * Conventional-commit rules for spawnah. Drives PR validation and semantic
- * versioning: feat -> minor, fix/perf/refactor/revert -> patch, `!`/BREAKING
- * CHANGE -> major.
+ * Conventional-commit rules for spawnah, checked on every PR.
  */
 export default {
   extends: ['@commitlint/config-conventional'],
   rules: {
     'type-enum': [2, 'always', [
-      'feat',     // New feature (minor)
-      'fix',      // Bug fix (patch)
+      'feat',     // New feature
+      'fix',      // Bug fix
       'docs',     // Documentation only
       'style',    // Formatting, no code change
-      'refactor', // Neither fixes a bug nor adds a feature (patch)
-      'perf',     // Performance improvement (patch)
+      'refactor', // Neither fixes a bug nor adds a feature
+      'perf',     // Performance improvement
       'test',     // Adding or updating tests
       'build',    // Build system or external dependencies
       'ci',       // CI configuration
       'chore',    // Other changes that don't modify src or test files
-      'revert',   // Reverts a previous commit (patch)
+      'revert',   // Reverts a previous commit
     ]],
     'type-case': [2, 'always', 'lower-case'],
     'type-empty': [2, 'never'],

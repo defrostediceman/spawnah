@@ -7,10 +7,10 @@ What spawnah is for, what feedback it has taken on, and what it has turned down.
 spawnah makes one host's VMs and virtual networks match a TOML file. These choices are fixed, and requests are judged against them:
 
 - spawnah is systemd-native. VMs run under `systemd-vmspawn`. Containers under `systemd-nspawn` are planned, in the same model.
-- spawnah creates its own networks: a bridge over netlink, an nftables table of its own and its own DHCP server. A VM may also join a bridge the host owns; spawnah attaches to it and never changes or removes it.
+- spawnah creates its own networks: a bridge over netlink, an nftables table of its own and its own DHCP server. Planned: a VM may also join a bridge the host owns. spawnah will attach to it and never change or remove it.
 - The spec is the only interface for changing things. There is no imperative command set beside it.
 - No state file. What exists is read back from the units spawnah wrote.
-- Nothing is needed from the host beyond systemd, KVM and podman.
+- Nothing is needed from the host beyond `systemd-vmspawn` and what it runs, KVM and podman.
 
 A request that fits is added. A request that needs one of these bent is deferred or declined, and the reason is recorded here.
 
@@ -20,6 +20,8 @@ From the operators of a libvirt host moving to spawnah (4 ephemeral CI runners a
 
 ### Hardening, before anything new
 
+All built.
+
 | Item | Why |
 |---|---|
 | A spec with no resources does not delete a project's resources through `up` | A mistyped file must not empty a host |
@@ -27,13 +29,13 @@ From the operators of a libvirt host moving to spawnah (4 ephemeral CI runners a
 | Errors are one cause line and one `hint:` line; a backend's own output only with `-v` | Raw podman output buried the cause |
 | Refusing to destroy data without an answer names the flag that allows it | Unattended runs must fail clearly |
 | `status` says when a VM has no lease yet | "Is it up?" needs an answer without a guest agent |
-| `spawnah check`: each host prerequisite, ok or failed, without root | Problems surface before `up` |
+| `spawnah check`: each host prerequisite, ok, failed or missing, without root | Problems surface before `up` |
 | What a guest kernel panic does to the VM's unit is known and handled | A hung guest must not stay "active" for ever |
 | Docs: match guest NICs by MAC or type, not name; credentials are readable by the whole guest | Both bit the previous tool's users |
 
 ### Features for the first workload
 
-All fit the scope: they are things vmspawn, bootc or spawnah's own DHCP server already do.
+Accepted, not built yet. All fit the scope: they are things vmspawn, bootc or spawnah's own DHCP server already do.
 
 | Item | How it fits |
 |---|---|
@@ -56,6 +58,8 @@ In scope, not needed yet.
 | Several networks per VM | vmspawn makes one tap per VM today |
 | DHCP classless static routes; forwarding without masquerade | Small additions to the DHCP server and the firewall table |
 | Pruning cached base disks | Must count every user of a disk by asking the units, never by inferring from files |
+| Per-VM address protection on a network | Rules that tie each VM's tap to its MAC and leased address, so one guest cannot take another's |
+| Restoring a network's rules when something else flushes them | Today the unit must be restarted |
 | BIOS guests | vmspawn has `--firmware=bios`; untested |
 | Using an existing qcow2 disk | vmspawn reads qcow2; adopting a disk spawnah did not build needs its own rules |
 | Secure Boot with the operator's own keys | A firmware-variables template per VM, holding those keys. The firmware itself stays the host's |
