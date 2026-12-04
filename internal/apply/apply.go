@@ -133,7 +133,7 @@ func (a *Applier) prepareVM(ctx context.Context, r resource.Resource) error {
 	if err := os.MkdirAll(creds, 0o700); err != nil {
 		return err
 	}
-	want := map[string]string{}
+	want := map[string]string{unit.CredConsole: unit.ConsoleDropIn}
 	if len(r.VM.RootSSHKeys) > 0 {
 		want[unit.CredSSHKeys] = strings.Join(r.VM.RootSSHKeys, "\n") + "\n"
 	}
@@ -141,7 +141,7 @@ func (a *Applier) prepareVM(ctx context.Context, r resource.Resource) error {
 		// No trailing newline: systemd rejects the hostname with one.
 		want[unit.CredHostname] = r.VM.Hostname
 	}
-	for _, name := range []string{unit.CredSSHKeys, unit.CredHostname} {
+	for _, name := range []string{unit.CredConsole, unit.CredSSHKeys, unit.CredHostname} {
 		path := filepath.Join(creds, name)
 		content, ok := want[name]
 		if !ok {

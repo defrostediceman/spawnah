@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/defrostediceman/spawnah/internal/console"
 	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/resource"
 )
@@ -100,13 +101,17 @@ func vmService(r resource.Resource, o Options) string {
 			"--tap", TapName(v.Machine), "--bridge", v.Bridge, "--timeout", "30s") + "\n"
 	}
 
-	// Stopping the unit would hard-kill QEMU, so ExecStop asks vmspawn for a
-	// clean power-off first and systemd only signals what is left after it.
+	// vmspawn runs under spawnah, which holds its console on a socket for
+	// `spawnah console`. Stopping the unit would hard-kill QEMU, so ExecStop
+	// asks vmspawn for a clean power-off first and systemd only signals what
+	// is left after it.
 	return header + fmt.Sprintf(`[Unit]
 Description=spawnah vm %s/%s
 %s
 [Service]
 Type=exec
+RuntimeDirectory=%s
+RuntimeDirectoryMode=0700
 ExecStart=%s
 %sExecStop=%s
 KillMode=mixed
@@ -117,7 +122,9 @@ Restart=on-failure
 WantedBy=multi-user.target
 
 %s`, r.Project, r.Name, deps,
-		quoteArgs(VMSpawnArgs(v, dir)...),
+		strings.TrimPrefix(filepath.Dir(console.SocketPath(v.Machine)), "/run/"),
+		quoteArgs(append([]string{o.Bin, "internal", "vm-run", "--socket", console.SocketPath(v.Machine), "--"},
+			VMSpawnArgs(v, dir)...)...),
 		attach,
 		quoteArgs(o.Bin, "internal", "vm-poweroff", "--machine", v.Machine, "--timeout", "90s"),
 		metadata(r))
@@ -130,7 +137,19 @@ func TapName(machine string) string { return "vt-" + machine }
 const (
 	CredSSHKeys  = "ssh.authorized_keys.root"
 	CredHostname = "system.hostname"
+	// CredConsole is a drop-in for the guest's getty on the console device
+	// vmspawn provides (virtio, hence hvc0).
+	CredConsole = "systemd.unit-dropin.serial-getty@hvc0.service" //nolint:gosec // a credential's name, not a secret
 )
+
+// ConsoleDropIn logs root in on the VM's console without a password. Only
+// root on the host can reach that console, and root on the host can already
+// read the VM's disk. agetty's own "agetty.autologin" credential would be
+// simpler, but Fedora's SELinux policy stops agetty reading it.
+const ConsoleDropIn = `[Service]
+ExecStart=
+ExecStart=-/usr/sbin/agetty --autologin root --noreset --noclear --keep-baud 115200,57600,38400,9600 - ${TERM}
+`
 
 // VMSpawnArgs is the systemd-vmspawn command line for a VM whose files live
 // in dir.
@@ -141,8 +160,9 @@ func VMSpawnArgs(v *resource.VM, dir string) []string {
 		"--image=" + filepath.Join(dir, "disk.raw"),
 		fmt.Sprintf("--cpus=%d", v.CPUs),
 		fmt.Sprintf("--ram=%d", v.Memory),
-		"--console=headless",
+		"--console=interactive",
 		"--keep-unit",
+		"--load-credential=" + CredConsole + ":" + filepath.Join(dir, "creds", CredConsole),
 	}
 	if v.Bridge != "" {
 		args = append(args, "--network-tap")

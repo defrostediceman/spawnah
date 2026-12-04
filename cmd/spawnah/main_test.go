@@ -164,10 +164,30 @@ func TestStatus(t *testing.T) {
 
 func TestChangingCommandsNeedRoot(t *testing.T) {
 	f := newFixture(t)
-	for _, cmd := range []string{"up", "down", "destroy"} {
+	for _, cmd := range []string{"up", "down", "destroy", "console"} {
 		f.out.Reset()
-		if code := run(f.env, []string{cmd, "-f", f.specPath}); code != exitError || !strings.Contains(f.out.String(), "must be run as root") {
+		args := []string{cmd, "-f", f.specPath}
+		if cmd == "console" {
+			args = append(args, "web")
+		}
+		if code := run(f.env, args); code != exitError || !strings.Contains(f.out.String(), "must be run as root") {
 			t.Errorf("%s: code %d, %s", cmd, code, f.out)
+		}
+	}
+}
+
+func TestConsoleArguments(t *testing.T) {
+	f := newFixture(t)
+	f.env.root = true
+	for args, want := range map[string]string{
+		"console":      "usage: spawnah console",
+		"console nope": `no vm "nope" in the spec`,
+		"console web":  "console needs a terminal",
+	} {
+		f.out.Reset()
+		full := append([]string{"console", "-f", f.specPath}, strings.Fields(args)[1:]...)
+		if code := run(f.env, full); code != exitError || !strings.Contains(f.out.String(), want) {
+			t.Errorf("%s: code %d, %s", args, code, f.out)
 		}
 	}
 }

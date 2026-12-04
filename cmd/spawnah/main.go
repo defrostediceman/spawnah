@@ -21,6 +21,7 @@ import (
 
 	"github.com/defrostediceman/spawnah/internal/apply"
 	"github.com/defrostediceman/spawnah/internal/config"
+	"github.com/defrostediceman/spawnah/internal/console"
 	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/image"
 	"github.com/defrostediceman/spawnah/internal/network"
@@ -52,6 +53,7 @@ Commands:
   down      Stop everything in the spec's project, keeping disks
   destroy   Remove everything in the spec's project, disks included
   status    Show the spec's resources, their state and addresses
+  console   Attach this terminal to a VM's console: spawnah console [-f FILE] VM
   version   Print the version
 
 Flags:
@@ -104,7 +106,7 @@ func run(e env, args []string) int {
 		return exitError
 	}
 	switch args[0] {
-	case "plan", "up", "down", "destroy", "status":
+	case "plan", "up", "down", "destroy", "status", "console":
 		return cmdSpec(e, args[0], args[1:])
 	case "internal":
 		return cmdInternal(e, args[1:])
@@ -134,11 +136,16 @@ func cmdSpec(e env, name string, args []string) int {
 		}
 		return exitError
 	}
-	if fs.NArg() > 0 {
+	if name == "console" {
+		if fs.NArg() != 1 {
+			fmt.Fprintln(e.stderr, "usage: spawnah console [-f FILE] VM")
+			return exitError
+		}
+	} else if fs.NArg() > 0 {
 		fmt.Fprintf(e.stderr, "spawnah %s: unexpected argument %q\n", name, fs.Arg(0))
 		return exitError
 	}
-	if (name == "up" || name == "down" || name == "destroy") && !e.root {
+	if name != "plan" && name != "status" && !e.root {
 		fmt.Fprintf(e.stderr, "spawnah %s: must be run as root\n", name)
 		return exitError
 	}
@@ -150,6 +157,13 @@ func cmdSpec(e env, name string, args []string) int {
 	if err != nil {
 		fmt.Fprintf(e.stderr, "spawnah: %s: %v\n", *file, err)
 		return exitError
+	}
+	if name == "console" {
+		if err := cmdConsole(e, cfg, fs.Arg(0)); err != nil {
+			fmt.Fprintf(e.stderr, "spawnah: %v\n", err)
+			return exitError
+		}
+		return exitOK
 	}
 	code, err := map[string]func(context.Context, env, *config.Config, bool) (int, error){
 		"plan": cmdPlan, "up": cmdUp, "down": cmdDown, "destroy": cmdDestroy, "status": cmdStatus,
@@ -284,6 +298,18 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 		fmt.Fprintf(w, "%s\t%s\t%s\n", r.ID(), st, addr)
 	}
 	return exitOK, w.Flush()
+}
+
+// cmdConsole attaches the terminal to a VM's console until it is detached.
+func cmdConsole(e env, cfg *config.Config, vm string) error {
+	if _, ok := cfg.VMs[vm]; !ok {
+		return fmt.Errorf("no vm %q in the spec", vm)
+	}
+	in, ok := e.stdin.(*os.File)
+	if !ok {
+		return errors.New("console needs a terminal or a file as its input")
+	}
+	return console.Attach(console.SocketPath(resource.MachineName(cfg.Project, vm)), in, e.stdout)
 }
 
 // vmAddress is the address the VM's network leased to it, found by the MAC

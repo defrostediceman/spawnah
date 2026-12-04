@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"net/netip"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/defrostediceman/spawnah/internal/config"
+	"github.com/defrostediceman/spawnah/internal/console"
 	"github.com/defrostediceman/spawnah/internal/network"
 	"github.com/defrostediceman/spawnah/internal/vmctl"
 )
@@ -30,6 +32,7 @@ func cmdInternal(e env, args []string) int {
 		"net-down":    internalNetDown,
 		"tap-attach":  internalTapAttach,
 		"vm-poweroff": internalVMPowerOff,
+		"vm-run":      internalVMRun,
 	}
 	cmd, ok := cmds[args[0]]
 	if !ok {
@@ -38,7 +41,12 @@ func cmdInternal(e env, args []string) int {
 	}
 	fs := flag.NewFlagSet("internal "+args[0], flag.ContinueOnError)
 	fs.SetOutput(e.stderr)
-	if err := cmd(e, fs, args[1:]); err != nil {
+	err := cmd(e, fs, args[1:])
+	var code exitCode
+	if errors.As(err, &code) {
+		return int(code)
+	}
+	if err != nil {
 		fmt.Fprintf(e.stderr, "spawnah internal %s: %v\n", args[0], err)
 		return exitError
 	}
@@ -111,4 +119,33 @@ func internalVMPowerOff(_ env, fs *flag.FlagSet, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 	return vmctl.PowerOff(ctx, vmctl.RuntimeDir, *machine)
+}
+
+// exitCode carries a child's exit status out as spawnah's own.
+type exitCode int
+
+func (c exitCode) Error() string { return fmt.Sprintf("exit status %d", int(c)) }
+
+// internalVMRun is a VM's service: it runs systemd-vmspawn on a terminal of
+// its own and serves that terminal for `spawnah console`.
+func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
+	socket := fs.String("socket", "", "unix socket to serve the console on")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *socket == "" || fs.NArg() == 0 {
+		return fmt.Errorf("--socket and a command are required")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	s := &console.Server{
+		Socket: *socket,
+		Argv:   fs.Args(),
+		Logf:   func(format string, a ...any) { fmt.Fprintf(e.stderr, format+"\n", a...) },
+	}
+	code, err := s.Run(ctx)
+	if err != nil {
+		return err
+	}
+	return exitCode(code)
 }

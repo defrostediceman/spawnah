@@ -89,7 +89,10 @@ func TestVMUnit(t *testing.T) {
 
 	wantAll(t, "service", Render(web, o).Content,
 		"Requires=spawnah-lab-net-lan.service\nAfter=spawnah-lab-net-lan.service",
-		"ExecStart=/usr/bin/systemd-vmspawn --machine=lab-web --image="+dir+"/disk.raw --cpus=2 --ram=4294967296 --console=headless --keep-unit --network-tap --tpm=yes --tpm-state="+dir+"/tpm --secure-boot=no --efi-nvram-state="+dir+"/efi-vars",
+		"RuntimeDirectory=spawnah/lab-web\n",
+		"ExecStart=/usr/local/bin/spawnah internal vm-run --socket /run/spawnah/lab-web/console -- "+
+			"/usr/bin/systemd-vmspawn --machine=lab-web --image="+dir+"/disk.raw --cpus=2 --ram=4294967296 --console=interactive --keep-unit "+
+			"--load-credential=systemd.unit-dropin.serial-getty@hvc0.service:"+dir+"/creds/systemd.unit-dropin.serial-getty@hvc0.service --network-tap --tpm=yes --tpm-state="+dir+"/tpm --secure-boot=no --efi-nvram-state="+dir+"/efi-vars",
 		"--load-credential=ssh.authorized_keys.root:"+dir+"/creds/ssh.authorized_keys.root",
 		"--load-credential=system.hostname:"+dir+"/creds/system.hostname",
 		"ExecStartPost=/usr/local/bin/spawnah internal tap-attach --tap vt-lab-web --bridge "+web.VM.Bridge+" --timeout 30s",
@@ -98,7 +101,7 @@ func TestVMUnit(t *testing.T) {
 		"DiskHash="+web.DiskHash+"\n")
 
 	solo := Render(rs["vm.solo"], o).Content
-	for _, absent := range []string{"--network-tap", "Requires=", "--load-credential", "tap-attach"} {
+	for _, absent := range []string{"--network-tap", "Requires=", "ssh.authorized_keys", "system.hostname", "tap-attach"} {
 		if strings.Contains(solo, absent) {
 			t.Errorf("vm without a network or inject has %q:\n%s", absent, solo)
 		}

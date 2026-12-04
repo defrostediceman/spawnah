@@ -18,6 +18,7 @@ Status: early development.
 spawnah plan    -f examples/lab.toml   # show what would change
 spawnah up      -f examples/lab.toml   # make the host match the spec
 spawnah status  -f examples/lab.toml   # state and addresses
+spawnah console -f examples/lab.toml web   # a root shell on the VM's console
 spawnah down    -f examples/lab.toml   # stop everything, keep disks
 spawnah destroy -f examples/lab.toml   # remove everything, disks included
 ```
@@ -30,12 +31,18 @@ Plan: 2 to create.
 ```
 
 `plan` exits 0 when the host matches the spec, 2 when it does not and 1 on
-error. `up`, `down` and `destroy` need root. `up` and `destroy` ask before
+error. Everything but `plan` and `status` needs root. `up` and `destroy` ask before
 anything that loses data (replacing or deleting a VM's disk) unless given `-y`.
 
 A VM's disk is built from a bootc image with `bootc install to-disk`, once per
 image and size, and cloned for each VM. SSH keys and the hostname reach the
 guest as systemd credentials at boot, so the disk itself is never edited.
+
+`console` attaches your terminal to the VM's serial console, logged in as root
+with no password. It needs no network or SSH in the guest, only a serial getty,
+and shows the console's recent output first, boot messages included. Ctrl-]
+detaches and leaves the VM running; `exit` in the guest only starts a new
+shell. Only root on the host can reach a VM's console.
 
 See [`examples/lab.toml`](examples/lab.toml) for the spec.
 
@@ -68,6 +75,7 @@ The spawnah binary must be installed where systemd may execute it, such as
 | `internal/apply` | Carrying out a plan: units, disks, systemd |
 | `internal/image` | Base disks from bootc images, cached and cloned |
 | `internal/network` | A network's daemon: bridge, firewall rules and DHCP server |
+| `internal/console` | A VM's console, held on a socket while it runs as a service |
 | `internal/vmctl` | Clean power-off through `systemd-vmspawn`'s control socket |
 | `docs/vmspawn-notes.md` | `systemd-vmspawn` behaviour the design relies on |
 

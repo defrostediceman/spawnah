@@ -15,6 +15,13 @@ Checked by hand on Fedora 45, systemd 262.1, bootc 1.17.1, with `quay.io/fedora/
 - `--load-credential=ssh.authorized_keys.root:<file>` gives working root SSH on fedora-bootc with no change to the disk.
 - `--load-credential=system.hostname:<file>` sets the hostname, but only if the file has no trailing newline; with one, systemd logs the hostname as invalid and ignores it.
 
+## Console
+
+- `--console=headless` gives the VM no console device at all, and `machinectl login` and `machinectl shell` do not support VMs ("Operation not supported").
+- `--console=interactive` on a pseudo-terminal carries the firmware, the boot loader and a getty on `hvc0`. spawnah runs vmspawn on a pseudo-terminal of its own for that reason.
+- In this mode vmspawn kills the VM when it reads Ctrl-] three times within a second, so spawnah never passes that byte on.
+- The `agetty.autologin` credential does not work on fedora-bootc 45: the guest's SELinux policy denies agetty reading the credential file. A drop-in for `serial-getty@hvc0.service`, passed as the `systemd.unit-dropin.serial-getty@hvc0.service` credential and adding `--autologin root`, does.
+
 ## Secure Boot
 
 - `--secure-boot=yes` alone only selects firmware capable of Secure Boot. With no keys enrolled the guest boots in setup mode (`Secure Boot: disabled (setup)`), enforcing nothing.
