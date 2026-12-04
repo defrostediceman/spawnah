@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"net/netip"
+	"os"
 	"os/signal"
 	"syscall"
 	"time"
@@ -135,6 +136,13 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 	}
 	if *socket == "" || fs.NArg() == 0 {
 		return fmt.Errorf("--socket and a command are required")
+	}
+	// The unit's RuntimeDirectory= is for the console socket. vmspawn would
+	// take $RUNTIME_DIRECTORY as its own too and put its control socket there
+	// instead of under /run/systemd/vmspawn, where vm-poweroff looks for it:
+	// the VM would then be killed at stop instead of shut down.
+	if err := os.Unsetenv("RUNTIME_DIRECTORY"); err != nil {
+		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
