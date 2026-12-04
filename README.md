@@ -126,7 +126,8 @@ a service there takes it with `ImportCredential=` or `LoadCredential=`.
   no command line (checked with systemd 262).
 - The path is one of the VM's settings: moving the file, or the spec beside
   it, restarts the VM at the next `up`.
-- The file must exist when the VM starts, or the VM does not start.
+- The file must exist when the VM starts, or the VM does not start. `up` checks
+  that it does.
 - The names spawnah and systemd-vmspawn set themselves, such as
   `system.hostname`, are refused here.
 

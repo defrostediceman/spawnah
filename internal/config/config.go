@@ -298,8 +298,8 @@ var vmspawnCredentials = map[string]bool{
 }
 
 // resolveCredential checks a credential's name and returns the absolute path
-// of its file. The file is not read: it may be for root's eyes only, and
-// `plan` runs without root.
+// of its file. Whether the file is there is for `up` to find out: one that
+// has gone must not stop `down` or `destroy`.
 func resolveCredential(name, entry, baseDir string) (string, error) {
 	if !credRe.MatchString(name) {
 		return "", fmt.Errorf(`%q: a name uses only letters, digits, ".", "_", "@" and "-", does not start with "." or "-" and has at most 128 characters`, name)
@@ -335,17 +335,6 @@ func resolveCredential(name, entry, baseDir string) (string, error) {
 	// The path goes on a unit's command line as it is.
 	if strings.ContainsFunc(path, func(r rune) bool { return r < ' ' || r == 0x7f }) {
 		return "", fmt.Errorf("%q: the path contains a control character", name)
-	}
-	info, err := os.Stat(path)
-	switch {
-	case errors.Is(err, os.ErrPermission):
-		// Not this user's to look at; root will find out at `up`.
-	case errors.Is(err, os.ErrNotExist):
-		return "", fmt.Errorf("%q: %s does not exist", name, path)
-	case err != nil:
-		return "", fmt.Errorf("%q: %w", name, err)
-	case !info.Mode().IsRegular():
-		return "", fmt.Errorf("%q: %s is not a file", name, path)
 	}
 	return path, nil
 }
