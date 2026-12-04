@@ -81,6 +81,9 @@ type VM struct {
 	// setting existed keep their hash.
 	ConsoleAutologin bool `json:"console_autologin,omitempty"`
 	RebootOnPanic    bool `json:"reboot_on_panic,omitempty"`
+	// Credentials maps a credential's name to the host file it is loaded
+	// from at each start. Values never appear here.
+	Credentials map[string]string `json:"credentials,omitempty"`
 }
 
 // ID is how a resource is addressed in plans, such as "vm.web".
@@ -170,6 +173,7 @@ func FromConfig(c *config.Config) []Resource {
 
 			ConsoleAutologin: v.Inject.ConsoleAutologin,
 			RebootOnPanic:    v.Inject.RebootOnPanic,
+			Credentials:      v.Inject.Credentials,
 		}
 		if len(v.Networks) > 0 {
 			spec.Network = v.Networks[0]
