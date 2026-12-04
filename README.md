@@ -82,6 +82,7 @@ reboot ten seconds after a panic instead.
 | `vm.NAME.inject.root_ssh_keys` | none | Public keys, or paths to files of them |
 | `vm.NAME.inject.console_autologin` | `false` | See the console, above |
 | `vm.NAME.inject.reboot_on_panic` | `false` | See above |
+| `vm.NAME.inject.credentials` | none | A table of systemd credential names and the host files that hold their values. See credentials, below |
 
 ## Networks
 
@@ -104,6 +105,31 @@ reboot ten seconds after a panic instead.
 `up` runs the image's own `bootc` as root on the host, with full privileges,
 to install it to a disk. Use only images you would run as root, and name them
 by digest (`image@sha256:...`) if the tag is not yours to control.
+
+## Credentials
+
+```toml
+[vm.runner.inject.credentials]
+"runner.token" = "/etc/spawnah/runner-token"
+```
+
+Each entry names a [systemd credential](https://systemd.io/CREDENTIALS/) and
+the file on the host that holds its value. A relative path is taken from the
+spec's directory, and `~` is the home of whoever runs spawnah, through `sudo`
+included. The guest finds the value in `/run/credentials/@system/`, and
+a service there takes it with `ImportCredential=` or `LoadCredential=`.
+
+- The file is read every time the VM starts, so the guest gets a new value at
+  its next start. `plan` sees a changed name or path and never the content: it
+  shows no change when only the file's content differs.
+- spawnah does not read or copy the file. The value is in no unit, no plan and
+  no command line (checked with systemd 262).
+- The path is one of the VM's settings: moving the file, or the spec beside
+  it, restarts the VM at the next `up`.
+- The file must exist when the VM starts, or the VM does not start. `up` checks
+  that it does.
+- The names spawnah and systemd-vmspawn set themselves, such as
+  `system.hostname`, are refused here.
 
 ## Guest images
 

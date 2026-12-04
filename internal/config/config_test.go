@@ -68,33 +68,38 @@ root_ssh_keys = ["id.pub", "`+testKey+`"]
 
 func TestParseErrors(t *testing.T) {
 	cases := map[string]struct{ toml, want string }{
-		"unknown key":     {`project="lab"` + "\n" + `bogus = 1`, `unknown key "bogus"`},
-		"bad project":     {`project="Lab"`, "project"},
-		"bad mac":         {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\"]\nmac=\"nope\"", "want six bytes"},
-		"group mac":       {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\"]\nmac=\"01:00:5e:00:00:01\"", "group address"},
-		"mac, no network": {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nmac=\"52:54:00:00:00:01\"", "on no network"},
-		"ip outside":      {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\"]\nip=\"10.0.1.5\"", "outside network a"},
-		"ip is gateway":   {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\"]\nip=\"10.0.0.1\"", "host's address"},
-		"ip is broadcast": {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\"]\nip=\"10.0.0.255\"", "broadcast"},
-		"ip v6":           {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\"]\nip=\"fd00::5\"", "not an IPv4 address"},
-		"ip, no network":  {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nip=\"10.0.0.5\"", "on no network"},
-		"ip twice":        {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\"]\nip=\"10.0.0.5\"\n[vm.b]\nimage=\"x\"\nnetworks=[\"a\"]\nip=\"10.0.0.5\"", "also vm.a's"},
-		"mac twice":       {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\"]\nmac=\"52:54:00:00:00:01\"\n[vm.b]\nimage=\"x\"\nnetworks=[\"a\"]\nmac=\"52:54:00:00:00:01\"", "also vm.a's"},
-		"zero mac":        {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\"]\nmac=\"00:00:00:00:00:00\"", "not an address a card can have"},
-		"dashed project":  {`project="lab-b"`, "only a-z and 0-9"},
-		"cache name":      {`project="images"`, "reserved"},
-		"option as image": {`project="lab"` + "\n[vm.a]\nimage=\"--root=/x\"", "not an image reference"},
-		"bad mode":        {`project="lab"` + "\n[network.a]\nmode=\"bridge\"\nsubnet=\"10.0.0.0/24\"", "mode"},
-		"host bits":       {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.5/24\"", "host bits set"},
-		"ipv6":            {`project="lab"` + "\n[network.a]\nsubnet=\"fd00::/64\"", "only IPv4"},
-		"overlap":         {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/16\"\n[network.b]\nsubnet=\"10.0.5.0/24\"", "overlap"},
-		"no image":        {`project="lab"` + "\n[vm.a]\ncpus=1", "image is required"},
-		"missing network": {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nnetworks=[\"nope\"]", "not a defined network"},
-		"two networks":    {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[network.b]\nsubnet=\"10.1.0.0/24\"\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\",\"b\"]", "only one network"},
-		"small disk":      {`project="lab"` + "\n[vm.a]\nimage=\"x\"\ndisk=\"1G\"", "at least 4G"},
-		"bad size":        {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nmemory=\"lots\"", "invalid size"},
-		"missing key":     {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject]\nroot_ssh_keys=[\"nope.pub\"]", "nope.pub"},
-		"bad hostname":    {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject]\nhostname=\"Bad_Host\"", "not a valid hostname"},
+		"unknown key":         {`project="lab"` + "\n" + `bogus = 1`, `unknown key "bogus"`},
+		"bad project":         {`project="Lab"`, "project"},
+		"bad mac":             {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\"]\nmac=\"nope\"", "want six bytes"},
+		"group mac":           {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\"]\nmac=\"01:00:5e:00:00:01\"", "group address"},
+		"mac, no network":     {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nmac=\"52:54:00:00:00:01\"", "on no network"},
+		"ip outside":          {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\"]\nip=\"10.0.1.5\"", "outside network a"},
+		"ip is gateway":       {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\"]\nip=\"10.0.0.1\"", "host's address"},
+		"ip is broadcast":     {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\"]\nip=\"10.0.0.255\"", "broadcast"},
+		"ip v6":               {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\"]\nip=\"fd00::5\"", "not an IPv4 address"},
+		"ip, no network":      {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nip=\"10.0.0.5\"", "on no network"},
+		"ip twice":            {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\"]\nip=\"10.0.0.5\"\n[vm.b]\nimage=\"x\"\nnetworks=[\"a\"]\nip=\"10.0.0.5\"", "also vm.a's"},
+		"mac twice":           {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\"]\nmac=\"52:54:00:00:00:01\"\n[vm.b]\nimage=\"x\"\nnetworks=[\"a\"]\nmac=\"52:54:00:00:00:01\"", "also vm.a's"},
+		"zero mac":            {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\"]\nmac=\"00:00:00:00:00:00\"", "not an address a card can have"},
+		"dashed project":      {`project="lab-b"`, "only a-z and 0-9"},
+		"cache name":          {`project="images"`, "reserved"},
+		"option as image":     {`project="lab"` + "\n[vm.a]\nimage=\"--root=/x\"", "not an image reference"},
+		"bad mode":            {`project="lab"` + "\n[network.a]\nmode=\"bridge\"\nsubnet=\"10.0.0.0/24\"", "mode"},
+		"host bits":           {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.5/24\"", "host bits set"},
+		"ipv6":                {`project="lab"` + "\n[network.a]\nsubnet=\"fd00::/64\"", "only IPv4"},
+		"overlap":             {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/16\"\n[network.b]\nsubnet=\"10.0.5.0/24\"", "overlap"},
+		"no image":            {`project="lab"` + "\n[vm.a]\ncpus=1", "image is required"},
+		"missing network":     {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nnetworks=[\"nope\"]", "not a defined network"},
+		"two networks":        {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[network.b]\nsubnet=\"10.1.0.0/24\"\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\",\"b\"]", "only one network"},
+		"small disk":          {`project="lab"` + "\n[vm.a]\nimage=\"x\"\ndisk=\"1G\"", "at least 4G"},
+		"bad size":            {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nmemory=\"lots\"", "invalid size"},
+		"missing key":         {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject]\nroot_ssh_keys=[\"nope.pub\"]", "nope.pub"},
+		"bad hostname":        {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject]\nhostname=\"Bad_Host\"", "not a valid hostname"},
+		"credential name":     {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject.credentials]\n\"a:b\"=\"/etc/hostname\"", "a name uses only"},
+		"own credential":      {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject.credentials]\n\"system.hostname\"=\"/etc/hostname\"", "from inject.hostname"},
+		"credential control":  {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject.credentials]\ntoken=\"/etc/host\\tname\"", "control character"},
+		"credential dot name": {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject.credentials]\n\".a\"=\"/etc/hostname\"", "does not start with"},
+		"vmm credential":      {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject.credentials]\n\"vmm.notify_socket\"=\"/etc/hostname\"", "systemd-vmspawn sets this one itself"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -127,5 +132,43 @@ func TestMachineNameLength(t *testing.T) {
 	_, err := Parse(long+"networks=[\"a\"]\n", t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "together are 12 characters") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestCredentialPaths(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "token"), []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Parse(`project="lab"`+"\n[vm.a]\nimage=\"x\"\n[vm.a.inject.credentials]\n\"runner.token\"=\"token\"\n", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Relative to the spec, and never the file's content.
+	if got := c.VMs["a"].Inject.Credentials["runner.token"]; got != filepath.Join(dir, "token") {
+		t.Errorf("path = %q", got)
+	}
+}
+
+func TestCredentialPathThroughSymlink(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "token"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	spec := `project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject.credentials]\nk=\"token\"\n"
+	a, err := Parse(spec, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Parse(spec, link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pa, pb := a.VMs["a"].Inject.Credentials["k"], b.VMs["a"].Inject.Credentials["k"]; pa != pb {
+		t.Errorf("paths differ: %q and %q", pa, pb)
 	}
 }
