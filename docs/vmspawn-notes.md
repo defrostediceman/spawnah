@@ -15,6 +15,16 @@ Checked by hand on Fedora 45, systemd 262.1, bootc 1.17.1, with `quay.io/fedora/
 - `--load-credential=ssh.authorized_keys.root:<file>` gives working root SSH on fedora-bootc with no change to the disk.
 - `--load-credential=system.hostname:<file>` sets the hostname, but only if the file has no trailing newline; with one, systemd logs the hostname as invalid and ignores it.
 
+## Secure Boot
+
+- `--secure-boot=yes` alone only selects firmware capable of Secure Boot. With no keys enrolled the guest boots in setup mode (`Secure Boot: disabled (setup)`), enforcing nothing.
+- Adding `--firmware-features=enrolled-keys` selects firmware with the vendor keys enrolled; fedora-bootc 45 then boots with `SecureBoot enabled`.
+- The firmware's variables are kept in a file next to the disk by default. Variables made for one mode carry over to the other, so spawnah names the file by mode with `--efi-nvram-state=`.
+
+## Unit dependencies
+
+- A VM's unit has `Requires=` on its network's unit. When that network's service dies and `Restart=on-failure` brings it back, systemd restarts every VM that requires it. `RestartMode=direct` on the network's service stops that: the VMs keep running, and stay connected because the restarted daemon adopts the existing bridge.
+
 ## Stopping
 
 - Stopping the unit (SIGTERM to vmspawn, with or without `KillMode=mixed`) hard-kills QEMU in well under a second. vmspawn first tries a guest shutdown over SSH on vsock, which fails on fedora-bootc 45: the guest's SELinux policy denies systemd listening on a vsock socket, so `sshd-vsock.socket` never starts.

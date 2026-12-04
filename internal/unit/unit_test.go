@@ -74,6 +74,7 @@ func TestNetworkUnit(t *testing.T) {
 	}
 	wantAll(t, "service", f.Content,
 		"Type=notify",
+		"RestartMode=direct",
 		"ExecStart=/usr/local/bin/spawnah internal netd --bridge "+lan.Network.Bridge+
 			" --subnet 10.50.0.0/24 --mode nat --leases /var/lib/spawnah/lab/nets/lan/leases.json",
 		"[X-Spawnah]\nProject=lab\nKind=net\nName=lan\nHash="+lan.Hash+"\n")
@@ -88,7 +89,7 @@ func TestVMUnit(t *testing.T) {
 
 	wantAll(t, "service", Render(web, o).Content,
 		"Requires=spawnah-lab-net-lan.service\nAfter=spawnah-lab-net-lan.service",
-		"ExecStart=/usr/bin/systemd-vmspawn --machine=lab-web --image="+dir+"/disk.raw --cpus=2 --ram=4294967296 --console=headless --keep-unit --network-tap --tpm=yes --tpm-state="+dir+"/tpm --secure-boot=no",
+		"ExecStart=/usr/bin/systemd-vmspawn --machine=lab-web --image="+dir+"/disk.raw --cpus=2 --ram=4294967296 --console=headless --keep-unit --network-tap --tpm=yes --tpm-state="+dir+"/tpm --secure-boot=no --efi-nvram-state="+dir+"/efi-vars",
 		"--load-credential=ssh.authorized_keys.root:"+dir+"/creds/ssh.authorized_keys.root",
 		"--load-credential=system.hostname:"+dir+"/creds/system.hostname",
 		"ExecStartPost=/usr/local/bin/spawnah internal tap-attach --tap vt-lab-web --bridge "+web.VM.Bridge+" --timeout 30s",
