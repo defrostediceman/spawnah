@@ -102,6 +102,11 @@ func TestParseErrors(t *testing.T) {
 		"relative command":    {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject.credential_commands]\nt=[\"mint\"]", "full path"},
 		"command twice":       {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject.credentials]\nt=\"/etc/hostname\"\n[vm.a.inject.credential_commands]\nt=[\"/bin/true\"]", "in inject.credentials too"},
 		"command own name":    {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject.credential_commands]\n\"system.hostname\"=[\"/bin/true\"]", "spawnah sets this one itself"},
+		"bridge and network":  {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\"]\nbridge=\"br0\"", "not both"},
+		"bad bridge":          {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nbridge=\"br 0\"", "not an interface name"},
+		"own bridge":          {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nbridge=\"sp-0123456789\"", "spawnah's own networks"},
+		"ip on host bridge":   {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nbridge=\"br0\"\nip=\"10.0.0.5\"", "gives out no addresses"},
+		"long bridge vm":      {`project="lab"` + "\n[vm.database1]\nimage=\"x\"\nbridge=\"br0\"", "together are 12 characters"},
 		"bad hostname":        {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject]\nhostname=\"Bad_Host\"", "not a valid hostname"},
 		"credential name":     {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject.credentials]\n\"a:b\"=\"/etc/hostname\"", "a name uses only"},
 		"own credential":      {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject.credentials]\n\"system.hostname\"=\"/etc/hostname\"", "from inject.hostname"},
@@ -190,5 +195,33 @@ func TestCredentialPathThroughSymlink(t *testing.T) {
 	}
 	if pa, pb := a.VMs["a"].Inject.Credentials["k"], b.VMs["a"].Inject.Credentials["k"]; pa != pb {
 		t.Errorf("paths differ: %q and %q", pa, pb)
+	}
+}
+
+func TestHostBridgeMAC(t *testing.T) {
+	spec := `project="lab"` + "\n[vm.a]\nimage=\"x\"\nbridge=\"br0\"\nip=\"10.0.0.5\"\n"
+	_, err := Parse(spec, t.TempDir())
+	if err == nil || strings.Count(err.Error(), "ip") != 1 {
+		t.Errorf("want one error about ip: %v", err)
+	}
+
+	mac := func(id string) string {
+		t.Helper()
+		old := hostID
+		hostID = func() string { return id }
+		defer func() { hostID = old }()
+		c, err := Parse(`project="lab"`+"\n[network.n]\nsubnet=\"10.0.0.0/24\"\n[vm.a]\nimage=\"x\"\nbridge=\"br0\"\n[vm.b]\nimage=\"x\"\nnetworks=[\"n\"]\n", t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.VMs["a"].MAC + " " + c.VMs["b"].MAC
+	}
+	one, two := mac(" on host-1"), mac(" on host-2")
+	a1, b1, _ := strings.Cut(one, " ")
+	a2, b2, _ := strings.Cut(two, " ")
+	// On the host's network two hosts must differ; on spawnah's own the
+	// address is the same anywhere, as it was before.
+	if a1 == a2 || b1 != b2 {
+		t.Errorf("host 1: %s, host 2: %s", one, two)
 	}
 }

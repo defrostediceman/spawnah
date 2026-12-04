@@ -142,6 +142,12 @@ func changes(desired, existing string) []string {
 			out = append(out, k)
 		}
 	}
+	// Named as the spec names them.
+	for i, k := range out {
+		if k == "host_bridge" {
+			out[i] = "bridge"
+		}
+	}
 	sort.Strings(out)
 	return out
 }

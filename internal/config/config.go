@@ -59,9 +59,13 @@ type VM struct {
 	Memory   Size     `toml:"memory"`
 	Disk     Size     `toml:"disk"`
 	Networks []string `toml:"networks"`
+	// Bridge is a bridge the host already has, for a VM that joins the
+	// host's own network instead of one of the spec's. spawnah attaches the
+	// VM to it and does nothing else to it.
+	Bridge string `toml:"bridge"`
 	// MAC is the address of the VM's network card. Left out of the spec,
-	// Load derives one from the project and VM names for a VM on a network,
-	// so it is the same every time.
+	// Load derives one from the project and VM names for a VM with a
+	// network card, so it is the same every time.
 	MAC string `toml:"mac"`
 	// IP is the address the VM's network always leases to it. Empty, the
 	// VM gets one from the network's pool.
@@ -105,6 +109,7 @@ var (
 	projectRe  = regexp.MustCompile(`^[a-z][a-z0-9]{0,23}$`)
 	hostnameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	sshKeyRe   = regexp.MustCompile(`^(ssh-|ecdsa-|sk-)\S+ \S+`)
+	bridgeRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$`)
 	credRe     = regexp.MustCompile(`^[A-Za-z0-9_@][A-Za-z0-9._@-]{0,127}$`)
 )
 
@@ -180,8 +185,8 @@ func Parse(data, baseDir string) (*Config, error) {
 		// systemd-vmspawn names the VM's tap "vt-<project>-<vm>" and shortens
 		// it unpredictably past the kernel's 15 characters, so the network
 		// configuration could no longer match it.
-		if n := len(c.Project) + 1 + len(name); len(v.Networks) > 0 && n > maxMachineLen {
-			errs = append(errs, fmt.Errorf("vm.%s: project and VM name together are %d characters; a VM on a network allows %d",
+		if n := len(c.Project) + 1 + len(name); v.connected() && n > maxMachineLen {
+			errs = append(errs, fmt.Errorf("vm.%s: project and VM name together are %d characters; a VM with a network card allows %d",
 				name, n-1, maxMachineLen-1))
 		}
 		if n := len(c.Project) + len(name); v.Ephemeral && n > maxEphemeralLen {
@@ -191,8 +196,14 @@ func Parse(data, baseDir string) (*Config, error) {
 		for _, err := range v.validate(c.Networks, baseDir) {
 			errs = append(errs, fmt.Errorf("vm.%s: %w", name, err))
 		}
-		if v.MAC == "" && len(v.Networks) > 0 {
-			v.MAC = deriveMAC(c.Project, name)
+		switch {
+		case v.MAC != "" || !v.connected():
+		case v.Bridge != "":
+			// The host's bridge is likely on a network other hosts are on,
+			// and the same spec on two of them must not give one address.
+			v.MAC = deriveMAC(c.Project, name, hostID())
+		default:
+			v.MAC = deriveMAC(c.Project, name, "")
 		}
 		c.VMs[name] = v
 	}
@@ -290,6 +301,18 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 			errs = append(errs, fmt.Errorf("networks: %q listed twice", n))
 		}
 	}
+	switch {
+	case v.Bridge == "":
+	case len(v.Networks) > 0:
+		errs = append(errs, errors.New("bridge: a VM is on one of the spec's networks or on a bridge of the host's, not both"))
+	case !bridgeRe.MatchString(v.Bridge):
+		errs = append(errs, fmt.Errorf("bridge %q: not an interface name", v.Bridge))
+	case strings.HasPrefix(v.Bridge, "sp-"):
+		errs = append(errs, fmt.Errorf(`bridge %q: names starting "sp-" are spawnah's own networks; use networks for one of this spec's`, v.Bridge))
+	}
+	if v.Bridge != "" && v.IP != "" {
+		errs = append(errs, errors.New("ip: spawnah gives out no addresses on a bridge of the host's; reserve it where that network's addresses come from"))
+	}
 	if v.MAC != "" {
 		mac, err := net.ParseMAC(v.MAC)
 		switch {
@@ -299,13 +322,13 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 			errs = append(errs, fmt.Errorf("mac %q: is not an address a card can have", v.MAC))
 		case mac[0]&1 != 0:
 			errs = append(errs, fmt.Errorf("mac %q: is a group address, not one card's", v.MAC))
-		case len(v.Networks) == 0:
+		case !v.connected():
 			errs = append(errs, errors.New("mac: the VM is on no network"))
 		default:
 			v.MAC = mac.String()
 		}
 	}
-	if v.IP != "" {
+	if v.IP != "" && v.Bridge == "" {
 		errs = append(errs, v.validateIP(nets)...)
 	}
 	if h := v.Inject.Hostname; h != "" && !hostnameRe.MatchString(h) {
@@ -417,6 +440,9 @@ func checkCredentialName(name string) error {
 	return nil
 }
 
+// connected reports whether the VM has a network card.
+func (v *VM) connected() bool { return len(v.Networks) > 0 || v.Bridge != "" }
+
 // validateIP checks a fixed address against the network the VM is on.
 func (v *VM) validateIP(nets map[string]Network) []error {
 	ip, err := netip.ParseAddr(v.IP)
@@ -443,11 +469,21 @@ func (v *VM) validateIP(nets map[string]Network) []error {
 	return nil
 }
 
+// hostID tells this host from others. Empty if it has no machine ID, when
+// the address is the same wherever the spec is used.
+var hostID = func() string {
+	id, err := os.ReadFile("/etc/machine-id")
+	if err != nil {
+		return ""
+	}
+	return " on " + strings.TrimSpace(string(id))
+}
+
 // deriveMAC is a stable, locally administered address for a VM's network
 // card, so its DHCP lease can be found, and reserved, without asking the
 // guest.
-func deriveMAC(project, vm string) string {
-	sum := sha256.Sum256([]byte("spawnah vm " + project + "/" + vm))
+func deriveMAC(project, vm, host string) string {
+	sum := sha256.Sum256([]byte("spawnah vm " + project + "/" + vm + host))
 	mac := net.HardwareAddr(sum[:6])
 	mac[0] = mac[0]&0xfe | 0x02 // unicast, locally administered
 	return mac.String()

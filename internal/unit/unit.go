@@ -118,8 +118,18 @@ func vmService(r resource.Resource, o Options) string {
 	if v.Network != "" {
 		netUnit := resource.UnitName(r.Project, resource.KindNetwork, v.Network)
 		deps = fmt.Sprintf("Requires=%s\nAfter=%s\n", netUnit, netUnit)
+	}
+	bridge := v.Bridge
+	if v.HostBridge != "" {
+		// The bridge is the host's to make, whatever makes it. This waits
+		// for the host's network to have been set up, and the attach waits
+		// a while longer for a bridge that something makes later still.
+		deps = "After=network-online.target\nWants=network-online.target\n"
+		bridge = v.HostBridge
+	}
+	if bridge != "" {
 		attach = "ExecStartPost=" + quoteArgs(o.Bin, "internal", "tap-attach",
-			"--tap", TapName(v.Machine), "--bridge", v.Bridge, "--timeout", "30s") + "\n"
+			"--tap", TapName(v.Machine), "--bridge", bridge, "--timeout", "30s") + "\n"
 	}
 
 	// A credential that comes from a command is made anew before every
@@ -216,7 +226,7 @@ func vmSpawnArgs(v *resource.VM, dir, volume string) []string {
 	if v.Data > 0 && volume != "" {
 		args = append(args, "--bind-volume=fs:"+volume+"::read-only=no")
 	}
-	if v.Bridge != "" {
+	if v.Bridge != "" || v.HostBridge != "" {
 		args = append(args, "--network-tap")
 	}
 	if v.TPM {

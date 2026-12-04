@@ -227,11 +227,12 @@ func (e env) applier(cfg *config.Config) *apply.Applier {
 		AuthFile: cfg.AuthFile, Logf: logf,
 	}
 	return &apply.Applier{
-		Systemd: e.systemd,
-		Base:    builder.Base,
-		NetDown: network.Down,
-		Unit:    unit.Options{Bin: e.bin, UnitDir: e.unitDir},
-		Logf:    logf,
+		Systemd:  e.systemd,
+		Base:     builder.Base,
+		NetDown:  network.Down,
+		IsBridge: network.IsBridge,
+		Unit:     unit.Options{Bin: e.bin, UnitDir: e.unitDir},
+		Logf:     logf,
 	}
 }
 
@@ -358,6 +359,10 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 			if ip := vmAddress(r, installed[r.Name]); ip != "" {
 				addr = ip
 			}
+		case r.VM.HostBridge != "":
+			// Its address comes from the host's network; the MAC is what
+			// a reservation there is made for.
+			addr = "mac " + r.VM.MAC
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\n", r.ID(), st, addr)
 	}
