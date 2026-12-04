@@ -61,3 +61,14 @@ Measured on `quay.io/fedora/fedora-bootc:45` with podman 6.1.3 and skopeo 1.24.1
 - When a tag moves the index digest always changes. The platform digest changes only if that architecture's build changed, so it is the right cache key.
 - The platform digest can be had without pulling, in about 0.7 seconds: read the tag's raw manifest, and if it is an index take the entry for this OS and architecture; otherwise hash the raw bytes. `podman manifest inspect` returns the index but re-serialises it, so its output must not be hashed.
 - Registry credentials are looked up in `$REGISTRY_AUTH_FILE`, then `$XDG_RUNTIME_DIR/containers/auth.json`, then `~/.config/containers/auth.json`. Root under `sudo` reads `/run/user/0/containers/auth.json`; a systemd service has no `XDG_RUNTIME_DIR` and reads `/run/containers/0/auth.json`. A user's `podman login` is therefore not seen by `sudo spawnah`.
+
+## Ephemeral root with a persistent data disk
+
+Measured on systemd 262.1 with a Fedora Cloud Base 45 image.
+
+- `--ephemeral` refuses `--extra-drive=`, but works with `--bind-volume=fs:NAME`. The root is overlaid and discarded at exit; the volume is attached raw, without an overlay, and is there from early boot, so the guest's fstab can use it.
+- The `fs` storage provider is socket-activated and serves `/var/lib/storage/NAME.volume`, which may be a file, a directory or a symlink to either.
+- Pass `:read-only=no` (`--bind-volume=fs:NAME::read-only=no`). With the default, a volume the provider cannot write to (SELinux denies it for files outside `var_lib_t`) is attached read-only without an error and the guest's writes are lost.
+- A volume attached at boot cannot be removed while the VM runs.
+- Hot-attach through the control socket's `AddStorage` takes a file descriptor and works for `virtio-scsi` only; `virtio-blk` and `nvme` fail with "Bus 'pcie.0' does not support hotplugging". A hot-attached disk is gone when vmspawn exits.
+- Cloning a base disk by reflink needs XFS or btrfs under spawnah's data directory. On ext4 the clone is a sparse copy: about 2 seconds for a 5 GiB image holding 750 MiB.
