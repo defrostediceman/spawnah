@@ -72,3 +72,24 @@ Measured on systemd 262.1 with a Fedora Cloud Base 45 image.
 - A volume attached at boot cannot be removed while the VM runs.
 - Hot-attach through the control socket's `AddStorage` takes a file descriptor and works for `virtio-scsi` only; `virtio-blk` and `nvme` fail with "Bus 'pcie.0' does not support hotplugging". A hot-attached disk is gone when vmspawn exits.
 - Cloning a base disk by reflink needs XFS or btrfs under spawnah's data directory. On ext4 the clone is a sparse copy: about 2 seconds for a 5 GiB image holding 750 MiB.
+
+## Other bootc images
+
+Checked by hand with vmspawn 262.1, using the flags and credentials spawnah uses, not through spawnah itself.
+
+| Image | Guest |
+|---|---|
+| `quay.io/centos-bootc/centos-bootc` (stream 10) | kernel 6.12, systemd 257 |
+| `quay.io/almalinuxorg/almalinux-bootc:10-kitten` | kernel 6.12, systemd 257 |
+
+Both install with `bootc install to-disk`, boot through grub, and boot with Secure Boot off and enforced. All four credentials take effect: root SSH keys, hostname, the panic sysctl and the console autologin drop-in.
+
+Differences from Fedora 45:
+
+- The guest's SELinux policy does not block `agetty` autologin or SSH over vsock. spawnah's drop-in and varlink power-off work on all three, so nothing changes.
+- The kernel command line has no `console=`, so kernel messages do not reach `hvc0`. The console shows grub and the login prompt only.
+
+Two things to keep true:
+
+- The firmware variables file carries the Secure Boot mode. A disk first booted with Secure Boot off and then started with it on reuses the old file and comes up in setup mode. spawnah names the file by mode; a mode change must never reuse the other mode's file.
+- `bootc install` with `--pid=host` runs podman against the host's default image store. A separate store needs `CONTAINERS_STORAGE_CONF` pointing at a file that sets `graphroot` and `runroot`. This matters only if spawnah ever keeps its own store.
