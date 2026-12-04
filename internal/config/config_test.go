@@ -100,3 +100,15 @@ func TestParseReportsAllErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestMachineNameLength(t *testing.T) {
+	long := `project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.database1]\nimage=\"x\"\n"
+	// Without a network there is no tap to name, so the length is free.
+	if _, err := Parse(long, t.TempDir()); err != nil {
+		t.Errorf("no network: %v", err)
+	}
+	_, err := Parse(long+"networks=[\"a\"]\n", t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "together are 12 characters") {
+		t.Errorf("err = %v", err)
+	}
+}

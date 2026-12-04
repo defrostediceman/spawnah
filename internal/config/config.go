@@ -21,6 +21,10 @@ const (
 	ModeIsolated = "isolated"
 )
 
+// maxMachineLen is the longest "<project>-<vm>" whose tap name, "vt-" plus
+// that, still fits in an interface name.
+const maxMachineLen = 12
+
 type Config struct {
 	Project  string             `toml:"project"`
 	Networks map[string]Network `toml:"network"`
@@ -101,6 +105,13 @@ func Parse(data, baseDir string) (*Config, error) {
 		v := c.VMs[name]
 		if !nameRe.MatchString(name) {
 			errs = append(errs, fmt.Errorf("vm.%s: name must match %s", name, nameRe))
+		}
+		// systemd-vmspawn names the VM's tap "vt-<project>-<vm>" and shortens
+		// it unpredictably past the kernel's 15 characters, so the network
+		// configuration could no longer match it.
+		if n := len(c.Project) + 1 + len(name); len(v.Networks) > 0 && n > maxMachineLen {
+			errs = append(errs, fmt.Errorf("vm.%s: project and vm name together are %d characters; a vm on a network allows %d",
+				name, n-1, maxMachineLen-1))
 		}
 		for _, err := range v.validate(c.Networks, baseDir) {
 			errs = append(errs, fmt.Errorf("vm.%s: %w", name, err))
