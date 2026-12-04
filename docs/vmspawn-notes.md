@@ -22,6 +22,16 @@ Checked by hand on Fedora 45, systemd 262.1, bootc 1.17.1, with `quay.io/fedora/
 - In this mode vmspawn kills the VM when it reads Ctrl-] three times within a second, so spawnah never passes that byte on.
 - The `agetty.autologin` credential does not work on fedora-bootc 45: the guest's SELinux policy denies agetty reading the credential file. A drop-in for `serial-getty@hvc0.service`, passed as the `systemd.unit-dropin.serial-getty@hvc0.service` credential and adding `--autologin root`, does.
 
+## Guest kernel panic
+
+- A fedora-bootc 45 guest has `kernel.panic = 0`: after a panic it halts. The unit stays active, vmspawn's `Describe` still says running, and nothing on the host notices.
+- Stopping a VM in that state takes the full power-off timeout (90 seconds) before systemd kills it.
+- With `kernel.panic = 10` the guest reboots inside the same vmspawn process and the unit stays active throughout. The `sysctl.extra` credential sets it at boot without changing the image.
+
+## Runtime directory
+
+- With `RuntimeDirectory=` on its unit, vmspawn takes `$RUNTIME_DIRECTORY` as its own runtime directory and puts its control socket there instead of under `/run/systemd/vmspawn/<machine>`. spawnah clears the variable before starting vmspawn, so the socket stays where the power-off expects it.
+
 ## Secure Boot
 
 - `--secure-boot=yes` alone only selects firmware capable of Secure Boot. With no keys enrolled the guest boots in setup mode (`Secure Boot: disabled (setup)`), enforcing nothing.

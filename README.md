@@ -18,21 +18,29 @@ Status: early development.
 spawnah plan    -f examples/lab.toml   # show what would change
 spawnah up      -f examples/lab.toml   # make the host match the spec
 spawnah status  -f examples/lab.toml   # state and addresses
-spawnah console -f examples/lab.toml web   # a root shell on the VM's console
+spawnah console -f examples/lab.toml web   # the VM's console
+spawnah check                          # does this host have what spawnah needs?
 spawnah down    -f examples/lab.toml   # stop everything, keep disks
 spawnah destroy -f examples/lab.toml   # remove everything, disks included
 ```
 
 ```
-   + network.lan  create
-   + vm.web       create
+   ~ network.lan  update: subnet (restarts the network and the vms on it)
+ -/+ vm.web       replace: disk (disk rebuilt, DATA ON IT IS LOST)
+   ~ vm.db        update: cpus, memory (restarts the vm, disk kept)
 
-Plan: 2 to create.
+Plan: 2 to update, 1 to replace.
 ```
 
 `plan` exits 0 when the host matches the spec, 2 when it does not and 1 on
-error. Everything but `plan` and `status` needs root. `up` and `destroy` ask before
-anything that loses data (replacing or deleting a VM's disk) unless given `-y`.
+error. Everything but `plan`, `status` and `check` needs root. `up` and
+`destroy` ask before anything that loses data (replacing or deleting a VM's
+disk) unless given `-y`, and change nothing if the question goes unanswered.
+`up` refuses a spec that defines no resources while the project has some on
+the host: removing everything is what `destroy` is for.
+
+An error is one line for the cause and one `hint:` line for what to do. When a
+command spawnah ran is what failed, `-v` adds that command's own output.
 
 A VM's disk is built from a bootc image with `bootc install to-disk`, once per
 image and size, and cloned for each VM. SSH keys and the hostname reach the
@@ -48,13 +56,27 @@ you can log in to, such as a stock `fedora-bootc`, needs
 `console_autologin = true` under `[vm.NAME.inject]`, which logs root in on the
 console without a password.
 
+A guest whose kernel panics normally halts, and the VM then stays running and
+unreachable. `reboot_on_panic = true` under `[vm.NAME.inject]` makes the guest
+reboot ten seconds after a panic instead.
+
 See [`examples/lab.toml`](examples/lab.toml) for the spec.
+
+## Guest images
+
+- Match the guest's network card by MAC address or type, not by name. The name
+  a card gets depends on how the VM is built, and an image that waits for one
+  particular name gets no address.
+- What `inject` passes in reaches the guest as systemd credentials, which
+  anything running as root in the guest can read.
 
 ## Requirements
 
 - systemd with `systemd-vmspawn`, and the QEMU, UEFI firmware and `swtpm` it runs
 - KVM
 - podman, to pull images and run `bootc install`
+
+`spawnah check` reports each of these as ok or failed.
 
 The spawnah binary must be installed where systemd may execute it, such as
 `/usr/local/bin`: its units call back into it.

@@ -5,8 +5,11 @@
 package plan
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
+	"reflect"
+	"sort"
 	"strings"
 
 	"github.com/defrostediceman/spawnah/internal/host"
@@ -29,6 +32,9 @@ type Action struct {
 	Desired *resource.Resource
 	// Existing is set for everything except Create.
 	Existing *host.Existing
+	// Changes names the settings that differ, for Update and Replace. Empty
+	// when the spec is the same and only spawnah's rendering of it changed.
+	Changes []string
 }
 
 func (a Action) ID() string {
@@ -76,9 +82,9 @@ func Diff(desired []resource.Resource, existing []host.Existing) []Action {
 		case e == nil:
 			a = Action{Op: Create, Desired: d}
 		case d.Kind == resource.KindVM && e.DiskHash != d.DiskHash:
-			a = Action{Op: Replace, Desired: d, Existing: e}
+			a = Action{Op: Replace, Desired: d, Existing: e, Changes: changes(d.SpecJSON(), e.Spec)}
 		case e.Hash != d.Hash:
-			a = Action{Op: Update, Desired: d, Existing: e}
+			a = Action{Op: Update, Desired: d, Existing: e, Changes: changes(d.SpecJSON(), e.Spec)}
 		case !e.Active:
 			a = Action{Op: Start, Desired: d, Existing: e}
 		default:
@@ -115,18 +121,47 @@ func DestroyAll(existing []host.Existing) []Action {
 
 var symbols = map[Op]string{Create: "+", Update: "~", Replace: "-/+", Delete: "-", Start: ">"}
 
+// derived are spec fields worked out from others; a change in one is never
+// the reason to show.
+var derived = map[string]bool{"bridge": true, "gateway": true, "machine": true}
+
+// changes returns the names of the settings that differ between two specs.
+func changes(desired, existing string) []string {
+	var want, have map[string]any
+	if json.Unmarshal([]byte(desired), &want) != nil || json.Unmarshal([]byte(existing), &have) != nil {
+		return nil
+	}
+	var out []string
+	for k, v := range want {
+		if !derived[k] && !reflect.DeepEqual(v, have[k]) {
+			out = append(out, k)
+		}
+	}
+	for k := range have {
+		if _, ok := want[k]; !ok && !derived[k] {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 func describe(a Action) string {
 	vm := a.Kind() == resource.KindVM
+	why := strings.Join(a.Changes, ", ")
+	if why == "" {
+		why = "rendered differently by this version of spawnah"
+	}
 	switch a.Op {
 	case Create:
 		return "create"
 	case Update:
 		if vm {
-			return "update (restarts the vm, disk kept)"
+			return "update: " + why + " (restarts the vm, disk kept)"
 		}
-		return "update (restarts the network and the vms on it)"
+		return "update: " + why + " (restarts the network and the vms on it)"
 	case Replace:
-		return "replace (disk rebuilt, DATA ON IT IS LOST)"
+		return "replace: " + why + " (disk rebuilt, DATA ON IT IS LOST)"
 	case Start:
 		return "start (stopped)"
 	default:

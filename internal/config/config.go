@@ -62,6 +62,10 @@ type Inject struct {
 	// for images that ship with no way to log in. Off, the console shows
 	// whatever login the image provides.
 	ConsoleAutologin bool `toml:"console_autologin"`
+	// RebootOnPanic makes the guest reboot ten seconds after a kernel panic.
+	// Off, a guest that panics does whatever its image says, which is
+	// usually to hang: the VM then stays running and unreachable.
+	RebootOnPanic bool `toml:"reboot_on_panic"`
 }
 
 var (

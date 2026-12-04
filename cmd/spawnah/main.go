@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -22,6 +23,7 @@ import (
 	"github.com/defrostediceman/spawnah/internal/apply"
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/console"
+	"github.com/defrostediceman/spawnah/internal/hint"
 	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/image"
 	"github.com/defrostediceman/spawnah/internal/network"
@@ -54,11 +56,13 @@ Commands:
   destroy   Remove everything in the spec's project, disks included
   status    Show the spec's resources, their state and addresses
   console   Attach this terminal to a VM's console: spawnah console [-f FILE] VM
+  check     Check that this host has what spawnah needs
   version   Print the version
 
 Flags:
   -f FILE   Spec file (default "spawnah.toml")
   -y        up, destroy: do not ask before destroying data
+  -v        Show the output of a command that failed
 `
 
 // state is what spawnah needs to ask of systemd beyond changing it.
@@ -78,6 +82,29 @@ type env struct {
 	// bin is the path units use to call back into spawnah.
 	bin  string
 	root bool
+	// verbose adds a failed command's own output to the error.
+	verbose bool
+}
+
+// fail prints an error as one line for the cause and one for what to do
+// about it. A failed command's own output is shown only when asked for.
+func (e env) fail(err error) int {
+	fmt.Fprintf(e.stderr, "spawnah: %v\n", err)
+	h := hint.Of(err)
+	var cmd *commandError
+	if errors.As(err, &cmd) && cmd.output != "" {
+		if e.verbose {
+			for _, line := range strings.Split(cmd.output, "\n") {
+				fmt.Fprintf(e.stderr, "  %s\n", line)
+			}
+		} else if h == "" {
+			h = fmt.Sprintf("run again with -v to see what %s said", cmd.name)
+		}
+	}
+	if h != "" {
+		fmt.Fprintf(e.stderr, "hint: %s\n", h)
+	}
+	return exitError
 }
 
 func main() {
@@ -108,6 +135,8 @@ func run(e env, args []string) int {
 	switch args[0] {
 	case "plan", "up", "down", "destroy", "status", "console":
 		return cmdSpec(e, args[0], args[1:])
+	case "check":
+		return cmdCheck(e)
 	case "internal":
 		return cmdInternal(e, args[1:])
 	case "version", "--version":
@@ -126,6 +155,7 @@ func cmdSpec(e env, name string, args []string) int {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(e.stderr)
 	file := fs.String("f", defaultSpec, "spec file")
+	fs.BoolVar(&e.verbose, "v", false, "show the output of a command that failed")
 	yes := new(bool)
 	if name == "up" || name == "destroy" {
 		yes = fs.Bool("y", false, "do not ask before destroying data")
@@ -146,22 +176,22 @@ func cmdSpec(e env, name string, args []string) int {
 		return exitError
 	}
 	if name != "plan" && name != "status" && !e.root {
-		fmt.Fprintf(e.stderr, "spawnah %s: must be run as root\n", name)
-		return exitError
+		return e.fail(hint.New(name+" must be run as root", "run it with sudo"))
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
 	cfg, err := config.Load(*file)
+	if errors.Is(err, os.ErrNotExist) {
+		return e.fail(hint.Wrap(err, "name the spec file with -f FILE"))
+	}
 	if err != nil {
-		fmt.Fprintf(e.stderr, "spawnah: %s: %v\n", *file, err)
-		return exitError
+		return e.fail(fmt.Errorf("%s: %w", *file, err))
 	}
 	if name == "console" {
 		if err := cmdConsole(e, cfg, fs.Arg(0)); err != nil {
-			fmt.Fprintf(e.stderr, "spawnah: %v\n", err)
-			return exitError
+			return e.fail(err)
 		}
 		return exitOK
 	}
@@ -169,8 +199,7 @@ func cmdSpec(e env, name string, args []string) int {
 		"plan": cmdPlan, "up": cmdUp, "down": cmdDown, "destroy": cmdDestroy, "status": cmdStatus,
 	}[name](ctx, e, cfg, *yes)
 	if err != nil {
-		fmt.Fprintf(e.stderr, "spawnah: %v\n", err)
-		return exitError
+		return e.fail(err)
 	}
 	return code
 }
@@ -217,13 +246,21 @@ func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error
 	if err != nil {
 		return exitError, err
 	}
-	actions := plan.Diff(resource.FromConfig(cfg), existing)
+	desired := resource.FromConfig(cfg)
+	// A spec with nothing in it is far more often a wrong or half-written
+	// file than a wish to remove everything, and destroy exists for that.
+	if len(desired) == 0 && len(existing) > 0 {
+		return exitError, hint.New(
+			fmt.Sprintf("the spec defines no resources, but project %q has %d on this host; nothing was changed", cfg.Project, len(existing)),
+			"to remove them, run: spawnah destroy")
+	}
+	actions := plan.Diff(desired, existing)
 	plan.Render(e.stdout, actions)
 	if len(actions) == 0 {
 		return exitOK, nil
 	}
 	if !confirm(e, actions, yes) {
-		return exitError, errors.New("not applied")
+		return exitError, errNotConfirmed
 	}
 	fmt.Fprintln(e.stdout)
 	if err := e.applier().Apply(ctx, actions); err != nil {
@@ -253,7 +290,7 @@ func cmdDestroy(ctx context.Context, e env, cfg *config.Config, yes bool) (int, 
 	plan.Render(e.stdout, actions)
 	if len(actions) > 0 {
 		if !confirm(e, actions, yes) {
-			return exitError, errors.New("not destroyed")
+			return exitError, errNotConfirmed
 		}
 		fmt.Fprintln(e.stdout)
 	}
@@ -263,6 +300,9 @@ func cmdDestroy(ctx context.Context, e env, cfg *config.Config, yes bool) (int, 
 	}
 	return exitOK, a.CleanProject(cfg.Project)
 }
+
+var errNotConfirmed = hint.New("nothing was changed: this plan destroys data and was not confirmed",
+	"answer \"yes\" at the question, or pass -y to skip it")
 
 // confirm asks before a plan that destroys data, unless -y was given.
 func confirm(e env, actions []plan.Action, yes bool) bool {
@@ -291,6 +331,7 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 		case r.Kind == resource.KindNetwork:
 			addr = r.Network.Subnet.String()
 		case st == "active" && r.VM.Network != "":
+			addr = "no lease yet"
 			if ip := vmAddress(r); ip != "" {
 				addr = ip
 			}
@@ -303,13 +344,26 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 // cmdConsole attaches the terminal to a VM's console until it is detached.
 func cmdConsole(e env, cfg *config.Config, vm string) error {
 	if _, ok := cfg.VMs[vm]; !ok {
-		return fmt.Errorf("no vm %q in the spec", vm)
+		return hint.New(fmt.Sprintf("no vm %q in the spec", vm), "the spec's vms are: %s", strings.Join(vmNames(cfg), ", "))
 	}
 	in, ok := e.stdin.(*os.File)
 	if !ok {
 		return errors.New("console needs a terminal or a file as its input")
 	}
-	return console.Attach(console.SocketPath(resource.MachineName(cfg.Project, vm)), in, e.stdout)
+	err := console.Attach(console.SocketPath(resource.MachineName(cfg.Project, vm)), in, e.stdout)
+	if errors.Is(err, console.ErrNotRunning) {
+		return hint.Wrap(err, "start it with: spawnah up")
+	}
+	return err
+}
+
+func vmNames(cfg *config.Config) []string {
+	names := make([]string, 0, len(cfg.VMs))
+	for name := range cfg.VMs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // vmAddress is the address the VM's network leased to it, found by the MAC

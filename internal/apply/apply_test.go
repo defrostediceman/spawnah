@@ -156,7 +156,10 @@ func TestCreate(t *testing.T) {
 		t.Error("applying twice is not a no-op")
 	}
 
-	f.converge(spec + "console_autologin = true\n")
+	f.converge(spec + "console_autologin = true\nreboot_on_panic = true\n")
+	if got := read(t, f.vmFile("creds/"+unit.CredSysctl)); got != "kernel.panic = 10\n" {
+		t.Errorf("panic sysctl = %q", got)
+	}
 	if !strings.Contains(read(t, f.vmFile("creds/"+unit.CredConsole)), "--autologin root") {
 		t.Error("console autologin drop-in is missing")
 	}

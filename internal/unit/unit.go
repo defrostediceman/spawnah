@@ -59,6 +59,7 @@ func metadata(r resource.Resource) string {
 	if r.DiskHash != "" {
 		fmt.Fprintf(&b, "DiskHash=%s\n", r.DiskHash)
 	}
+	fmt.Fprintf(&b, "Spec=%s\n", r.SpecJSON())
 	return b.String()
 }
 
@@ -140,7 +141,13 @@ const (
 	// CredConsole is a drop-in for the guest's getty on the console device
 	// vmspawn provides (virtio, hence hvc0).
 	CredConsole = "systemd.unit-dropin.serial-getty@hvc0.service" //nolint:gosec // a credential's name, not a secret
+	// CredSysctl is read by the guest's systemd-sysctl at boot.
+	CredSysctl = "sysctl.extra" //nolint:gosec // a credential's name, not a secret
 )
+
+// PanicSysctl makes the guest's kernel reboot ten seconds after it panics
+// instead of halting for ever.
+const PanicSysctl = "kernel.panic = 10\n"
 
 // ConsoleDropIn logs root in on the VM's console without a password, for
 // VMs that ask for it. agetty's own "agetty.autologin" credential would be
@@ -183,6 +190,9 @@ func VMSpawnArgs(v *resource.VM, dir string) []string {
 	creds := filepath.Join(dir, "creds")
 	if v.ConsoleAutologin {
 		args = append(args, "--load-credential="+CredConsole+":"+filepath.Join(creds, CredConsole))
+	}
+	if v.RebootOnPanic {
+		args = append(args, "--load-credential="+CredSysctl+":"+filepath.Join(creds, CredSysctl))
 	}
 	if len(v.RootSSHKeys) > 0 {
 		args = append(args, "--load-credential="+CredSSHKeys+":"+filepath.Join(creds, CredSSHKeys))

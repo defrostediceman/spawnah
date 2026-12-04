@@ -13,8 +13,19 @@ import (
 	"github.com/defrostediceman/spawnah/internal/image"
 )
 
-// runCommand runs a host command and returns its standard output. On failure
-// the error carries what the command wrote to standard error.
+// commandError is a host command that failed. What the command itself
+// printed is kept apart from the message: it is shown only with -v.
+type commandError struct {
+	name   string
+	action string
+	err    error
+	output string
+}
+
+func (c *commandError) Error() string { return fmt.Sprintf("%s %s: %v", c.name, c.action, c.err) }
+func (c *commandError) Unwrap() error { return c.err }
+
+// runCommand runs a host command and returns its standard output.
 func runCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
 	// Only systemctl and podman are run, with arguments from a validated spec.
 	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // see above
@@ -22,10 +33,7 @@ func runCommand(ctx context.Context, name string, args ...string) ([]byte, error
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return out, fmt.Errorf("%s %s: %w: %s", name, args[0], err, msg)
-		}
-		return out, fmt.Errorf("%s %s: %w", name, args[0], err)
+		return out, &commandError{name: name, action: args[0], err: err, output: strings.TrimSpace(stderr.String())}
 	}
 	return out, nil
 }

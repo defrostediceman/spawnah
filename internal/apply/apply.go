@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/defrostediceman/spawnah/internal/hint"
 	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/image"
 	"github.com/defrostediceman/spawnah/internal/plan"
@@ -101,10 +102,13 @@ func (a *Applier) start(ctx context.Context, name string, restart bool) error {
 	if err := a.Systemd.Enable(ctx, name); err != nil {
 		return err
 	}
+	var err error
 	if restart {
-		return a.Systemd.Restart(ctx, name)
+		err = a.Systemd.Restart(ctx, name)
+	} else {
+		err = a.Systemd.Start(ctx, name)
 	}
-	return a.Systemd.Start(ctx, name)
+	return hint.Wrap(err, "see why with: journalctl -e -u %s", name)
 }
 
 // prepareVM makes sure the VM's disk exists and its credential files match
@@ -137,6 +141,9 @@ func (a *Applier) prepareVM(ctx context.Context, r resource.Resource) error {
 	if r.VM.ConsoleAutologin {
 		want[unit.CredConsole] = unit.ConsoleDropIn
 	}
+	if r.VM.RebootOnPanic {
+		want[unit.CredSysctl] = unit.PanicSysctl
+	}
 	if len(r.VM.RootSSHKeys) > 0 {
 		want[unit.CredSSHKeys] = strings.Join(r.VM.RootSSHKeys, "\n") + "\n"
 	}
@@ -144,7 +151,7 @@ func (a *Applier) prepareVM(ctx context.Context, r resource.Resource) error {
 		// No trailing newline: systemd rejects the hostname with one.
 		want[unit.CredHostname] = r.VM.Hostname
 	}
-	for _, name := range []string{unit.CredConsole, unit.CredSSHKeys, unit.CredHostname} {
+	for _, name := range []string{unit.CredConsole, unit.CredSysctl, unit.CredSSHKeys, unit.CredHostname} {
 		path := filepath.Join(creds, name)
 		content, ok := want[name]
 		if !ok {

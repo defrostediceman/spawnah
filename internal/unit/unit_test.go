@@ -35,6 +35,7 @@ tpm = true
 hostname = "web"
 root_ssh_keys = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTests test@example"]
 console_autologin = true
+reboot_on_panic = true
 
 [vm.solo]
 image = "quay.io/fedora/fedora-bootc:45"
@@ -94,6 +95,7 @@ func TestVMUnit(t *testing.T) {
 		"ExecStart=/usr/local/bin/spawnah internal vm-run --socket /run/spawnah/lab-web/console -- "+
 			"/usr/bin/systemd-vmspawn --machine=lab-web --image="+dir+"/disk.raw --cpus=2 --ram=4294967296 --console=interactive --keep-unit --network-tap --tpm=yes --tpm-state="+dir+"/tpm --secure-boot=no --efi-nvram-state="+dir+"/efi-vars",
 		"--load-credential=systemd.unit-dropin.serial-getty@hvc0.service:"+dir+"/creds/systemd.unit-dropin.serial-getty@hvc0.service",
+		"--load-credential=sysctl.extra:"+dir+"/creds/sysctl.extra",
 		"--load-credential=ssh.authorized_keys.root:"+dir+"/creds/ssh.authorized_keys.root",
 		"--load-credential=system.hostname:"+dir+"/creds/system.hostname",
 		"ExecStartPost=/usr/local/bin/spawnah internal tap-attach --tap vt-lab-web --bridge "+web.VM.Bridge+" --timeout 30s",

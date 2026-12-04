@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/defrostediceman/spawnah/internal/hint"
 	"github.com/defrostediceman/spawnah/internal/resource"
 )
 
@@ -25,6 +26,9 @@ type Existing struct {
 	Name     string
 	Hash     string
 	DiskHash string
+	// Spec is the spec the unit was rendered from, as JSON. Empty for units
+	// written before it was recorded.
+	Spec     string
 	UnitPath string
 	// Active is whether the unit is running. Discover leaves it false; the
 	// caller fills it in from systemd.
@@ -101,13 +105,17 @@ func readUnit(path string) (Existing, error) {
 			e.Hash = v
 		case "DiskHash":
 			e.DiskHash = v
+		case "Spec":
+			e.Spec = v
 		}
 	}
 	if err := sc.Err(); err != nil {
 		return Existing{}, fmt.Errorf("%s: %w", path, err)
 	}
 	if e.Project == "" || e.Name == "" || (e.Kind != resource.KindNetwork && e.Kind != resource.KindVM) {
-		return Existing{}, fmt.Errorf("%s: missing or incomplete [%s] section; not created by spawnah?", path, Section)
+		return Existing{}, hint.New(
+			fmt.Sprintf("%s: missing or incomplete [%s] section; not created by spawnah?", path, Section),
+			"spawnah owns the unit names spawnah-<project>-*; move this file out of the way")
 	}
 	return e, nil
 }

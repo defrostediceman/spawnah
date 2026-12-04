@@ -18,6 +18,8 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/defrostediceman/spawnah/internal/hint"
 )
 
 // Filesystem is the root filesystem of built disks. Stock bootc images carry
@@ -39,7 +41,8 @@ type Builder struct {
 func (b *Builder) Base(ctx context.Context, image string, size uint64) (string, error) {
 	b.Logf("pulling %s", image)
 	if _, err := b.Run(ctx, "podman", "pull", "--quiet", image); err != nil {
-		return "", fmt.Errorf("pulling %s: %w", image, err)
+		return "", hint.Wrap(fmt.Errorf("pulling %s: %w", image, err),
+			"check the image name, and that root can pull it: sudo podman pull %s", image)
 	}
 	out, err := b.Run(ctx, "podman", "image", "inspect", "--format", "{{.Digest}}", image)
 	if err != nil {

@@ -75,6 +75,7 @@ type VM struct {
 	// ConsoleAutologin is omitted when off so that VMs made before the
 	// setting existed keep their hash.
 	ConsoleAutologin bool `json:"console_autologin,omitempty"`
+	RebootOnPanic    bool `json:"reboot_on_panic,omitempty"`
 }
 
 // ID is how a resource is addressed in plans, e.g. "vm.web".
@@ -84,6 +85,20 @@ func (r Resource) ID() string {
 		kind = "vm"
 	}
 	return kind + "." + r.Name
+}
+
+// SpecJSON is the resource's spec on one line, recorded in its unit so that a
+// later plan can say which settings differ.
+func (r Resource) SpecJSON() string {
+	var v any = r.VM
+	if r.Kind == KindNetwork {
+		v = r.Network
+	}
+	data, err := json.Marshal(v)
+	if err != nil {
+		panic(err) // specs are plain data
+	}
+	return string(data)
 }
 
 func (r Resource) UnitName() string { return UnitName(r.Project, r.Kind, r.Name) }
@@ -150,6 +165,7 @@ func FromConfig(c *config.Config) []Resource {
 			RootSSHKeys: v.Inject.RootSSHKeys,
 
 			ConsoleAutologin: v.Inject.ConsoleAutologin,
+			RebootOnPanic:    v.Inject.RebootOnPanic,
 		}
 		if len(v.Networks) > 0 {
 			spec.Network = v.Networks[0]

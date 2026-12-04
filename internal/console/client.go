@@ -14,6 +14,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// ErrNotRunning is returned by Attach when the VM has no console to attach to.
+var ErrNotRunning = errors.New("no console: the VM is not running")
+
 // Attach connects in and out to the console served at socket until the
 // detach key is typed, in ends, or the VM goes away. When in is a terminal
 // it is put in raw mode for the session, so every key reaches the guest.
@@ -21,7 +24,7 @@ func Attach(socket string, in *os.File, out io.Writer) error {
 	conn, err := net.Dial("unix", socket)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return errors.New("no console: the VM is not running")
+			return ErrNotRunning
 		}
 		return err
 	}

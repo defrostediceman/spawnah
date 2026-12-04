@@ -6,12 +6,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/defrostediceman/spawnah/internal/config"
+	"github.com/defrostediceman/spawnah/internal/hint"
 	"github.com/defrostediceman/spawnah/internal/plan"
 	"github.com/defrostediceman/spawnah/internal/resource"
 	"github.com/defrostediceman/spawnah/internal/unit"
@@ -115,12 +118,12 @@ func TestPlanLifecycle(t *testing.T) {
 	}
 
 	f.writeSpec(strings.Replace(spec, `memory = "4G"`, `memory = "8G"`, 1))
-	if code, out := f.plan(); code != exitChanges || !strings.Contains(out, "~ vm.web") || !strings.Contains(out, "1 to update") {
+	if code, out := f.plan(); code != exitChanges || !strings.Contains(out, "~ vm.web  update: memory (") || !strings.Contains(out, "1 to update") {
 		t.Fatalf("memory change: code %d\n%s", code, out)
 	}
 
 	f.writeSpec(strings.Replace(spec, `memory = "4G"`, `disk = "40G"`, 1))
-	if code, out := f.plan(); code != exitChanges || !strings.Contains(out, "-/+ vm.web") {
+	if code, out := f.plan(); code != exitChanges || !strings.Contains(out, "-/+ vm.web  replace: disk, memory (") {
 		t.Fatalf("disk change: code %d\n%s", code, out)
 	}
 
@@ -176,12 +179,96 @@ func TestChangingCommandsNeedRoot(t *testing.T) {
 	}
 }
 
+func TestUpRefusesAnEmptySpec(t *testing.T) {
+	f := newFixture(t)
+	f.env.root = true
+	f.install()
+	f.writeSpec("project = \"lab\"\n")
+	f.out.Reset()
+	code := run(f.env, []string{"up", "-y", "-f", f.specPath})
+	out := f.out.String()
+	if code != exitError || !strings.Contains(out, "defines no resources") || !strings.Contains(out, "hint: to remove them, run: spawnah destroy") {
+		t.Errorf("code %d\n%s", code, out)
+	}
+	if left, _ := os.ReadDir(f.env.unitDir); len(left) != 2 {
+		t.Errorf("units after a refused up: %d", len(left))
+	}
+}
+
+func TestFail(t *testing.T) {
+	f := newFixture(t)
+	failed := &commandError{name: "podman", action: "pull", err: errors.New("exit status 125"), output: "Error: manifest unknown\nsecond line"}
+
+	f.env.fail(fmt.Errorf("vm.web: %w", failed))
+	want := "spawnah: vm.web: podman pull: exit status 125\nhint: run again with -v to see what podman said\n"
+	if got := f.out.String(); got != want {
+		t.Errorf("no hint, not verbose:\n%s", got)
+	}
+
+	f.out.Reset()
+	f.env.fail(hint.Wrap(failed, "check the image name"))
+	if got := f.out.String(); strings.Contains(got, "manifest unknown") || !strings.HasSuffix(got, "hint: check the image name\n") {
+		t.Errorf("hinted, not verbose:\n%s", got)
+	}
+
+	f.out.Reset()
+	f.env.verbose = true
+	f.env.fail(hint.Wrap(failed, "check the image name"))
+	want = "spawnah: podman pull: exit status 125\n  Error: manifest unknown\n  second line\nhint: check the image name\n"
+	if got := f.out.String(); got != want {
+		t.Errorf("verbose:\n%s", got)
+	}
+
+	f.out.Reset()
+	f.env.fail(errors.New("plain"))
+	if got := f.out.String(); got != "spawnah: plain\n" {
+		t.Errorf("plain error:\n%s", got)
+	}
+}
+
+func TestMissingSpecHasAHint(t *testing.T) {
+	f := newFixture(t)
+	f.out.Reset()
+	run(f.env, []string{"plan", "-f", filepath.Join(f.dir, "nope.toml")})
+	if !strings.Contains(f.out.String(), "hint: name the spec file with -f FILE") {
+		t.Errorf("got:\n%s", f.out)
+	}
+}
+
+func TestCheck(t *testing.T) {
+	f := newFixture(t)
+	f.env.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		switch {
+		case name == "systemd-vmspawn" && args[0] == "--version":
+			return []byte("systemd 262 (262.1)\n+PAM\n"), nil
+		case name == "systemd-vmspawn":
+			return []byte("/usr/share/qemu/firmware/50-edk2-ovmf-nosb.json\n"), nil
+		}
+		return nil, errors.New("not found")
+	}
+	code := cmdCheck(f.env)
+	out := f.out.String()
+	if code != exitError {
+		t.Errorf("code %d with podman missing", code)
+	}
+	for _, want := range []string{
+		"ok       systemd-vmspawn       systemd 262 (262.1)",
+		"ok       uefi firmware         1 firmware definitions",
+		"failed   podman                not found",
+		"missing  secure boot firmware  no firmware with enrolled keys",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
+
 func TestConsoleArguments(t *testing.T) {
 	f := newFixture(t)
 	f.env.root = true
 	for args, want := range map[string]string{
 		"console":      "usage: spawnah console",
-		"console nope": `no vm "nope" in the spec`,
+		"console nope": "no vm \"nope\" in the spec\nhint: the spec's vms are: web",
 		"console web":  "console needs a terminal",
 	} {
 		f.out.Reset()

@@ -119,3 +119,43 @@ func TestRender(t *testing.T) {
 		}
 	}
 }
+
+func TestChanges(t *testing.T) {
+	old := `{"machine":"lab-web","image":"os:1","cpus":1,"memory":1,"disk":10,"network":"lan","bridge":"sp-a","tpm":false,"secure_boot":false,"root_ssh_keys":["k1"]}`
+	cases := map[string]struct {
+		new  string
+		want string
+	}{
+		"one setting":      {strings.Replace(old, `"memory":1`, `"memory":2`, 1), "memory"},
+		"several, sorted":  {strings.NewReplacer(`"cpus":1`, `"cpus":4`, `"tpm":false`, `"tpm":true`).Replace(old), "cpus, tpm"},
+		"list":             {strings.Replace(old, `["k1"]`, `["k1","k2"]`, 1), "root_ssh_keys"},
+		"setting added":    {strings.Replace(old, `"tpm":false`, `"tpm":false,"hostname":"web"`, 1), "hostname"},
+		"setting removed":  {strings.Replace(old, `,"root_ssh_keys":["k1"]`, ``, 1), "root_ssh_keys"},
+		"derived only":     {strings.Replace(old, `"bridge":"sp-a"`, `"bridge":"sp-b"`, 1), ""},
+		"network & bridge": {strings.NewReplacer(`"network":"lan"`, `"network":"dmz"`, `"sp-a"`, `"sp-b"`).Replace(old), "network"},
+		"same":             {old, ""},
+	}
+	for name, c := range cases {
+		if got := strings.Join(changes(c.new, old), ", "); got != c.want {
+			t.Errorf("%s: got %q, want %q", name, got, c.want)
+		}
+	}
+	if got := changes(old, ""); got != nil {
+		t.Errorf("unit with no recorded spec: %v", got)
+	}
+}
+
+func TestRenderSaysWhy(t *testing.T) {
+	d := vm("web", "h2", "disk")
+	e := have(vm("web", "h1", "disk"))
+	var buf bytes.Buffer
+	Render(&buf, []Action{{Op: Update, Desired: &d, Existing: &e, Changes: []string{"cpus", "memory"}}})
+	if !strings.Contains(buf.String(), "update: cpus, memory (restarts the vm, disk kept)") {
+		t.Errorf("got:\n%s", buf.String())
+	}
+	buf.Reset()
+	Render(&buf, []Action{{Op: Update, Desired: &d, Existing: &e}})
+	if !strings.Contains(buf.String(), "update: rendered differently by this version of spawnah") {
+		t.Errorf("got:\n%s", buf.String())
+	}
+}
