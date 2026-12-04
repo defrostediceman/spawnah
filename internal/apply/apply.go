@@ -167,7 +167,25 @@ func checkCredentials(v *resource.VM) error {
 				"create it, or take the credential out of the spec")
 		}
 	}
+	// A command that is not there fails the VM's every start; said here, it
+	// is said before the VM that runs now is stopped.
+	for _, name := range sortedNames(v.CredentialCommands) {
+		prog := v.CredentialCommands[name][0]
+		if info, err := os.Stat(prog); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+			return hint.Wrap(fmt.Errorf("credential %q: %s is not a program that can be run", name, prog),
+				"check the path in inject.credential_commands")
+		}
+	}
 	return nil
+}
+
+func sortedNames[V any](m map[string]V) []string {
+	names := make([]string, 0, len(m))
+	for name := range m {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // prepareVM makes sure the VM's disk exists and its credential files match

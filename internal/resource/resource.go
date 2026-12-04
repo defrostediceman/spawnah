@@ -87,6 +87,9 @@ type VM struct {
 	// Credentials maps a credential's name to the host file it is loaded
 	// from at each start. Values never appear here.
 	Credentials map[string]string `json:"credentials,omitempty"`
+	// CredentialCommands maps a credential's name to the command whose
+	// output is its value, run before each start.
+	CredentialCommands map[string][]string `json:"credential_commands,omitempty"`
 }
 
 // ID is how a resource is addressed in plans, such as "vm.web".
@@ -194,11 +197,12 @@ func FromConfig(c *config.Config) []Resource {
 			Hostname:    v.Inject.Hostname,
 			RootSSHKeys: v.Inject.RootSSHKeys,
 
-			ConsoleAutologin: v.Inject.ConsoleAutologin,
-			RebootOnPanic:    v.Inject.RebootOnPanic,
-			Ephemeral:        v.Ephemeral,
-			Data:             uint64(v.Data),
-			Credentials:      v.Inject.Credentials,
+			ConsoleAutologin:   v.Inject.ConsoleAutologin,
+			RebootOnPanic:      v.Inject.RebootOnPanic,
+			Ephemeral:          v.Ephemeral,
+			Data:               uint64(v.Data),
+			Credentials:        v.Inject.Credentials,
+			CredentialCommands: v.Inject.CredentialCommands,
 		}
 		if len(v.Networks) > 0 {
 			spec.Network = v.Networks[0]

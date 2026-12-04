@@ -47,7 +47,7 @@ Accepted. Not built yet unless marked. All fit the scope: they are things vmspaw
 | bootc install options: filesystem, composefs, boot loader, kernel arguments | Arguments to `bootc install` |
 | A moved image tag is noticed | Resolve the digest at plan time and show the rebuild as a plan line |
 | A VM joins a bridge the host owns | The VM's tap is attached to a named bridge. spawnah serves no DHCP on it, adds no firewall rules for it and never deletes it. Hosts have other tools on them, and spawnah has to coexist |
-| A credential whose value comes from a host command, run before each boot | For single-use tokens. The command's output becomes that one credential; it is not a general hook |
+| A credential whose value comes from a host command, run before each start (built) | For single-use tokens. The command's output becomes that one credential; it is not a general hook |
 
 ### Later
 
