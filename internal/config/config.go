@@ -31,7 +31,11 @@ const (
 const maxMachineLen = 12
 
 type Config struct {
-	Project  string             `toml:"project"`
+	Project string `toml:"project"`
+	// AuthFile is a registry login file, in podman's format, for pulling the
+	// spec's images. Load makes the path absolute. It is how images are
+	// fetched, not part of any resource: changing it changes no VM.
+	AuthFile string             `toml:"auth_file"`
 	Networks map[string]Network `toml:"network"`
 	VMs      map[string]VM      `toml:"vm"`
 }
@@ -131,6 +135,14 @@ func Parse(data, baseDir string) (*Config, error) {
 	// Projects keep their data beside the disk cache, which has this name.
 	if c.Project == "images" {
 		errs = append(errs, errors.New(`project "images": the name is reserved`))
+	}
+
+	if c.AuthFile != "" {
+		path, err := resolveAuthFile(c.AuthFile, baseDir)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("auth_file: %w", err))
+		}
+		c.AuthFile = path
 	}
 
 	for _, name := range sortedKeys(c.Networks) {
@@ -395,6 +407,20 @@ func addressClashes(vms map[string]VM) []error {
 		ips[key] = name
 	}
 	return errs
+}
+
+// resolveAuthFile returns the absolute path of a registry login file. Whether
+// it is there is for the pull to find out: a login file that has gone must not
+// stop `down` or `destroy`, which pull nothing.
+func resolveAuthFile(entry, baseDir string) (string, error) {
+	path, err := expandHome(entry)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(baseDir, path)
+	}
+	return filepath.Abs(path)
 }
 
 // resolveKey returns a literal public key as is, or reads it from a path.

@@ -67,6 +67,7 @@ reboot ten seconds after a panic instead.
 | Key | Default | What |
 |---|---|---|
 | `project` | required | Scopes everything the spec creates. Letters and digits, starting with a letter |
+| `auth_file` | none | A registry login file for pulling private images. See images, below |
 | `network.NAME.mode` | `nat` | `nat`: guests reach the outside through the host. `isolated`: guests reach each other only |
 | `network.NAME.subnet` | required | An IPv4 network from /16 to /29. The host takes the first address |
 | `vm.NAME.image` | required | A bootc container image |
@@ -105,6 +106,23 @@ reboot ten seconds after a panic instead.
 `up` runs the image's own `bootc` as root on the host, with full privileges,
 to install it to a disk. Use only images you would run as root, and name them
 by digest (`image@sha256:...`) if the tag is not yours to control.
+
+A private image needs a login for its registry. Root does not see a login made
+by your own `podman login`, so write one to a file that stays and name it in
+the spec:
+
+```sh
+sudo podman login --authfile /etc/spawnah/auth.json registry.example
+```
+
+```toml
+auth_file = "/etc/spawnah/auth.json"
+```
+
+A relative path is taken from the spec's directory. spawnah passes the path to
+podman when it pulls and never reads the file. Changing `auth_file` changes no
+VM. The guest gets no login from it: an image that updates itself from a
+private registry needs its own.
 
 ## Credentials
 

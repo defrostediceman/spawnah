@@ -220,9 +220,12 @@ func discover(ctx context.Context, e env, project string) ([]host.Existing, erro
 	return existing, nil
 }
 
-func (e env) applier() *apply.Applier {
+func (e env) applier(cfg *config.Config) *apply.Applier {
 	logf := func(format string, a ...any) { fmt.Fprintf(e.stdout, format+"\n", a...) }
-	builder := &image.Builder{Run: e.run, CacheDir: filepath.Join(resource.DataDir, "images"), Logf: logf}
+	builder := &image.Builder{
+		Run: e.run, CacheDir: filepath.Join(resource.DataDir, "images"),
+		AuthFile: cfg.AuthFile, Logf: logf,
+	}
 	return &apply.Applier{
 		Systemd: e.systemd,
 		Base:    builder.Base,
@@ -272,7 +275,7 @@ func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error
 		return exitError, errNotConfirmed
 	}
 	fmt.Fprintln(e.stdout)
-	if err := e.applier().Apply(ctx, actions); err != nil {
+	if err := e.applier(cfg).Apply(ctx, actions); err != nil {
 		return exitError, err
 	}
 	fmt.Fprintln(e.stdout, "\nDone.")
@@ -284,7 +287,7 @@ func cmdDown(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 	if err != nil {
 		return exitError, err
 	}
-	if err := e.applier().Down(ctx, existing); err != nil {
+	if err := e.applier(cfg).Down(ctx, existing); err != nil {
 		return exitError, err
 	}
 	return exitOK, nil
@@ -303,7 +306,7 @@ func cmdDestroy(ctx context.Context, e env, cfg *config.Config, yes bool) (int, 
 		}
 		fmt.Fprintln(e.stdout)
 	}
-	a := e.applier()
+	a := e.applier(cfg)
 	if err := a.Apply(ctx, actions); err != nil {
 		return exitError, err
 	}

@@ -135,6 +135,18 @@ func TestMachineNameLength(t *testing.T) {
 	}
 }
 
+func TestAuthFile(t *testing.T) {
+	// The file need not be there: only a pull needs it.
+	c, err := Parse(`project="lab"`+"\nauth_file=\"auth.json\"\n", ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wd, _ := os.Getwd()
+	if c.AuthFile != filepath.Join(wd, "auth.json") {
+		t.Errorf("auth_file = %q", c.AuthFile)
+	}
+}
+
 func TestCredentialPaths(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "token"), []byte("secret"), 0o600); err != nil {
