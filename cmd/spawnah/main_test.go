@@ -412,6 +412,21 @@ func TestCredRun(t *testing.T) {
 		t.Errorf("mode = %v", info.Mode().Perm())
 	}
 
+	// The command gets what --env adds, over what it would have inherited,
+	// and one given twice is the later.
+	t.Setenv("TOKEN_HOME", "/inherited")
+	stderr.Reset()
+	if code := cmdInternal(env{stderr: &stderr}, []string{"cred-run", "--out", out, "--env", "TOKEN_HOME=/x", "--env", "TOKEN_HOME=/srv/t k",
+		"--", "/bin/sh", "-c", `echo "home=$TOKEN_HOME"`}); code != exitOK {
+		t.Fatalf("code %d: %s", code, stderr.String())
+	}
+	if data, _ := os.ReadFile(out); string(data) != "home=/srv/t k" {
+		t.Errorf("credential = %q", data)
+	}
+	if code := run("/bin/sh", "-c", "echo token-1"); code != exitOK {
+		t.Fatal(stderr.String())
+	}
+
 	// A command that fails, prints nothing, prints too much or does not
 	// finish fails the start and writes no value.
 	for name, args := range map[string][]string{

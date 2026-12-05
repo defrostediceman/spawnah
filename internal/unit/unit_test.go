@@ -235,13 +235,18 @@ func TestCredentialCommandUnit(t *testing.T) {
 image = "x"
 [vm.job.inject.credential_commands]
 "runner.token" = ["/usr/local/bin/mint", "--scope", "a b", "50%"]
+"z.other" = ["/usr/local/bin/other"]
+[vm.job.inject.credential_env]
+HOME = "/var/lib/mint home"
+GH_CONFIG_DIR = "/etc/gh"
 `, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	content := Render(resource.FromConfig(c)[0], opts(t)).Content
 	wantAll(t, "command", content,
-		`ExecStartPre=/usr/local/bin/spawnah internal cred-run --out /run/spawnah/lab-job/cred-runner.token -- /usr/local/bin/mint --scope "a b" 50%%`+"\n",
+		`ExecStartPre=/usr/local/bin/spawnah internal cred-run --env GH_CONFIG_DIR=/etc/gh --env "HOME=/var/lib/mint home" --out /run/spawnah/lab-job/cred-runner.token -- /usr/local/bin/mint --scope "a b" 50%%`+"\n",
+		`ExecStartPre=/usr/local/bin/spawnah internal cred-run --env GH_CONFIG_DIR=/etc/gh --env "HOME=/var/lib/mint home" --out /run/spawnah/lab-job/cred-z.other -- /usr/local/bin/other`+"\n",
 		" --load-credential=runner.token:/run/spawnah/lab-job/cred-runner.token",
 		"[Unit]\nDescription=spawnah vm lab/job\nStartLimitIntervalSec=600\nStartLimitBurst=60\n",
 		"Restart=on-failure\nRestartSec=5\n")
