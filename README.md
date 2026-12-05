@@ -74,9 +74,10 @@ reboot ten seconds after a panic instead.
 | `vm.NAME.cpus` | `1` | |
 | `vm.NAME.memory` | `2G` | At least 256M |
 | `vm.NAME.disk` | `10G` | At least 4G |
+| `vm.NAME.bridge` | none | A bridge the host already has, instead of `networks`. See networks, below |
 | `vm.NAME.networks` | none | At most one network from the spec |
 | `vm.NAME.mac` | derived from the names | The network card's MAC address. The same on every start either way |
-| `vm.NAME.ip` | from the pool | An address on the VM's network that is kept for it |
+| `vm.NAME.ip` | from the pool | An address on the VM's network that is kept for it. Not with `bridge` |
 | `vm.NAME.tpm` | `false` | A virtual TPM whose state is kept with the disk |
 | `vm.NAME.secure_boot` | `false` | Boot with Secure Boot enforced, using the firmware's vendor keys |
 | `vm.NAME.ephemeral` | `false` | What the guest writes is thrown away at every stop. See ephemeral VMs, below |
@@ -103,6 +104,27 @@ reboot ten seconds after a panic instead.
   keeps using it until it next renews, up to half an hour, unless restarted.
 - A subnet must not overlap any other network the host is on, another
   project's included.
+
+A VM can join a network the host already has instead, by naming its bridge:
+
+```toml
+[vm.agent]
+image  = "quay.io/fedora/fedora-bootc:45"
+bridge = "br0"
+```
+
+- spawnah attaches the VM to the bridge and does nothing else to it: no
+  addresses, no firewall rules, and it never removes it. Whatever serves that
+  network gives the VM its address.
+- The bridge must exist when `up` runs. When the VM starts, at boot for
+  instance, it waits 30 seconds for the bridge and is then tried again a few
+  times before it is left stopped.
+- A bridge that is removed and made again while the VM runs, as restarting
+  its connection in NetworkManager does, leaves the VM cut off until it is
+  restarted.
+- The VM's MAC address is the same on every start, so an address can be
+  reserved for it where that network's addresses come from. `status` shows
+  it, and `mac` sets it. Left to spawnah it differs from host to host.
 
 ## Images
 
@@ -244,9 +266,10 @@ root can write, such as `/usr/local/bin`: its units call back into it as root.
 ## Limits
 
 - A VM joins at most one network.
-- For a VM on a network, the project and VM names together are at most 11
+- For a VM with a network card, the project and VM names together are at most 11
   characters.
-- IPv4 only. IPv6 is turned off on spawnah's bridges.
+- IPv4 only. IPv6 is turned off on spawnah's bridges. A bridge of the host's
+  is left as the host has it.
 - A VM's console passes on whatever the guest prints, terminal control
   sequences included.
 - If something else flushes the host's whole nftables ruleset, a network's
