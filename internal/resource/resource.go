@@ -55,6 +55,10 @@ type Resource struct {
 	// last looked up, if it could be. It is in no hash: a plan compares it
 	// with the one recorded when the VM's disk was built.
 	ImageDigest string
+	// Base (VMs only) names the cached disk the VM's own was copied from, so
+	// that pruning the cache can tell which disks are still some VM's. In no
+	// hash: it is a record of what was done, not part of what is asked for.
+	Base string
 
 	Network *Network
 	VM      *VM

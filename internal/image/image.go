@@ -10,12 +10,17 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
+	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -29,10 +34,10 @@ const Filesystem = "xfs"
 // Options are what `bootc install` is asked for beyond its defaults. The
 // zero value is the default install.
 type Options struct {
-	Filesystem string
-	Bootloader string
-	Composefs  bool
-	KernelArgs []string
+	Filesystem string   `json:"filesystem,omitempty"`
+	Bootloader string   `json:"bootloader,omitempty"`
+	Composefs  bool     `json:"composefs,omitempty"`
+	KernelArgs []string `json:"kernel_args,omitempty"`
 }
 
 func (o Options) filesystem() string {
@@ -106,6 +111,13 @@ func (b *Builder) Base(ctx context.Context, image string, size uint64, opts Opti
 
 	base := filepath.Join(b.CacheDir, cacheKey(digest, size, opts)+".raw")
 	if _, err := os.Stat(base); err == nil {
+		// A disk from before notes were written gets its note now, while
+		// what it was built from is known.
+		if _, err := os.Stat(notePath(base)); errors.Is(err, os.ErrNotExist) {
+			if err := writeNote(base, image, digest, opts); err != nil {
+				return "", err
+			}
+		}
 		b.Logf("using cached disk for %s", digest)
 		return base, nil
 	}
@@ -129,10 +141,165 @@ func (b *Builder) Base(ctx context.Context, image string, size uint64, opts Opti
 	if _, err := b.Run(ctx, "podman", installArgs(image, work, opts)...); err != nil {
 		return "", fmt.Errorf("bootc install of %s: %w", image, err)
 	}
+	// What the disk was built from goes beside it first, so a listing can
+	// say what each disk is. A disk with no such note is one from before
+	// they were written, and is listed without.
+	if err := writeNote(base, image, digest, opts); err != nil {
+		return "", err
+	}
 	if err := os.Rename(disk, base); err != nil {
 		return "", err
 	}
 	return base, nil
+}
+
+// Cached is one base disk in the cache.
+type Cached struct {
+	// Name is what a VM's unit records of the disk it was copied from.
+	Name    string  `json:"-"`
+	Image   string  `json:"image"`
+	Digest  string  `json:"digest"`
+	Options Options `json:"options"`
+	Size    uint64  `json:"-"`
+	// OnDisk is the space the file takes, which for a sparse disk is far
+	// less than Size.
+	OnDisk uint64    `json:"-"`
+	Built  time.Time `json:"-"`
+}
+
+// Name is the name of the cached disk at path.
+func Name(path string) string { return strings.TrimSuffix(filepath.Base(path), ".raw") }
+
+func notePath(disk string) string { return strings.TrimSuffix(disk, ".raw") + ".json" }
+
+func writeNote(disk, image, digest string, opts Options) error {
+	note, err := json.Marshal(Cached{Image: image, Digest: digest, Options: opts})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(notePath(disk), note, 0o600)
+}
+
+// nameRe is what cacheKey makes. Nothing else in the cache directory is a
+// cached disk, whatever it is called: a file someone left there is not
+// listed, and so never pruned.
+var nameRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// List returns the disks in the cache, oldest first. A cache that does not
+// exist yet is an empty one.
+func List(cacheDir string) ([]Cached, error) {
+	paths, err := filepath.Glob(filepath.Join(cacheDir, "*.raw"))
+	if err != nil {
+		return nil, err
+	}
+	var out []Cached
+	for _, p := range paths {
+		info, err := os.Lstat(p)
+		if errors.Is(err, os.ErrNotExist) {
+			continue // removed since the directory was read
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() || !nameRe.MatchString(Name(p)) {
+			continue
+		}
+		c := Cached{}
+		if note, err := os.ReadFile(notePath(p)); err == nil {
+			_ = json.Unmarshal(note, &c) // a note that cannot be read is no note
+		}
+		c.Name, c.Built = Name(p), info.ModTime()
+		c.Size = uint64(info.Size()) //nolint:gosec // a file's size is not negative
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			c.OnDisk = uint64(st.Blocks) * 512 //nolint:gosec // nor is its block count
+		}
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].Built.Equal(out[j].Built) {
+			return out[i].Built.Before(out[j].Built)
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out, nil
+}
+
+// ErrBusy is Lock's answer when the cache is in use the other way.
+var ErrBusy = errors.New("the disk cache is in use")
+
+// Lock keeps an `up` and a prune out of each other's way. An `up` holds it
+// shared from before it asks for a base disk until the unit that records the
+// disk is written; without it a prune in between would remove a disk that is
+// about to be copied, or was just built for a VM that is down waiting for
+// it. A prune asks for it alone and does not wait.
+func Lock(cacheDir string, exclusive bool) (unlock func(), err error) {
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(cacheDir, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	how := syscall.LOCK_SH
+	if exclusive {
+		how = syscall.LOCK_EX | syscall.LOCK_NB
+	}
+	if err := syscall.Flock(int(f.Fd()), how); err != nil { //nolint:gosec // a descriptor fits an int
+		_ = f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, ErrBusy
+		}
+		return nil, err
+	}
+	return func() { _ = f.Close() }, nil
+}
+
+// Leftovers removes what builds that were killed left in the cache: their
+// work directories, each of which can hold a whole disk, and notes whose
+// disk never arrived. Call it holding the cache alone, when no build can be
+// running. It returns how many things it removed.
+func Leftovers(cacheDir string) (int, error) {
+	n := 0
+	work, err := filepath.Glob(filepath.Join(cacheDir, ".build-*"))
+	if err != nil {
+		return 0, err
+	}
+	for _, w := range work {
+		if err := os.RemoveAll(w); err != nil {
+			return n, err
+		}
+		n++
+	}
+	notes, err := filepath.Glob(filepath.Join(cacheDir, "*.json"))
+	if err != nil {
+		return n, err
+	}
+	for _, note := range notes {
+		name := strings.TrimSuffix(filepath.Base(note), ".json")
+		if !nameRe.MatchString(name) {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(cacheDir, name+".raw")); errors.Is(err, os.ErrNotExist) {
+			if err := os.Remove(note); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return n, err
+			}
+			n++
+		}
+	}
+	return n, nil
+}
+
+// Remove deletes a cached disk and its note. A VM made from it is not
+// touched: it has a copy of its own.
+func Remove(cacheDir, name string) error {
+	disk := filepath.Join(cacheDir, name+".raw")
+	if err := os.Remove(disk); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.Remove(notePath(disk)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func cacheKey(digest string, size uint64, opts Options) string {

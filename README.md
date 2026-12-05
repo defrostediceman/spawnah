@@ -20,6 +20,7 @@ spawnah up      -f examples/lab.toml   # make the host match the spec
 spawnah status  -f examples/lab.toml   # state and addresses
 spawnah console -f examples/lab.toml web   # the VM's console
 spawnah check                          # does this host have what spawnah needs?
+spawnah images                         # the disks kept for making VMs; "images prune" removes unused ones
 spawnah down    -f examples/lab.toml   # stop everything, keep disks
 spawnah destroy -f examples/lab.toml   # remove everything, disks included
 ```
@@ -171,6 +172,27 @@ VM whose disk was built from something else is planned as a replace:
   asked, with the login `auth_file` holds for it as a user and password.
   podman's own registry settings, mirrors and credential helpers included,
   are not read.
+
+The disk built from an image is kept, so the next VM from the same image,
+size and install options is a copy and not a build. `destroy` leaves these
+disks where they are. `sudo spawnah images` lists them with what each was
+built from and the VMs, of any project, that were copied from it:
+
+```
+DISK                              IMAGE                           SIZE  ON DISK  BUILT             VMS
+db5a09b7846dfcbdef38edcb1a6cd0ad  quay.io/fedora/fedora-bootc:45  10G   2.0G     2026-12-05 10:35  lab/web
+```
+
+`sudo spawnah images prune` removes the ones no VM on the host was copied
+from, and what builds that were killed left behind. A VM is never affected:
+its disk is its own copy. Removing a disk only costs a build the next time
+something needs it.
+
+- A VM made before spawnah recorded where a VM's disk came from is named in
+  the output, and the disk it was copied from counts as unused.
+- `prune` does not run while an `up` is running, and says so.
+- Only the disks spawnah built are listed or removed. Anything else in the
+  directory is left alone.
 
 A private image needs a login for its registry. Root does not see a login made
 by your own `podman login`, so write one to a file that stays and name it in

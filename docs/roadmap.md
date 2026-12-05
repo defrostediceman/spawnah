@@ -49,6 +49,18 @@ Accepted. Not built yet unless marked. All fit the scope: they are things vmspaw
 | A VM joins a bridge the host owns (built) | The VM's tap is attached to a named bridge. spawnah serves no DHCP on it, adds no firewall rules for it and never deletes it. Hosts have other tools on them, and spawnah has to coexist |
 | A credential whose value comes from a host command, run before each start (built) | For single-use tokens. The command's output becomes that one credential; it is not a general hook |
 
+### After the first workload ran
+
+From the same operators, once their runners were on spawnah.
+
+| Item | State |
+|---|---|
+| Listing and pruning cached base disks | Built. `spawnah images` and `spawnah images prune`. Which disks are in use is read from the VMs' units |
+| Environment variables for a credential command | Accepted. A token minter needs `HOME` and the like, and a wrapper script for that alone is a trap |
+| `status` shows a VM's restart count and its last credential-command failure | Accepted. The first thing looked for when a runner stalls |
+| Longer project and VM names for a VM on a network | Later. The limit is the tap's name, which vmspawn derives from the machine's |
+| A serial number on the data disk | Later. vmspawn's `--bind-volume` gives none; a filesystem label works today |
+
 ### Later
 
 In scope, not needed yet.
@@ -57,7 +69,6 @@ In scope, not needed yet.
 |---|---|
 | Several networks per VM | vmspawn makes one tap per VM today |
 | DHCP classless static routes; forwarding without masquerade | Small additions to the DHCP server and the firewall table |
-| Pruning cached base disks | Must count every user of a disk by asking the units, never by inferring from files |
 | Per-VM address protection on a network | Rules that tie each VM's tap to its MAC and leased address, so one guest cannot take another's |
 | Reattaching a VM when the host's bridge is made again | Binding the VM's unit to the bridge's device unit would restart it; untested |
 | A limit on how much an ephemeral VM may write | Its throwaway layer grows with the guest's writes, up to the disk's size |

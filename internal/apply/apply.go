@@ -101,8 +101,22 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 		// A VM whose disk has gone, after a replace that failed part-way
 		// for instance, gets a new one.
 		if act.Desired.Kind == resource.KindVM {
-			if err := a.prepareVM(ctx, *act.Desired, act.Desired.ImageDigest != ""); err != nil {
+			from, err := a.prepareVM(ctx, *act.Desired, act.Desired.ImageDigest != "")
+			if err != nil {
 				return err
+			}
+			// A new disk is a new record of what it was made from; the unit
+			// is otherwise as it was, so nothing needs restarting for it.
+			if from != "" {
+				r := *act.Desired
+				r.Base = from
+				f := unit.Render(r, a.Unit)
+				if err := writeFile(f.Path, f.Content, 0o644); err != nil {
+					return err
+				}
+				if err := a.Systemd.DaemonReload(ctx); err != nil {
+					return err
+				}
 			}
 		}
 		return a.start(ctx, act.Desired.UnitName(), false)
@@ -146,8 +160,17 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 		r.ImageDigest = act.Existing.ImageDigest
 	}
 	if r.Kind == resource.KindVM {
-		if err := a.prepareVM(ctx, r, act.Desired.ImageDigest != ""); err != nil {
+		// Which cached disk the VM's own came from is recorded likewise: the
+		// one just copied, or for a disk that is kept the one on record.
+		if act.Existing != nil {
+			r.Base = act.Existing.Base
+		}
+		from, err := a.prepareVM(ctx, r, act.Desired.ImageDigest != "")
+		if err != nil {
 			return err
+		}
+		if from != "" {
+			r.Base = from
 		}
 	}
 	f := unit.Render(r, a.Unit)
@@ -212,26 +235,35 @@ func sortedNames[V any](m map[string]V) []string {
 
 // prepareVM makes sure the VM's disk exists and its credential files match
 // the spec. An existing disk is never touched.
-func (a *Applier) prepareVM(ctx context.Context, r resource.Resource, lookedUp bool) error {
+//
+// It returns the name of the cached disk a new disk was copied from, and
+// nothing when the VM's disk was already there.
+func (a *Applier) prepareVM(ctx context.Context, r resource.Resource, lookedUp bool) (string, error) {
 	dir := a.path(resource.VMDir(r.Project, r.Name))
 	disk := filepath.Join(dir, "disk.raw")
+	from := ""
 	if _, err := os.Stat(disk); errors.Is(err, os.ErrNotExist) {
 		// The base disk first: if the image cannot be had, nothing of the
 		// VM has been created yet.
 		base, err := a.Base(ctx, r.VM, lookedUp)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return err
+			return "", err
 		}
 		if err := image.Clone(base, disk); err != nil {
-			return fmt.Errorf("cloning disk: %w", err)
+			return "", fmt.Errorf("cloning disk: %w", err)
 		}
+		from = image.Name(base)
 	} else if err != nil {
-		return err
+		return "", err
 	}
+	return from, a.prepareFiles(r, dir)
+}
 
+// prepareFiles is the part of prepareVM that is done at every apply.
+func (a *Applier) prepareFiles(r resource.Resource, dir string) error {
 	if err := a.prepareData(r); err != nil {
 		return err
 	}
