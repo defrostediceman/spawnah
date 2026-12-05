@@ -958,3 +958,59 @@ func TestDropSuperseded(t *testing.T) {
 		t.Errorf("nothing said: %s", f.out.String())
 	}
 }
+
+// An encrypted login file is decrypted for a plan and gone afterwards. One
+// that cannot be decrypted does not stop a plan, which says what it could
+// not check, and does stop an `up`.
+func TestEncryptedAuthFile(t *testing.T) {
+	f := newFixture(t)
+	f.install()
+	f.env.tmpDir = t.TempDir()
+	f.writeSpec("auth_file = \"/etc/spawnah/auth.cred\"\n" + spec)
+	var plainPath, plainContent string
+	f.env.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if name != "systemd-creds" || strings.Join(args, " ") != "decrypt --no-ask-password --name= /etc/spawnah/auth.cred -" {
+			t.Errorf("ran %s %q", name, args)
+		}
+		return []byte(`{"auths":{}}`), nil
+	}
+	f.env.digest = func(_ context.Context, _, authFile string) (string, error) {
+		plainPath = authFile
+		data, err := os.ReadFile(authFile)
+		plainContent = string(data)
+		return "", err
+	}
+	if code, out := f.plan(); code != exitOK {
+		t.Fatalf("code %d\n%s", code, out)
+	}
+	if filepath.Dir(plainPath) != f.env.tmpDir || plainContent != `{"auths":{}}` {
+		t.Errorf("the lookup was given %q holding %q", plainPath, plainContent)
+	}
+	if left, _ := filepath.Glob(filepath.Join(f.env.tmpDir, "*")); len(left) != 0 {
+		t.Errorf("the plain copy outlived the command: %v", left)
+	}
+
+	f.env.run = func(context.Context, string, ...string) ([]byte, error) { return nil, errors.New("no key") }
+	f.env.digest = func(context.Context, string, string) (string, error) { return "sha256:x", nil }
+	code, out := f.plan()
+	if code != exitOK || !strings.Contains(out, "could not be decrypted") || !strings.Contains(out, "could not be checked") {
+		t.Errorf("plan, undecryptable: code %d\n%s", code, out)
+	}
+	f.env.root = true
+	f.out.Reset()
+	if code := run(f.env, []string{"up", "-y", "-f", f.specPath}); code != exitError || !strings.Contains(f.out.String(), "could not be decrypted") || !strings.Contains(f.out.String(), "encrypt it again") {
+		t.Errorf("up, undecryptable: code %d\n%s", code, f.out.String())
+	}
+}
+
+// A start that systemd refused because it could not set up the unit's
+// credentials is told apart from a command that failed.
+func TestParseHealthSeesUndecryptableCredentials(t *testing.T) {
+	shown := "NRestarts=4\n" +
+		"ExecStartPre={ path=/usr/local/bin/spawnah ; argv[]=/usr/local/bin/spawnah internal cred-wait --state /x ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=exited ; status=243 }\n" +
+		"ExecStartPre={ path=/usr/local/bin/spawnah ; argv[]=/usr/local/bin/spawnah internal cred-run --out /run/spawnah/lab-web/cred-t -- /bin/true ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\n"
+	n, failed := parseHealth(shown)
+	if n != 4 || len(failed) != 1 || failed[0].index != -1 || !strings.Contains(failed[0].how, "could not be decrypted") {
+		t.Errorf("%d restarts, %+v", n, failed)
+	}
+}

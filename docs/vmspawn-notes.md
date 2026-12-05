@@ -18,6 +18,7 @@ Checked by hand on Fedora 45, systemd 262.1, bootc 1.17.1, with `quay.io/fedora/
 - `--load-credential=system.hostname:<file>` sets the hostname, but only if the file has no trailing newline; with one, systemd logs the hostname as invalid and ignores it.
 - vmspawn 262.1 copies the credentials of a VM into one directory under `/var/tmp`, mode 0700, and gives QEMU the path of each (`-smbios type=11,path=...`). The values are not on QEMU's command line, and the directory is removed when the VM stops.
 - The path `/var/tmp/vmspawn-smbios-XXXXXX` is fixed: `$TMPDIR` does not move it. A vmspawn that is killed leaves the directory, credentials and all. `TemporaryFileSystem=/var/tmp` on the unit gives vmspawn a `/var/tmp` of its own in memory; nothing reaches the host's, and nothing is left after a kill. The TPM, the tap, an ephemeral root and a `--bind-volume` all work inside it. systemd caps such a tmpfs at a tenth of RAM, and gives each `ExecStartPre=` command a fresh one of its own.
+- `LoadCredentialEncrypted=NAME:FILE` on a unit decrypts a `systemd-creds` file into the unit's credentials directory (`%d`, `$CREDENTIALS_DIRECTORY`), where the unit's `ExecStartPre=` commands see it too. A file encrypted under another name, or one that is not encrypted, fails the start with status 243/CREDENTIALS. `systemd-creds decrypt` checks the name against the file's own unless given `--name=`, and needs root. A host with no TPM encrypts with the key in `/var/lib/systemd/credential.secret`.
 
 ## Console
 

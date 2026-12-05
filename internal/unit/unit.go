@@ -174,6 +174,19 @@ func vmService(r resource.Resource, o Options) string {
 			attach = strings.TrimSuffix(attach, "\n") + " " + quoteArgs("--trouble", note, "--done", filepath.Join(rundir, "attached")) + "\n"
 		}
 	}
+	// Encrypted files are decrypted by systemd, in memory, into the unit's
+	// credentials directory: the host's secrets for the commands to read
+	// there, and the guest's encrypted credentials for vmspawn to load from
+	// there. Nothing but systemd holds the key, and the plain text is never
+	// in a file on disk, an environment variable or a command line.
+	for _, name := range sortedNames(v.Secrets) {
+		mac += "LoadCredentialEncrypted=" + name + ":" + v.Secrets[name] + "\n"
+	}
+	for _, name := range sortedNames(v.Credentials) {
+		if resource.Encrypted(v.Credentials[name]) {
+			mac += "LoadCredentialEncrypted=" + name + ":" + v.Credentials[name] + "\n"
+		}
+	}
 	credRun := []string{o.Bin, "internal", "cred-run"}
 	for _, name := range sortedNames(v.CredentialEnv) {
 		credRun = append(credRun, "--env", name+"="+v.CredentialEnv[name])
@@ -222,7 +235,8 @@ WantedBy=multi-user.target
 %s`, r.Project, r.Name, deps,
 		strings.TrimPrefix(filepath.Dir(console.SocketPath(v.Machine)), "/run/"),
 		mac,
-		quoteArgs(append(append(run, "--"), vmSpawnArgs(v, dir, resource.DataVolume(r.Project, r.Name))...)...),
+		// %d is systemd's own name for the unit's credentials directory.
+		strings.ReplaceAll(quoteArgs(append(append(run, "--"), vmSpawnArgs(v, dir, resource.DataVolume(r.Project, r.Name))...)...), credsDir, "%d"),
 		attach,
 		quoteArgs(stop...),
 		restart,
@@ -311,13 +325,21 @@ func vmSpawnArgs(v *resource.VM, dir, volume string) []string {
 	// reads the file at each start and hands it to QEMU as a file, so the
 	// value is never on a command line.
 	for _, name := range sortedNames(v.Credentials) {
-		args = append(args, "--load-credential="+name+":"+v.Credentials[name])
+		from := v.Credentials[name]
+		if resource.Encrypted(from) {
+			from = credsDir + "/" + name
+		}
+		args = append(args, "--load-credential="+name+":"+from)
 	}
 	for _, name := range sortedNames(v.CredentialCommands) {
 		args = append(args, "--load-credential="+name+":"+commandCredPath(v.Machine, name))
 	}
 	return args
 }
+
+// credsDir stands in a command line for the unit's credentials directory,
+// which only systemd knows; it is not a character a path can hold.
+const credsDir = "\x00creds\x00"
 
 // commandCredPath is where a command's output waits for vmspawn to load it.
 func commandCredPath(machine, name string) string {

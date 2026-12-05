@@ -55,8 +55,18 @@ type Builder struct {
 	// CacheDir holds the base disks, named by what they were built from.
 	CacheDir string
 	// AuthFile, if set, is the registry login file podman is pointed at.
+	// AuthName is what to call it in a message: the spec's own name for it,
+	// where AuthFile is a decrypted copy that will be gone by then.
 	AuthFile string
+	AuthName string
 	Logf     func(format string, args ...any)
+}
+
+func (b *Builder) authName() string {
+	if b.AuthName != "" {
+		return b.AuthName
+	}
+	return b.AuthFile
 }
 
 // pullArgs names the login file, if there is one. Without it podman looks
@@ -88,14 +98,14 @@ func (b *Builder) Base(ctx context.Context, image string, size uint64, opts Opti
 	b.Logf("pulling %s", image)
 	if b.AuthFile != "" {
 		if info, err := os.Stat(b.AuthFile); err != nil || !info.Mode().IsRegular() {
-			return "", hint.Wrap(fmt.Errorf("auth_file %s is not a file that is there", b.AuthFile),
-				"write one with: sudo podman login --authfile %s REGISTRY", b.AuthFile)
+			return "", hint.Wrap(fmt.Errorf("auth_file %s is not a file that is there", b.authName()),
+				"write one with: sudo podman login --authfile %s REGISTRY", b.authName())
 		}
 	}
 	if _, err := b.Run(ctx, "podman", b.pullArgs(image, mustPull)...); err != nil {
 		err = fmt.Errorf("pulling %s: %w", image, err)
 		if b.AuthFile != "" {
-			return "", hint.Wrap(err, "check the image name, and that %s has a login for its registry", b.AuthFile)
+			return "", hint.Wrap(err, "check the image name, and that %s has a login for its registry", b.authName())
 		}
 		return "", hint.Wrap(err, "check the image name, and that root can pull it: sudo podman pull %s; "+
 			"auth_file in the spec names a login file for a private image", image)

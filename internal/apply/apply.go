@@ -47,6 +47,9 @@ type Applier struct {
 	NetDown func(bridge string) error
 	// IsBridge reports an error unless the host has a bridge of that name.
 	IsBridge func(name string) error
+	// Decrypts, if set, reports an error unless the file decrypts as the
+	// credential of that name.
+	Decrypts func(ctx context.Context, name, path string) error
 	Unit     unit.Options
 	// Root is prepended to data paths; empty outside tests.
 	Root string
@@ -71,6 +74,9 @@ func (a *Applier) Apply(ctx context.Context, actions []plan.Action) error {
 			continue
 		}
 		if err := checkCredentials(act.Desired.VM); err != nil {
+			return fmt.Errorf("%s: %w", act.ID(), err)
+		}
+		if err := a.checkEncrypted(ctx, act.Desired.VM); err != nil {
 			return fmt.Errorf("%s: %w", act.ID(), err)
 		}
 		if err := a.checkData(*act.Desired); err != nil {
@@ -308,6 +314,12 @@ func checkCredentials(v *resource.VM) error {
 				"create it, or take the credential out of the spec")
 		}
 	}
+	for _, name := range sortedNames(v.Secrets) {
+		if info, err := os.Stat(v.Secrets[name]); err != nil || !info.Mode().IsRegular() {
+			return hint.Wrap(fmt.Errorf("secret %q: %s is not a file that is there", name, v.Secrets[name]),
+				"make it with: (umask 077; systemd-creds encrypt --name=%s --tpm2-pcrs= - %s)", name, v.Secrets[name])
+		}
+	}
 	// A command that is not there fails the VM's every start; said here, it
 	// is said before the VM that runs now is stopped.
 	for _, name := range sortedNames(v.CredentialCommands) {
@@ -315,6 +327,32 @@ func checkCredentials(v *resource.VM) error {
 		if info, err := os.Stat(prog); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
 			return hint.Wrap(fmt.Errorf("credential %q: %s is not a program that can be run", name, prog),
 				"check the path in inject.credential_commands")
+		}
+	}
+	return nil
+}
+
+// checkEncrypted has systemd-creds decrypt each of the VM's encrypted files,
+// as systemd will at the VM's start. One that does not decrypt, or was
+// encrypted under another name, would stop the VM from starting at all; it
+// is found here, before the VM that runs now is stopped.
+func (a *Applier) checkEncrypted(ctx context.Context, v *resource.VM) error {
+	if a.Decrypts == nil {
+		return nil
+	}
+	files := map[string]string{}
+	for name, path := range v.Secrets {
+		files[name] = path
+	}
+	for name, path := range v.Credentials {
+		if resource.Encrypted(path) {
+			files[name] = path
+		}
+	}
+	for _, name := range sortedNames(files) {
+		if err := a.Decrypts(ctx, name, files[name]); err != nil {
+			return hint.Wrap(fmt.Errorf("%s does not decrypt as %q: %w", files[name], name, err),
+				"encrypt it on this host under that name: (umask 077; systemd-creds encrypt --name=%s --tpm2-pcrs= - %s)", name, files[name])
 		}
 	}
 	return nil
