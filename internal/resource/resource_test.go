@@ -207,3 +207,16 @@ func TestNetworkHashIsNotMovedByVMSchema(t *testing.T) {
 		t.Error("a VM's hash is made with the network schema")
 	}
 }
+
+// How credential commands are run can change without every VM being
+// restarted for it: only a VM that has one carries that version in its hash.
+func TestCredentialSchemaOnlyTouchesVMsWithCommands(t *testing.T) {
+	plain := load(t, spec)[2]
+	if plain.Hash != hash(vmSchema, plain.VM) {
+		t.Error("a VM with no credential command has the credential schema in its hash")
+	}
+	with := load(t, spec+"[vm.web.inject.credential_commands]\nt = [\"/bin/true\"]\n")[2]
+	if with.Hash != hash(vmSchema+"+"+credSchema, with.VM) {
+		t.Error("a VM with a credential command lacks the credential schema in its hash")
+	}
+}

@@ -245,11 +245,17 @@ GH_CONFIG_DIR = "/etc/gh"
 	}
 	content := Render(resource.FromConfig(c)[0], opts(t)).Content
 	wantAll(t, "command", content,
-		`ExecStartPre=/usr/local/bin/spawnah internal cred-run --env GH_CONFIG_DIR=/etc/gh --env "HOME=/var/lib/mint home" --out /run/spawnah/lab-job/cred-runner.token -- /usr/local/bin/mint --scope "a b" 50%%`+"\n",
-		`ExecStartPre=/usr/local/bin/spawnah internal cred-run --env GH_CONFIG_DIR=/etc/gh --env "HOME=/var/lib/mint home" --out /run/spawnah/lab-job/cred-z.other -- /usr/local/bin/other`+"\n",
+		`ExecStartPre=/usr/local/bin/spawnah internal cred-run --env GH_CONFIG_DIR=/etc/gh --env "HOME=/var/lib/mint home" --state /var/lib/spawnah/lab/vms/job/trouble.json --name runner.token --out /run/spawnah/lab-job/cred-runner.token -- /usr/local/bin/mint --scope "a b" 50%%`+"\n",
+		`ExecStartPre=/usr/local/bin/spawnah internal cred-run --env GH_CONFIG_DIR=/etc/gh --env "HOME=/var/lib/mint home" --state /var/lib/spawnah/lab/vms/job/trouble.json --name z.other --out /run/spawnah/lab-job/cred-z.other -- /usr/local/bin/other`+"\n",
+		"TemporaryFileSystem=/var/tmp:mode=0700\nExecStartPre=/usr/local/bin/spawnah internal cred-wait --state /var/lib/spawnah/lab/vms/job/trouble.json\nExecStartPre=/usr/local/bin/spawnah internal cred-run ",
+		"vm-run --socket /run/spawnah/lab-job/console --trouble /var/lib/spawnah/lab/vms/job/trouble.json --stopping /run/spawnah/lab-job/stopping -- ",
+		"vm-poweroff --machine lab-job --timeout 90s --runtime /var/lib/spawnah/lab/vms/job/run --mark /run/spawnah/lab-job/stopping\n",
 		" --load-credential=runner.token:/run/spawnah/lab-job/cred-runner.token",
-		"[Unit]\nDescription=spawnah vm lab/job\nStartLimitIntervalSec=600\nStartLimitBurst=60\n",
-		"Restart=on-failure\nRestartSec=5\n")
+		"Restart=on-failure\nRestartSec=5\nTimeoutStartSec=400\n")
+	// Nothing gives the unit up: trouble is slowed down by cred-wait instead.
+	if strings.Contains(content, "StartLimit") {
+		t.Errorf("the unit has a start limit of its own:\n%s", content)
+	}
 	if strings.Index(content, "ExecStartPre=") > strings.Index(content, "ExecStart=") {
 		t.Errorf("the command runs after the VM starts:\n%s", content)
 	}
@@ -270,5 +276,40 @@ func TestHostBridgeUnit(t *testing.T) {
 	// No unit of spawnah's stands behind the bridge.
 	if strings.Contains(content, "Requires=") {
 		t.Errorf("a VM on the host's bridge requires a unit:\n%s", content)
+	}
+}
+
+// A VM with credential commands on a network: attaching it reports to the
+// VM's note of trouble, and the VM is not taken for settled until it is
+// attached. One without commands has none of it.
+func TestCredentialCommandUnitOnANetwork(t *testing.T) {
+	c, err := config.Parse(`project = "lab"
+[network.lan]
+subnet = "10.50.0.0/24"
+[vm.job]
+image = "x"
+networks = ["lan"]
+[vm.job.inject.credential_commands]
+t = ["/usr/local/bin/mint"]
+`, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var job resource.Resource
+	for _, r := range resource.FromConfig(c) {
+		if r.Kind == resource.KindVM {
+			job = r
+		}
+	}
+	content := Render(job, opts(t)).Content
+	note := "/var/lib/spawnah/lab/vms/job/trouble.json"
+	wantAll(t, "networked", content,
+		"--trouble "+note+" --stopping /run/spawnah/lab-job/stopping --await /run/spawnah/lab-job/attached -- /usr/bin/systemd-vmspawn",
+		"--timeout 30s --trouble "+note+" --done /run/spawnah/lab-job/attached\n")
+	plain := Render(resources(t)["vm.web"], opts(t)).Content
+	for _, absent := range []string{"--trouble", "--await", "--done", "--mark", "--stopping", "cred-wait", "TimeoutStartSec"} {
+		if strings.Contains(plain, absent) {
+			t.Errorf("a VM with no credential command has %q:\n%s", absent, plain)
+		}
 	}
 }

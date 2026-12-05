@@ -143,22 +143,37 @@ func vmService(r resource.Resource, o Options) string {
 	// unit's runtime directory: in memory, and gone when the VM stops.
 	// The commands' extra environment is given to each of them and not set on the
 	// unit, where vmspawn and everything else in it would have it too.
+	// A start begins by waiting, if the VM is in trouble: see cred-wait. The
+	// commands that follow, and the ones that attach and stop the VM, each
+	// say what they know of it.
+	note := resource.TroubleFile(r.Project, r.Name)
+	if len(v.CredentialCommands) > 0 {
+		rundir := filepath.Dir(console.SocketPath(v.Machine))
+		mac += "ExecStartPre=" + quoteArgs(o.Bin, "internal", "cred-wait", "--state", note) + "\n"
+		run = append(run, "--trouble", note, "--stopping", filepath.Join(rundir, "stopping"))
+		stop = append(stop, "--mark", filepath.Join(rundir, "stopping"))
+		if attach != "" {
+			run = append(run, "--await", filepath.Join(rundir, "attached"))
+			attach = strings.TrimSuffix(attach, "\n") + " " + quoteArgs("--trouble", note, "--done", filepath.Join(rundir, "attached")) + "\n"
+		}
+	}
 	credRun := []string{o.Bin, "internal", "cred-run"}
 	for _, name := range sortedNames(v.CredentialEnv) {
 		credRun = append(credRun, "--env", name+"="+v.CredentialEnv[name])
 	}
 	for _, name := range sortedNames(v.CredentialCommands) {
-		argv := append(append([]string{}, credRun...), "--out", commandCredPath(v.Machine, name), "--")
+		argv := append(append([]string{}, credRun...), "--state", note, "--name", name,
+			"--out", commandCredPath(v.Machine, name), "--")
 		mac += "ExecStartPre=" + quoteArgs(append(argv, v.CredentialCommands[name]...)...) + "\n"
 	}
-	// A command that fails does so at once, and five of those in ten
-	// seconds are all systemd allows before it gives the unit up. What the
-	// command asks may only be away for a moment, so the tries are spaced
-	// out and allowed for five minutes. Not for ever: a VM that fails after
-	// its command has run would have a new token made every few seconds.
+	// A VM in trouble is tried again and again, more slowly the longer it
+	// lasts, and the slowing is spawnah's own (cred-wait): a start may wait
+	// five minutes there, and systemd has to allow each of the unit's
+	// commands that long. The restart itself is not immediate either, so
+	// the first minute of trouble is a try every few seconds and not a busy
+	// loop.
 	if len(v.CredentialCommands) > 0 {
-		restart += "\nRestartSec=5"
-		deps += "StartLimitIntervalSec=600\nStartLimitBurst=60\n"
+		restart += "\nRestartSec=5\nTimeoutStartSec=400"
 	}
 
 	// vmspawn copies the VM's credentials to /var/tmp for QEMU to read, in a

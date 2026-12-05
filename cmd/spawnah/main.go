@@ -437,6 +437,7 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 			if n >= 0 {
 				restarts = strconv.Itoa(n)
 			}
+			var said []string
 			// systemd keeps the outcome of a command's last run only, so a
 			// failure here is why the VM is not up now.
 			for _, f := range failed {
@@ -444,14 +445,25 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 				if names := commands[r.Name]; r.Kind == resource.KindVM && f.index < len(names) {
 					name = names[f.index]
 				}
-				notes = append(notes, fmt.Sprintf("%s: the command for credential %s failed (%s) at %s; see why with: journalctl -e -u %s",
+				said = append(said, fmt.Sprintf("%s: the command for credential %s failed (%s) at %s; see why with: journalctl -e -u %s",
 					r.ID(), name, f.how, f.when, r.UnitName()))
 			}
-			// systemd forgets those outcomes when it reloads its units, which
-			// any `up` makes it do. A unit that is down still gets a pointer.
-			if len(failed) == 0 && (st == "failed" || st == "activating") {
-				notes = append(notes, fmt.Sprintf("%s is not up; see why with: journalctl -e -u %s", r.ID(), r.UnitName()))
+			// The VM's own note says more: since when it has been in
+			// trouble, and what last went wrong, at any point in its loop
+			// of tries. It is root's to read; another user gets what
+			// systemd says, above. A note is only news while the VM is
+			// down and still being tried.
+			if t, ok := readTrouble(resource.TroubleFile(r.Project, r.Name)); ok && r.Kind == resource.KindVM &&
+				!t.Since.IsZero() && st != "active" && st != "inactive" && time.Since(t.Last) < staleTrouble {
+				said = []string{fmt.Sprintf("%s has been in trouble since %s (%s); it is tried again, more slowly the longer this lasts",
+					r.ID(), t.Since.Local().Format("2006-01-02 15:04:05"), t.Error)}
 			}
+			// systemd forgets its outcomes when it reloads its units, which
+			// any `up` makes it do. A unit that is down still gets a pointer.
+			if len(said) == 0 && (st == "failed" || st == "activating") {
+				said = []string{fmt.Sprintf("%s is not up; see why with: journalctl -e -u %s", r.ID(), r.UnitName())}
+			}
+			notes = append(notes, said...)
 		}
 		addr := "-"
 		switch {

@@ -43,9 +43,16 @@ the host: removing everything is what `destroy` is for.
 `status` shows each resource's state, how many times systemd has restarted it
 since it was last started by `up` or by hand, and its address. For an
 ephemeral VM the restarts are mostly its guest powering off. Under the table
-it names a credential command whose last run failed, which is why that VM is
-not up. systemd forgets such a failure when it reloads its units, as any `up`
-makes it do; a VM that is down is then only pointed at its journal.
+it says what is wrong with a VM that has credential commands and is not up.
+As root, since when it has been in trouble and what last went wrong:
+
+```
+vm.run1 has been in trouble since 2026-12-05 11:26:19 (credential runner.token: /usr/local/bin/mint-token: took longer than 30s); it is tried again, more slowly the longer this lasts
+```
+
+As another user, only what systemd remembers: a command whose last run
+failed, until systemd next reloads its units, and after that a pointer to the
+VM's journal.
 
 ```
 RESOURCE  STATE       RESTARTS  ADDRESS
@@ -204,7 +211,8 @@ its disk is its own copy. Removing a disk only costs a build the next time
 something needs it.
 
 - A VM made before spawnah recorded where a VM's disk came from is named in
-  the output, and the disk it was copied from counts as unused.
+  the output, and the disk it was copied from counts as unused. Replacing
+  such a VM puts it on record.
 - `prune` does not run while an `up` is running, and says so.
 - Only the disks spawnah built are listed or removed. Anything else in the
   directory is left alone.
@@ -262,12 +270,20 @@ every start, such as a token that works once:
 - The command is a list of words, the first the program's full path. It runs
   on the host as root, with no shell, before every start of the VM: at `up`,
   at boot, and when an ephemeral VM's guest powers off and is started again.
-- What it prints is the value, less one newline at the end. It has 30 seconds;
-  if it fails, prints nothing or runs out of time, the VM does not start and
-  is tried again every 5 seconds. After five minutes of that the VM is left
-  stopped, and `up` starts it again.
-- A VM with such a command waits those 5 seconds before any restart, an
-  ephemeral VM's included.
+- What it prints is the value, less one newline at the end. It has 30 seconds.
+  If it fails, prints nothing or runs out of time, the VM does not start and
+  is tried again.
+- A VM in trouble is tried again more slowly the longer the trouble lasts:
+  every few seconds for the first minute, then every 20 seconds or so, then
+  once a minute, and after half an hour once every five minutes. Trouble is
+  a command that fails, or a VM that stops within ten seconds of starting,
+  as when `systemd-vmspawn` cannot run it: without this a new value, which
+  may be a token that works once, would be made every few seconds for ever.
+  It is over when the VM has stayed up for ten seconds.
+- Nothing gives up, so the VM comes up by itself when what was wrong is put
+  right. `spawnah up` tries at once, whatever went before.
+- A VM with such a command waits 5 seconds before any restart, an ephemeral
+  VM's included.
 - A reboot inside the guest is not a start: the guest keeps the value it has.
 - The command runs with systemd's bare environment: no `HOME`, and a short
   `PATH`. A tool that reads its login from your home needs telling where,
