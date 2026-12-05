@@ -72,9 +72,13 @@ type VM struct {
 	MAC string `toml:"mac"`
 	// IP is the address the VM's network always leases to it. Empty, the
 	// VM gets one from the network's pool.
-	IP         string `toml:"ip"`
-	TPM        bool   `toml:"tpm"`
-	SecureBoot bool   `toml:"secure_boot"`
+	IP string `toml:"ip"`
+	// LogConsole keeps what the VM prints on its console in the host's
+	// journal, under the VM's unit, so that a boot that failed can be read
+	// after the VM has gone or been replaced.
+	LogConsole bool `toml:"log_console"`
+	TPM        bool `toml:"tpm"`
+	SecureBoot bool `toml:"secure_boot"`
 	// Ephemeral makes every start begin from the VM's disk as it stands: what
 	// the guest writes is thrown away when the VM stops.
 	Ephemeral bool `toml:"ephemeral"`
