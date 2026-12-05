@@ -7,7 +7,6 @@ package apply
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -83,7 +82,7 @@ func (a *Applier) Apply(ctx context.Context, actions []plan.Action) error {
 		if err := a.checkEncrypted(ctx, act.Desired.VM); err != nil {
 			return fmt.Errorf("%s: %w", act.ID(), err)
 		}
-		if err := a.checkData(act); err != nil {
+		if err := a.checkData(*act.Desired); err != nil {
 			return fmt.Errorf("%s: %w", act.ID(), err)
 		}
 		if a.SafeProgram != nil {
@@ -470,31 +469,37 @@ func (a *Applier) prepareData(r resource.Resource) error {
 		return err
 	}
 	if have := uint64(info.Size()); have < r.VM.Data { //nolint:gosec // a file's size is not negative
-		return f.Truncate(int64(r.VM.Data)) //nolint:gosec // config bounds the size
+		if err := f.Truncate(int64(r.VM.Data)); err != nil { //nolint:gosec // config bounds the size
+			return err
+		}
 	}
-	return nil
+	// The record that the VM has a data disk: see checkData. It is in the
+	// project's own directory, so that it is there when the disk's is not.
+	record := a.path(resource.DataRecord(r.Project, r.Name))
+	if err := os.MkdirAll(filepath.Dir(record), 0o700); err != nil {
+		return err
+	}
+	return writeFile(record, "", 0o600)
 }
 
 // checkData looks at what is where the VM's data disk goes. Something that
 // is not a plain file is not spawnah's to write through, and a smaller disk
 // than there is would cut off whatever the guest keeps at its end.
-func (a *Applier) checkData(act plan.Action) error {
-	r := *act.Desired
+func (a *Applier) checkData(r resource.Resource) error {
 	if r.VM.Data == 0 {
 		return nil
 	}
 	path := a.path(resource.DataPath(r.Project, r.Name))
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		// A VM that had a data disk and has none now has not lost it to
-		// spawnah, which only removes one with its VM. More likely the
-		// filesystem it is on is not mounted: making an empty disk in its
-		// place would have the guest format that and use it, and the real
-		// one found later would be the one in the way.
-		var had resource.VM
-		if act.Existing != nil && json.Unmarshal([]byte(act.Existing.Spec), &had) == nil && had.Data > 0 {
+		// A disk spawnah made and has not removed is on record, apart from
+		// the disk itself. With the record there and the disk not, the disk
+		// has not gone by spawnah's doing: more likely what holds it is not
+		// mounted, and an empty disk made in its place would be formatted
+		// and used by the guest, with the real one in the way later.
+		if _, merr := os.Stat(a.path(resource.DataRecord(r.Project, r.Name))); merr == nil {
 			return hint.Wrap(fmt.Errorf("the data disk %s is not there, and the VM had one", path),
-				"if what holds it is not mounted, mount it; to give the VM a new, empty disk instead: truncate -s %d %s", r.VM.Data, path)
+				"if what holds it is not mounted, mount it; to give the VM a new, empty disk instead: (umask 077; truncate -s %d %s)", r.VM.Data, path)
 		}
 		return nil
 	}
@@ -508,7 +513,7 @@ func (a *Applier) checkData(act plan.Action) error {
 	if have := uint64(info.Size()); have > r.VM.Data { //nolint:gosec // a file's size is not negative
 		return hint.Wrap(fmt.Errorf("the data disk is %s and the spec asks for %s: a disk is never shrunk",
 			config.Size(have), config.Size(r.VM.Data)),
-			"set data to the size it has, or remove %s to start a new one", path)
+			"set data to the size it has; or to start a new one, remove it and: (umask 077; truncate -s %d %s)", r.VM.Data, path)
 	}
 	return nil
 }
@@ -516,11 +521,12 @@ func (a *Applier) checkData(act plan.Action) error {
 // removeData deletes a VM's data disk, whether or not the VM's spec still
 // asked for one: a disk the spec dropped is kept only as long as the VM.
 func (a *Applier) removeData(project, vm string) error {
-	err := os.Remove(a.path(resource.DataPath(project, vm)))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+	for _, path := range []string{resource.DataPath(project, vm), resource.DataRecord(project, vm)} {
+		if err := os.Remove(a.path(path)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
-	return err
+	return nil
 }
 
 // remove stops a resource and deletes everything it owns.

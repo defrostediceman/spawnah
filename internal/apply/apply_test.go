@@ -923,6 +923,24 @@ func TestMissingDataDiskIsNotMadeAgain(t *testing.T) {
 	if _, err := os.Stat(data); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("an empty disk was made in its place: %v", err)
 	}
+	// Nor after `data` was taken out of the spec and put back: the record
+	// that it has a disk is not the unit's, and is still there.
+	f.converge(spec)
+	c, err = config.Parse(withData, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
+	if err == nil || !strings.Contains(err.Error(), "is not there, and the VM had one") {
+		t.Fatalf("after data was dropped and put back: %v", err)
+	}
+	// Deleting the VM takes the record with the disk, and one made anew
+	// then gets its disk.
+	f.converge("project = \"lab\"\n")
+	f.converge(withData)
+	if _, err := os.Stat(data); err != nil {
+		t.Errorf("a VM made anew did not get a data disk: %v", err)
+	}
 	// A VM that never had one gets one, as before.
 	f2 := newFixture(t)
 	f2.converge(spec)

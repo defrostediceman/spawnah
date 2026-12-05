@@ -361,7 +361,15 @@ func (e env) applier(cfg *config.Config) *apply.Applier {
 			if e.checkBin == nil {
 				return nil
 			}
+			// As written and as it resolves: a link, in the path or at its
+			// end, must not lead out of what root alone can change.
 			err := e.checkBin(path)
+			if err == nil {
+				var real string
+				if real, err = filepath.EvalSymlinks(path); err == nil && real != path {
+					err = e.checkBin(real)
+				}
+			}
 			if err == nil {
 				return nil
 			}

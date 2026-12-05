@@ -100,6 +100,7 @@ func TestParseErrors(t *testing.T) {
 		"huge data":           {`project="lab"` + "\n[vm.a]\nimage=\"x\"\ndata=\"8388608T\"", "more than a disk can be"},
 		"empty command":       {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject.credential_commands]\nt=[]", "needs a command"},
 		"relative command":    {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject.credential_commands]\nt=[\"mint\"]", "full path"},
+		"dotted command":      {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject.credential_commands]\nt=[\"/opt/tools/../mint\"]", "full path"},
 		"command twice":       {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject.credentials]\nt=\"/etc/hostname\"\n[vm.a.inject.credential_commands]\nt=[\"/bin/true\"]", "in inject.credentials too"},
 		"command own name":    {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject.credential_commands]\n\"system.hostname\"=[\"/bin/true\"]", "spawnah sets this one itself"},
 		"bridge and network":  {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\"]\nbridge=\"br0\"", "not both"},
