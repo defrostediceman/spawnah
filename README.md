@@ -315,8 +315,11 @@ root can write, such as `/usr/local/bin`: its units call back into it as root.
   is left as the host has it.
 - A VM's console passes on whatever the guest prints, terminal control
   sequences included.
-- If something else flushes the host's whole nftables ruleset, a network's
-  rules are gone until its unit is restarted.
+- If something else removes a network's nftables rules (`nft flush ruleset`
+  does), the network puts them back within about a second and says so in its
+  journal. Until then the network has no rules: an isolated one is not
+  isolated, a NAT one takes connections from outside, and a connection opened
+  in that time can go on after it.
 
 | Path | What |
 |---|---|

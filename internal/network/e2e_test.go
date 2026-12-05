@@ -77,6 +77,48 @@ func TestE2ENetwork(t *testing.T) {
 				t.Errorf("nftables table %s is missing", tableName(bridge))
 			}
 
+			// Rules that something else removes come back: the table as a
+			// whole, as `nft flush ruleset` would take it, then only what is
+			// in it, as `nft flush table` would, then a chain made again on
+			// no hook, where it would see no packet.
+			tb := &nftables.Table{Family: nftables.TableFamilyINet, Name: tableName(bridge)}
+			for _, tc := range []struct {
+				what   string
+				remove func(c *nftables.Conn)
+			}{
+				{"table", func(c *nftables.Conn) { c.DelTable(tb) }},
+				{"rules", func(c *nftables.Conn) { c.FlushTable(tb) }},
+				{"hook", func(c *nftables.Conn) {
+					c.DelChain(&nftables.Chain{Table: tb, Name: "forward"})
+					c.AddChain(&nftables.Chain{Table: tb, Name: "forward"})
+				}},
+			} {
+				nc, err := nftables.New()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.what == "hook" {
+					nc.FlushTable(tb) // a chain with rules in it cannot be deleted
+				}
+				tc.remove(nc)
+				if err := nc.Flush(); err != nil {
+					t.Fatalf("%s: %v", tc.what, err)
+				}
+				// Removing them is done by the time Flush returns, so finding
+				// them whole from here on is the daemon's doing.
+				deadline := time.Now().Add(5 * time.Second)
+				for {
+					ok, err := firewallIntact(bridge, nat)
+					if err == nil && ok {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("%s: the rules did not come back (intact %v, %v)", tc.what, ok, err)
+					}
+					time.Sleep(100 * time.Millisecond)
+				}
+			}
+
 			veth := &netlink.Veth{LinkAttrs: netlink.NewLinkAttrs(), PeerName: client}
 			veth.Name = port
 			if err := netlink.LinkAdd(veth); err != nil {
