@@ -37,6 +37,7 @@ func cmdInternal(e env, args []string) int {
 	}
 	cmds := map[string]func(env, *flag.FlagSet, []string) error{
 		"cred-run":    internalCredRun,
+		"cred-wait":   internalCredWait,
 		"netd":        internalNetd,
 		"net-down":    internalNetDown,
 		"tap-attach":  internalTapAttach,
@@ -130,10 +131,12 @@ func internalNetDown(_ env, fs *flag.FlagSet, args []string) error {
 	return network.Down(*bridge)
 }
 
-func internalTapAttach(_ env, fs *flag.FlagSet, args []string) error {
+func internalTapAttach(e env, fs *flag.FlagSet, args []string) error {
 	tap := fs.String("tap", "", "tap interface name")
 	bridge := fs.String("bridge", "", "bridge interface name")
 	timeout := fs.Duration("timeout", 30*time.Second, "how long to wait for the tap")
+	state := fs.String("trouble", "", "the VM's note of trouble, to add a failure to")
+	done := fs.String("done", "", "file to make once the tap is attached")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -142,13 +145,26 @@ func internalTapAttach(_ env, fs *flag.FlagSet, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
-	return network.AttachTap(ctx, *tap, *bridge)
+	err := network.AttachTap(ctx, *tap, *bridge)
+	// See trouble.go. A VM that cannot be attached is stopped by systemd and
+	// started again, its commands with it; and vm-run does not take a VM
+	// for settled until it has been.
+	switch {
+	case err != nil && *state != "":
+		noteTrouble(e, *state, func(t *trouble) { t.went(time.Now(), "attaching the VM to its network: "+err.Error()) })
+	case err == nil && *done != "":
+		if werr := os.WriteFile(*done, nil, 0o600); werr != nil { //nolint:gosec // the unit names the path
+			return werr
+		}
+	}
+	return err
 }
 
 func internalVMPowerOff(_ env, fs *flag.FlagSet, args []string) error {
 	machine := fs.String("machine", "", "machine name")
 	timeout := fs.Duration("timeout", 90*time.Second, "how long to wait for the guest to shut down")
 	runtime := fs.String("runtime", "", "where an ephemeral VM's systemd-vmspawn keeps its machine directory")
+	mark := fs.String("mark", "", "file to make when a running VM is being stopped")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -163,6 +179,17 @@ func internalVMPowerOff(_ env, fs *flag.FlagSet, args []string) error {
 	if *runtime != "" {
 		dirs = append(dirs, *runtime)
 	}
+	// systemd runs this both to stop a VM and after one has stopped by
+	// itself. Only the first finds the VM there, and says so for vm-run,
+	// which must not take a VM that was told to stop for one that died.
+	if *mark != "" {
+		for _, dir := range dirs {
+			if _, err := os.Stat(vmctl.SocketPath(dir, *machine)); err == nil { //nolint:gosec // the unit names the machine
+				_ = os.WriteFile(*mark, nil, 0o600) //nolint:gosec // the unit names the path
+				break
+			}
+		}
+	}
 	return vmctl.PowerOff(ctx, *machine, dirs...)
 }
 
@@ -175,6 +202,9 @@ func (c exitCode) Error() string { return fmt.Sprintf("exit status %d", int(c)) 
 // its own and serves that terminal for `spawnah console`.
 func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 	socket := fs.String("socket", "", "unix socket to serve the console on")
+	state := fs.String("trouble", "", "the VM's note of trouble, for a VM with credential commands")
+	await := fs.String("await", "", "file that tap-attach makes, without which the VM is not taken for settled")
+	stopping := fs.String("stopping", "", "file that vm-poweroff makes when the VM is told to stop")
 	runtime := fs.String("runtime", "", "where systemd-vmspawn makes its machine directory, instead of under /run")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -198,10 +228,16 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 			return fmt.Errorf("--runtime %s: not a VM's run directory under %s", *runtime, resource.DataDir)
 		}
 		// What a vmspawn that was killed left here is of no use to this one.
-		if err := os.RemoveAll(*runtime); err != nil { //nolint:gosec // checked above
-			return err
+		// A directory that cannot be made, on a full disk for instance, is
+		// a VM that cannot start: trouble, like any other.
+		err := os.RemoveAll(*runtime) //nolint:gosec // checked above
+		if err == nil {
+			err = os.MkdirAll(*runtime, 0o700) //nolint:gosec // checked above
 		}
-		if err := os.MkdirAll(*runtime, 0o700); err != nil { //nolint:gosec // checked above
+		if err != nil {
+			if *state != "" {
+				noteTrouble(e, *state, func(t *trouble) { t.went(time.Now(), err.Error()) })
+			}
 			return err
 		}
 		if err := os.Setenv("RUNTIME_DIRECTORY", *runtime); err != nil {
@@ -215,7 +251,51 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 		Argv:   fs.Args(),
 		Logf:   func(format string, a ...any) { fmt.Fprintf(e.stderr, format+"\n", a...) },
 	}
+	// See trouble.go. A VM that stays up, attached to its network if it has
+	// one, is out of trouble; one that stops before it could have run
+	// anything, and was not told to, is in it.
+	started := time.Now()
+	finished := make(chan struct{})
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		if *state == "" {
+			return
+		}
+		select {
+		case <-finished:
+			return
+		case <-time.After(settled):
+		}
+		for *await != "" {
+			if _, err := os.Stat(*await); err == nil { //nolint:gosec // the unit names the path
+				break
+			}
+			select {
+			case <-finished:
+				return
+			case <-time.After(time.Second):
+			}
+		}
+		if t, ok := readTrouble(*state); ok && !t.Since.IsZero() {
+			noteTrouble(e, *state, func(t *trouble) { t.over() })
+		}
+	}()
 	code, err := s.Run(ctx)
+	// The watcher is done with the note before this looks at it.
+	close(finished)
+	<-watched
+	told := ctx.Err() != nil
+	if *stopping != "" {
+		if _, serr := os.Stat(*stopping); serr == nil { //nolint:gosec // the unit names the path
+			told = true
+		}
+	}
+	if lived := time.Since(started); *state != "" && lived < settled && !told {
+		noteTrouble(e, *state, func(t *trouble) {
+			t.went(time.Now(), fmt.Sprintf("the VM stopped %s after it started", lived.Round(time.Second)))
+		})
+	}
 	if err != nil {
 		return err
 	}
@@ -231,6 +311,8 @@ const maxCredential = 1 << 20
 func internalCredRun(e env, fs *flag.FlagSet, args []string) error {
 	out := fs.String("out", "", "file to write the credential to")
 	timeout := fs.Duration("timeout", 30*time.Second, "how long the command may take")
+	state := fs.String("state", "", "the VM's note of trouble, to add a failure to")
+	name := fs.String("name", "", "the credential's name, for that note")
 	var extra []string
 	fs.Func("env", "NAME=VALUE to add to the command's environment; may be repeated", func(kv string) error {
 		if !strings.Contains(kv, "=") {
@@ -245,10 +327,29 @@ func internalCredRun(e env, fs *flag.FlagSet, args []string) error {
 	if *out == "" || fs.NArg() == 0 {
 		return fmt.Errorf("--out and a command are required")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+
+	token, err := runCredCommand(e, fs.Args(), *timeout, extra)
+	if err != nil {
+		// See trouble.go: the VM's next starts wait the longer for this.
+		if *state != "" {
+			noteTrouble(e, *state, func(t *trouble) { t.went(time.Now(), "credential "+*name+": "+err.Error()) })
+		}
+		return err
+	}
+	tmp := *out + ".tmp"
+	if err := os.WriteFile(tmp, token, 0o600); err != nil { //nolint:gosec // the unit names the path
+		return err
+	}
+	return os.Rename(tmp, *out) //nolint:gosec // the unit names the path
+}
+
+// runCredCommand runs a credential's command and returns what it printed,
+// less one newline at the end.
+func runCredCommand(e env, argv []string, timeout time.Duration, extra []string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, fs.Arg(0), fs.Args()[1:]...) //nolint:gosec // the spec's own command, as its unit records it
-	value := &capped{max: maxCredential + 1}                     // room for the newline that is dropped
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // the spec's own command, as its unit records it
+	value := &capped{max: maxCredential + 1}              // room for the newline that is dropped
 	cmd.Stdout = value
 	cmd.Stderr = e.stderr
 	cmd.Env = append(os.Environ(), extra...)
@@ -262,26 +363,22 @@ func internalCredRun(e env, fs *flag.FlagSet, args []string) error {
 	err := cmd.Run()
 	switch {
 	case value.over:
-		return fmt.Errorf("%s: printed more than a credential holds (%d bytes)", fs.Arg(0), maxCredential)
+		return nil, fmt.Errorf("%s: printed more than a credential holds (%d bytes)", argv[0], maxCredential)
 	case ctx.Err() != nil:
-		return fmt.Errorf("%s: took longer than %s", fs.Arg(0), *timeout)
+		return nil, fmt.Errorf("%s: took longer than %s", argv[0], timeout)
 	case errors.Is(err, exec.ErrWaitDelay):
-		return fmt.Errorf("%s: left something running that holds its output open", fs.Arg(0))
+		return nil, fmt.Errorf("%s: left something running that holds its output open", argv[0])
 	case err != nil:
-		return fmt.Errorf("%s: %w", fs.Arg(0), err)
+		return nil, fmt.Errorf("%s: %w", argv[0], err)
 	}
 	token := bytes.TrimSuffix(value.buf.Bytes(), []byte("\n"))
 	switch {
 	case len(token) == 0:
-		return fmt.Errorf("%s: printed nothing", fs.Arg(0))
+		return nil, fmt.Errorf("%s: printed nothing", argv[0])
 	case len(token) > maxCredential:
-		return fmt.Errorf("%s: printed more than a credential holds (%d bytes)", fs.Arg(0), maxCredential)
+		return nil, fmt.Errorf("%s: printed more than a credential holds (%d bytes)", argv[0], maxCredential)
 	}
-	tmp := *out + ".tmp"
-	if err := os.WriteFile(tmp, token, 0o600); err != nil { //nolint:gosec // the unit names the path
-		return err
-	}
-	return os.Rename(tmp, *out) //nolint:gosec // the unit names the path
+	return token, nil
 }
 
 // capped keeps what is written to it up to max bytes and refuses the rest.
@@ -297,4 +394,39 @@ func (c *capped) Write(p []byte) (int, error) {
 		return 0, errors.New("too much output")
 	}
 	return c.buf.Write(p)
+}
+
+// internalCredWait is the first thing a VM with credential commands does at
+// a start: it waits, for as long as the VM's trouble has earned. See
+// trouble.go.
+func internalCredWait(e env, fs *flag.FlagSet, args []string) error {
+	state := fs.String("state", "", "the VM's note of trouble")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *state == "" {
+		return fmt.Errorf("--state is required")
+	}
+	var wait time.Duration
+	t, kept := noteTrouble(e, *state, func(t *trouble) { wait = t.begin(time.Now()) })
+	if !kept {
+		wait = max(wait, blindWait)
+	}
+	if wait == 0 {
+		return nil
+	}
+	if t.Since.IsZero() {
+		fmt.Fprintf(e.stderr, "spawnah: waiting %s before starting, as nothing can be noted about the VM's starts\n", wait)
+	} else {
+		fmt.Fprintf(e.stderr, "spawnah: the VM has been in trouble since %s (%s); waiting %s before trying again\n",
+			t.Since.Format(time.RFC3339), t.Error, wait)
+	}
+	// `spawnah up` removes the note to say: try now. So the wait is taken a
+	// second at a time, looking for the note.
+	for end := time.Now().Add(wait); time.Now().Before(end); time.Sleep(time.Second) {
+		if _, err := os.Stat(*state); kept && errors.Is(err, os.ErrNotExist) { //nolint:gosec // the unit names the path
+			break
+		}
+	}
+	return nil
 }

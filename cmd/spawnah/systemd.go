@@ -68,9 +68,19 @@ func (s systemctl) Disable(ctx context.Context, unit string) error {
 	return s.do(ctx, "disable", "--quiet", unit)
 }
 
-func (s systemctl) Start(ctx context.Context, unit string) error   { return s.do(ctx, "start", unit) }
-func (s systemctl) Restart(ctx context.Context, unit string) error { return s.do(ctx, "restart", unit) }
-func (s systemctl) Stop(ctx context.Context, unit string) error    { return s.do(ctx, "stop", unit) }
+// Start and Restart first clear a failed state: a unit systemd gave up on
+// for starting too often refuses to be started until that is done, and a
+// start that is asked for is a new beginning.
+func (s systemctl) Start(ctx context.Context, unit string) error {
+	_, _ = s.run(ctx, "systemctl", "reset-failed", unit)
+	return s.do(ctx, "start", unit)
+}
+
+func (s systemctl) Restart(ctx context.Context, unit string) error {
+	_, _ = s.run(ctx, "systemctl", "reset-failed", unit)
+	return s.do(ctx, "restart", unit)
+}
+func (s systemctl) Stop(ctx context.Context, unit string) error { return s.do(ctx, "stop", unit) }
 
 func (s systemctl) State(ctx context.Context, unit string) string {
 	// is-active exits non-zero for anything but "active" and still prints the state.

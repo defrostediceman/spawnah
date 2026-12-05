@@ -63,7 +63,8 @@ func cmdImages(e env, args []string) int {
 	// and not allowed to stand in the way.
 	legacy := ""
 	if len(unrecorded) > 0 {
-		legacy = fmt.Sprintf("Not on record, made by an older spawnah: %s. The disk such a VM was copied from counts as unused.\n",
+		legacy = fmt.Sprintf("Made by an older spawnah, which did not record the disk a VM was copied from: %s. "+
+			"That disk counts as unused. The VMs are not affected; replacing one builds its disk again and puts it on record.\n",
 			strings.Join(unrecorded, ", "))
 	}
 

@@ -119,6 +119,9 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 				}
 			}
 		}
+		if err := a.fresh(*act.Desired); err != nil {
+			return err
+		}
 		return a.start(ctx, act.Desired.UnitName(), false)
 	case plan.Replace:
 		// The new base disk first: if the image cannot be had, the VM and
@@ -180,7 +183,24 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 	if err := a.Systemd.DaemonReload(ctx); err != nil {
 		return err
 	}
+	if err := a.fresh(r); err != nil {
+		return err
+	}
 	return a.start(ctx, r.UnitName(), true)
+}
+
+// fresh forgets what trouble a VM was in, just before a start that is asked
+// for: that start tries at once and says at once if it fails, and one that
+// is already waiting its turn sees the note go and stops waiting.
+func (a *Applier) fresh(r resource.Resource) error {
+	if r.Kind != resource.KindVM {
+		return nil
+	}
+	err := os.Remove(a.path(resource.TroubleFile(r.Project, r.Name)))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 func (a *Applier) start(ctx context.Context, name string, restart bool) error {
@@ -412,6 +432,12 @@ func (a *Applier) Down(ctx context.Context, existing []host.Existing) error {
 		}
 		if err := a.Systemd.Disable(ctx, name); err != nil {
 			return fmt.Errorf("%s: %w", act.ID(), err)
+		}
+		// A VM that was stopped is not in trouble, whatever it was in.
+		if act.Existing.Kind == resource.KindVM {
+			if err := os.Remove(a.path(resource.TroubleFile(act.Existing.Project, act.Existing.Name))); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("%s: %w", act.ID(), err)
+			}
 		}
 	}
 	return nil

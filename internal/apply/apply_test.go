@@ -663,3 +663,52 @@ func TestUnitRecordsBaseDisk(t *testing.T) {
 	}
 	want("start that rebuilt the disk", "other")
 }
+
+// A start that is asked for forgets what trouble the VM was in, so it tries
+// at once; and so does stopping the VM.
+func TestApplyClearsNoteOfTrouble(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	note := filepath.Join(f.root, resource.TroubleFile("lab", "web"))
+	leave := func() {
+		t.Helper()
+		if err := os.WriteFile(note, []byte(`{"since":"2026-12-05T11:00:00Z"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gone := func(when string) {
+		t.Helper()
+		if _, err := os.Stat(note); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the note outlived %s: %v", when, err)
+		}
+	}
+	leave()
+	f.converge(strings.Replace(spec, "memory = \"4G\"", "memory = \"2G\"", 1))
+	gone("an update")
+
+	// A start of a VM that is down, which is what `up` does for one that is
+	// waiting out its trouble.
+	leave()
+	c, err := config.Parse(strings.Replace(spec, "memory = \"4G\"", "memory = \"2G\"", 1), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	existing := f.existing()
+	for i := range existing {
+		existing[i].Active = existing[i].Kind != resource.KindVM
+	}
+	actions := plan.Diff(resource.FromConfig(c), existing)
+	if len(actions) != 1 || actions[0].Op != plan.Start {
+		t.Fatalf("actions = %v", actions)
+	}
+	if err := f.a.Apply(context.Background(), actions); err != nil {
+		t.Fatal(err)
+	}
+	gone("a start")
+
+	leave()
+	if err := f.a.Down(context.Background(), f.existing()); err != nil {
+		t.Fatal(err)
+	}
+	gone("a down")
+}
