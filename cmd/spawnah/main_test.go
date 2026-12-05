@@ -430,3 +430,28 @@ func TestCredRun(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanLooksUpOnlyImagesARegistryHas(t *testing.T) {
+	f := newFixture(t)
+	var asked []string
+	f.env.digest = func(_ context.Context, image, _ string) (string, error) {
+		asked = append(asked, image)
+		return "", errors.New("no network")
+	}
+	f.writeSpec(`project = "lab"
+[vm.a]
+image = "quay.io/example/os:1"
+[vm.b]
+image = "localhost/os:1"
+[vm.c]
+image = "quay.io/example/os@sha256:af8c13aa0d365ceb9bc82f0245da840e21efc9c95e9e809c572cf4bdc1d48cb4"
+`)
+	_, out := f.plan()
+	if len(asked) != 1 || asked[0] != "quay.io/example/os:1" {
+		t.Errorf("asked about %q", asked)
+	}
+	// One that cannot be looked up is said so and planned all the same.
+	if !strings.Contains(out, "note: could not check whether quay.io/example/os:1 has moved") || !strings.Contains(out, "3 to create") {
+		t.Errorf("plan:\n%s", out)
+	}
+}

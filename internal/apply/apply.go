@@ -39,7 +39,10 @@ type Applier struct {
 	Systemd Systemd
 	// Base returns the base disk a VM's own is cloned from, building it if
 	// needed.
-	Base func(ctx context.Context, vm *resource.VM) (string, error)
+	// mustPull is set when the plan saw what the registry holds for the
+	// image: the pull then has to reach the registry, and a copy of the image
+	// that happens to be on the host is not enough.
+	Base func(ctx context.Context, vm *resource.VM, mustPull bool) (string, error)
 	// NetDown removes what a network's daemon may have left behind.
 	NetDown func(bridge string) error
 	// IsBridge reports an error unless the host has a bridge of that name.
@@ -98,7 +101,7 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 		// A VM whose disk has gone, after a replace that failed part-way
 		// for instance, gets a new one.
 		if act.Desired.Kind == resource.KindVM {
-			if err := a.prepareVM(ctx, *act.Desired); err != nil {
+			if err := a.prepareVM(ctx, *act.Desired, act.Desired.ImageDigest != ""); err != nil {
 				return err
 			}
 		}
@@ -106,7 +109,7 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 	case plan.Replace:
 		// The new base disk first: if the image cannot be had, the VM and
 		// its old disk are left as they were.
-		if _, err := a.Base(ctx, act.Desired.VM); err != nil {
+		if _, err := a.Base(ctx, act.Desired.VM, act.Desired.ImageDigest != ""); err != nil {
 			return err
 		}
 		if err := a.Systemd.Stop(ctx, act.Desired.UnitName()); err != nil {
@@ -143,7 +146,7 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 		r.ImageDigest = act.Existing.ImageDigest
 	}
 	if r.Kind == resource.KindVM {
-		if err := a.prepareVM(ctx, r); err != nil {
+		if err := a.prepareVM(ctx, r, act.Desired.ImageDigest != ""); err != nil {
 			return err
 		}
 	}
@@ -209,13 +212,13 @@ func sortedNames[V any](m map[string]V) []string {
 
 // prepareVM makes sure the VM's disk exists and its credential files match
 // the spec. An existing disk is never touched.
-func (a *Applier) prepareVM(ctx context.Context, r resource.Resource) error {
+func (a *Applier) prepareVM(ctx context.Context, r resource.Resource, lookedUp bool) error {
 	dir := a.path(resource.VMDir(r.Project, r.Name))
 	disk := filepath.Join(dir, "disk.raw")
 	if _, err := os.Stat(disk); errors.Is(err, os.ErrNotExist) {
 		// The base disk first: if the image cannot be had, nothing of the
 		// VM has been created yet.
-		base, err := a.Base(ctx, r.VM)
+		base, err := a.Base(ctx, r.VM, lookedUp)
 		if err != nil {
 			return err
 		}

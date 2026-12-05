@@ -250,8 +250,11 @@ func (e env) resolved(ctx context.Context, cfg *config.Config) []resource.Resour
 	defer cancel()
 	digests := map[string]string{}
 	for i := range desired {
-		// A name with a digest in it cannot come to mean something else.
-		if desired[i].Kind != resource.KindVM || strings.Contains(desired[i].VM.Image, "@sha256:") {
+		// A name with a digest in it cannot come to mean something else, and
+		// "localhost/" is where podman keeps images built on this host:
+		// there is no registry behind it to ask.
+		if desired[i].Kind != resource.KindVM || strings.Contains(desired[i].VM.Image, "@sha256:") ||
+			strings.HasPrefix(desired[i].VM.Image, "localhost/") {
 			continue
 		}
 		image := desired[i].VM.Image
@@ -276,12 +279,12 @@ func (e env) applier(cfg *config.Config) *apply.Applier {
 	}
 	return &apply.Applier{
 		Systemd: e.systemd,
-		Base: func(ctx context.Context, vm *resource.VM) (string, error) {
+		Base: func(ctx context.Context, vm *resource.VM, mustPull bool) (string, error) {
 			var opts image.Options
 			if in := vm.Install; in != nil {
 				opts = image.Options{Filesystem: in.Filesystem, Bootloader: in.Bootloader, Composefs: in.Composefs, KernelArgs: in.KernelArgs}
 			}
-			return builder.Base(ctx, vm.Image, vm.Disk, opts)
+			return builder.Base(ctx, vm.Image, vm.Disk, opts, mustPull)
 		},
 		NetDown:  network.Down,
 		IsBridge: network.IsBridge,

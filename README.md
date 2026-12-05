@@ -136,6 +136,15 @@ bridge = "br0"
 to install it to a disk. Use only images you would run as root, and name them
 by digest (`image@sha256:...`) if the tag is not yours to control.
 
+An image the registry could not be asked about when the plan was made is
+fetched as `podman pull --policy=newer` fetches it: what the registry has is
+pulled when it differs from the copy on the host, and the copy on the host is
+used when the pull fails, whatever the reason. So an image built on the host
+and never pushed works, as does `up` with the network down; and a login that
+has stopped working, or a name that is wrong but present on the host, passes
+for as long as the host has a copy. An image the registry did answer for is
+pulled from it, and `up` stops if that fails.
+
 The keys under `[vm.NAME.install]` are passed to `bootc install`, which is the
 image's own: an image whose bootc is older, or that lacks what an option
 needs, fails to build and says why with `-v`. Each is part of what the disk
@@ -153,6 +162,8 @@ VM whose disk was built from something else is planned as a replace:
   in it never moves and is the way to hold a VM still.
 - An image that cannot be looked up gets a `note:` line and is planned as if
   it had not moved: with no network, or a name that gives no registry.
+- A name under `localhost/`, where podman keeps images built on the host, is
+  not looked up: rebuild its VM by changing the name or tag.
 - A VM is only checked once its disk has been built while the image could be
   looked up. One made before that is not checked until its disk is next
   rebuilt.
@@ -283,7 +294,7 @@ away with an ephemeral VM's root.
 
 - systemd with `systemd-vmspawn`, and the QEMU, UEFI firmware and `swtpm` it runs
 - KVM
-- podman, to pull images and run `bootc install`
+- podman, to pull images and run `bootc install`; its `pull` must have `--policy` (6.1 is what is tested)
 
 `spawnah check` reports each of these as ok or failed, and the two that only
 some VMs need (Secure Boot firmware and `swtpm`) as ok or missing.
