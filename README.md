@@ -325,9 +325,9 @@ every start, such as a token that works once:
 - The command is a list of words, the first the program's full path. The
   program, and every directory above it, must be root's own and writable by
   nobody else, as written and where any link in the path leads: `up` refuses
-  one that another user could change, since it is run as root. It runs on the host as root, with no shell, before every
-  start of the VM: at `up`,
-  at boot, and when an ephemeral VM's guest powers off and is started again.
+  one that another user could change, since it is run as root. It runs on the
+  host as root, with no shell, before every start of the VM: at `up`, at boot,
+  and when an ephemeral VM's guest powers off and is started again.
 - What it prints is the value, less one newline at the end. It has 30 seconds.
   If it fails, prints nothing or runs out of time, the VM does not start and
   is tried again.
