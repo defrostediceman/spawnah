@@ -117,7 +117,7 @@ func TestE2ENetwork(t *testing.T) {
 				// them whole from here on is the daemon's doing.
 				deadline := time.Now().Add(5 * time.Second)
 				for {
-					ok, err := firewallIntact(bridge, nat)
+					ok, err := firewallIntact(bridge, nat, false)
 					if err == nil && ok {
 						break
 					}
@@ -169,7 +169,7 @@ func TestE2ENetwork(t *testing.T) {
 			}
 			guests.Store(&[]Guest{{Port: port, MAC: own.String()}})
 			deadline := time.Now().Add(5 * time.Second)
-			for !guardIntact(bridge, 1) {
+			for !guardIntact(bridge, 1, false) {
 				if time.Now().After(deadline) {
 					t.Fatal("the guard's rules for the guest did not appear")
 				}
@@ -229,7 +229,7 @@ func TestE2ENetwork(t *testing.T) {
 				t.Fatal(err)
 			}
 			deadline = time.Now().Add(5 * time.Second)
-			for !guardIntact(bridge, 1) {
+			for !guardIntact(bridge, 1, false) {
 				if time.Now().After(deadline) {
 					t.Fatal("the guard's rules did not come back")
 				}

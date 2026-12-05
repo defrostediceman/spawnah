@@ -91,9 +91,12 @@ func rule(parts ...[]expr.Any) []expr.Any {
 //   - drop what guests send to the host itself, unless it answers a
 //     connection the host opened
 //
+// apart, in either mode:
+//   - drop what is forwarded from the bridge back to the bridge
+//
 // DHCP is unaffected by any of it: the server reads frames from a packet
 // socket, before these rules are consulted.
-func applyFirewall(bridge string, subnet netip.Prefix, nat bool) error {
+func applyFirewall(bridge string, subnet netip.Prefix, nat, apart bool) error {
 	c, err := nftables.New()
 	if err != nil {
 		return err
@@ -120,6 +123,12 @@ func applyFirewall(bridge string, subnet netip.Prefix, nat bool) error {
 		c.AddRule(&nftables.Rule{Table: t, Chain: chain, Exprs: rule(parts...)})
 	}
 
+	// Guests kept apart at the bridge could still reach each other by way of
+	// the host, sending to it what is meant for another guest and having it
+	// routed back out of the same bridge.
+	if apart {
+		add(fwd, fromBridge, toBridge, drop)
+	}
 	if nat {
 		post := c.AddChain(&nftables.Chain{
 			Name: "postrouting", Table: t, Type: nftables.ChainTypeNAT,
@@ -153,16 +162,20 @@ type wantChain struct {
 	rules int
 }
 
-func wantChains(nat bool) map[string]wantChain {
+func wantChains(nat, apart bool) map[string]wantChain {
 	filter := *nftables.ChainPriorityFilter
+	forward := 2
+	if apart {
+		forward++
+	}
 	if nat {
 		return map[string]wantChain{
 			"postrouting": {*nftables.ChainHookPostrouting, *nftables.ChainPriorityNATSource, 1},
-			"forward":     {*nftables.ChainHookForward, filter, 2},
+			"forward":     {*nftables.ChainHookForward, filter, forward},
 		}
 	}
 	return map[string]wantChain{
-		"forward": {*nftables.ChainHookForward, filter, 2},
+		"forward": {*nftables.ChainHookForward, filter, forward},
 		"input":   {*nftables.ChainHookInput, filter, 2},
 	}
 }
@@ -173,7 +186,7 @@ func wantChains(nat bool) map[string]wantChain {
 // then not isolated. It does not read the rules themselves: what it is for
 // is rules that have gone, not a root user who rewrites one, against whom
 // nothing here would hold anyway.
-func firewallIntact(bridge string, nat bool) (bool, error) {
+func firewallIntact(bridge string, nat, apart bool) (bool, error) {
 	c, err := nftables.New()
 	if err != nil {
 		return false, err
@@ -182,7 +195,7 @@ func firewallIntact(bridge string, nat bool) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	want := wantChains(nat)
+	want := wantChains(nat, apart)
 	found := 0
 	for _, ch := range chains {
 		w, ours := want[ch.Name]
@@ -210,7 +223,7 @@ func firewallIntact(bridge string, nat bool) (bool, error) {
 // load, and looking is what would have to make up for that anyway.
 //
 // each is called at every look, for what else is kept in step that often.
-func keepFirewall(done <-chan struct{}, bridge string, subnet netip.Prefix, nat bool, logf func(string, ...any), each func()) {
+func keepFirewall(done <-chan struct{}, bridge string, subnet netip.Prefix, nat, apart bool, logf func(string, ...any), each func()) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	var (
@@ -225,7 +238,7 @@ func keepFirewall(done <-chan struct{}, bridge string, subnet netip.Prefix, nat 
 		case <-tick.C:
 		}
 		each()
-		ok, err := firewallIntact(bridge, nat)
+		ok, err := firewallIntact(bridge, nat, apart)
 		if err != nil {
 			// A check that cannot be made says nothing about the rules. A
 			// few in a row and they are put back unseen: doing so replaces
@@ -242,7 +255,7 @@ func keepFirewall(done <-chan struct{}, bridge string, subnet netip.Prefix, nat 
 				continue
 			}
 		}
-		if err := applyFirewall(bridge, subnet, nat); err != nil {
+		if err := applyFirewall(bridge, subnet, nat, apart); err != nil {
 			if errs == 0 {
 				logf("putting back the rules of network %s: %v", bridge, err)
 			}

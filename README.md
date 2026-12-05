@@ -97,7 +97,8 @@ reboot ten seconds after a panic instead.
 |---|---|---|
 | `project` | required | Scopes everything the spec creates. Letters and digits, starting with a letter |
 | `auth_file` | none | A registry login file for pulling private images. See images, below |
-| `network.NAME.mode` | `nat` | `nat`: guests reach the outside through the host. `isolated`: guests reach each other only |
+| `network.NAME.mode` | `nat` | `nat`: guests reach the outside through the host. `isolated`: guests reach nothing but each other, and only the host reaches them |
+| `network.NAME.isolate_guests` | `false` | The VMs on the network cannot reach each other, only the host and what the mode allows beyond it |
 | `network.NAME.subnet` | required | An IPv4 network from /16 to /29. The host takes the first address |
 | `vm.NAME.image` | required | A bootc container image |
 | `vm.NAME.cpus` | `1` | |
@@ -130,8 +131,8 @@ reboot ten seconds after a panic instead.
 - On an `isolated` network guests reach each other and get addresses, and
   nothing else: not the outside, and not the host. The host can still open
   connections to them, so SSH from the host works.
-- Guests on one network can reach each other, and each is held to its own
-  addresses. At a VM's port these are dropped: a frame from another MAC than
+- Guests on one network can reach each other, unless `isolate_guests` is
+  set (below), and each is held to its own addresses. At a VM's port these are dropped: a frame from another MAC than
   its unit gave it; an IPv4 or ARP packet from an address the network has
   not leased or reserved for it; a frame with a VLAN tag; what a DHCP server
   sends; and a DHCP request made in another VM's name. So a guest cannot
@@ -141,6 +142,14 @@ reboot ten seconds after a panic instead.
   a bridge of the host's is not held to anything. A VM whose unit was
   written in the last second is not yet held. And if the kernel cannot take
   the rules, the network runs without them and says so in its journal.
+- With `isolate_guests = true` the VMs on a network do not reach each other
+  at all, in IPv4 or IPv6: not directly, and not by way of the host. It is
+  for VMs that share a network only because they share a way out. On a
+  `nat` network each still reaches the host and the outside. On an
+  `isolated` one, which already keeps guests from the host, what is left is
+  VMs that only the host can open connections to. A network that cannot
+  install these rules does not start. Only VMs' own taps are kept apart:
+  an interface someone attaches to the bridge by hand is not.
 - A VM's `ip` reaches it by DHCP, so the guest must ask for an address in
   the usual way. Giving a running VM an `ip` restarts it.
 - Choose an `ip` nothing is using. A VM that already leased it from the pool
