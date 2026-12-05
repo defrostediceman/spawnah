@@ -60,6 +60,9 @@ func metadata(r resource.Resource) string {
 	if r.DiskHash != "" {
 		fmt.Fprintf(&b, "DiskHash=%s\n", r.DiskHash)
 	}
+	if r.ImageDigest != "" {
+		fmt.Fprintf(&b, "ImageDigest=%s\n", r.ImageDigest)
+	}
 	fmt.Fprintf(&b, "Spec=%s\n", r.SpecJSON())
 	return b.String()
 }

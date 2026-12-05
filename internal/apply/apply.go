@@ -131,6 +131,16 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 	}
 
 	r := *act.Desired
+	// The unit records the image its disk was built from. A disk that is
+	// kept is still built from the one recorded before. For a new disk it is
+	// what the registry said when the plan was made, not what podman then
+	// pulled: the two differ if the tag moves in between, or podman pulls
+	// through a mirror that lags, and the plan compares like with like. The
+	// cost is one more replace after such a move; recording podman's answer
+	// would replace for ever behind a mirror.
+	if act.Existing != nil && act.Op == plan.Update {
+		r.ImageDigest = act.Existing.ImageDigest
+	}
 	if r.Kind == resource.KindVM {
 		if err := a.prepareVM(ctx, r); err != nil {
 			return err

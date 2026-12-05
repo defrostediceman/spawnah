@@ -166,3 +166,28 @@ func TestChangesNameTheSpecKey(t *testing.T) {
 		t.Errorf("changes = %v", got)
 	}
 }
+
+func TestMovedImageIsAReplace(t *testing.T) {
+	d := []resource.Resource{net("lan", "a"), vm("web", "b", "c")}
+	d[1].VM = &resource.VM{Image: "quay.io/example/os:1"}
+	existing := []host.Existing{have(d[0]), have(d[1])}
+	existing[1].ImageDigest = "sha256:old"
+
+	// Not looked up, or the same: nothing to do.
+	for _, now := range []string{"", "sha256:old"} {
+		d[1].ImageDigest = now
+		if got := Diff(d, existing); len(got) != 0 {
+			t.Errorf("digest %q: %v", now, summarise(got))
+		}
+	}
+	d[1].ImageDigest = "sha256:new"
+	got := Diff(d, existing)
+	if len(got) != 1 || got[0].Op != Replace || !strings.Contains(describe(got[0]), "has moved") {
+		t.Errorf("moved: %v", summarise(got))
+	}
+	// A VM whose disk was built before digests were recorded is left alone.
+	existing[1].ImageDigest = ""
+	if got := Diff(d, existing); len(got) != 0 {
+		t.Errorf("no recorded digest: %v", summarise(got))
+	}
+}

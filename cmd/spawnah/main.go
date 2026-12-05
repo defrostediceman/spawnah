@@ -13,6 +13,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"strings"
 	"syscall"
 	"text/tabwriter"
+	"time"
 
 	"github.com/defrostediceman/spawnah/internal/apply"
 	"github.com/defrostediceman/spawnah/internal/config"
@@ -29,6 +31,7 @@ import (
 	"github.com/defrostediceman/spawnah/internal/image"
 	"github.com/defrostediceman/spawnah/internal/network"
 	"github.com/defrostediceman/spawnah/internal/plan"
+	"github.com/defrostediceman/spawnah/internal/registry"
 	"github.com/defrostediceman/spawnah/internal/resource"
 	"github.com/defrostediceman/spawnah/internal/unit"
 )
@@ -84,7 +87,10 @@ type env struct {
 	// set, says whether units may safely be pointed at it.
 	bin      string
 	checkBin func(path string) error
-	root     bool
+	// digest, when set, asks the registry what an image's name stands for
+	// now.
+	digest func(ctx context.Context, image, authFile string) (string, error)
+	root   bool
 	// verbose adds a failed command's own output to the error.
 	verbose bool
 }
@@ -126,6 +132,7 @@ func main() {
 		run:      runCommand,
 		bin:      bin,
 		checkBin: rootOwned,
+		digest:   lookUp,
 		root:     os.Geteuid() == 0,
 	}
 	os.Exit(run(e, os.Args[1:]))
@@ -220,6 +227,47 @@ func discover(ctx context.Context, e env, project string) ([]host.Existing, erro
 	return existing, nil
 }
 
+// lookUp asks the image's registry, and not for long: a plan that waits on a
+// registry that does not answer is worse than one that could not check.
+func lookUp(ctx context.Context, image, authFile string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return registry.Digest(ctx, http.DefaultClient, image, authFile)
+}
+
+// resolved is the spec's resources with each VM's image looked up, so the
+// plan can tell a tag that has moved. An image that cannot be looked up is
+// said so and planned as if it had not moved: `up` works without a network,
+// and a registry's bad day must not stop a plan.
+func (e env) resolved(ctx context.Context, cfg *config.Config) []resource.Resource {
+	desired := resource.FromConfig(cfg)
+	if e.digest == nil {
+		return desired
+	}
+	// All of them together get no longer than a registry that is not there
+	// would take for two.
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	digests := map[string]string{}
+	for i := range desired {
+		// A name with a digest in it cannot come to mean something else.
+		if desired[i].Kind != resource.KindVM || strings.Contains(desired[i].VM.Image, "@sha256:") {
+			continue
+		}
+		image := desired[i].VM.Image
+		digest, done := digests[image]
+		if !done {
+			var err error
+			if digest, err = e.digest(ctx, image, cfg.AuthFile); err != nil {
+				fmt.Fprintf(e.stderr, "note: could not check whether %s has moved: %v\n", image, err)
+			}
+			digests[image] = digest
+		}
+		desired[i].ImageDigest = digest
+	}
+	return desired
+}
+
 func (e env) applier(cfg *config.Config) *apply.Applier {
 	logf := func(format string, a ...any) { fmt.Fprintf(e.stdout, format+"\n", a...) }
 	builder := &image.Builder{
@@ -241,7 +289,7 @@ func cmdPlan(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 	if err != nil {
 		return exitError, err
 	}
-	actions := plan.Diff(resource.FromConfig(cfg), existing)
+	actions := plan.Diff(e.resolved(ctx, cfg), existing)
 	plan.Render(e.stdout, actions)
 	if len(actions) > 0 {
 		return exitChanges, nil
@@ -254,7 +302,7 @@ func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error
 	if err != nil {
 		return exitError, err
 	}
-	desired := resource.FromConfig(cfg)
+	desired := e.resolved(ctx, cfg)
 	// A spec with nothing in it is far more often a wrong or half-written
 	// file than a wish to remove everything, and destroy exists for that.
 	if len(desired) == 0 && len(existing) > 0 {
