@@ -96,7 +96,7 @@ reboot ten seconds after a panic instead.
 |---|---|---|
 | `project` | required | Scopes everything the spec creates. Letters and digits, starting with a letter |
 | `auth_file` | none | A registry login file for pulling private images. See images, below |
-| `network.NAME.mode` | `nat` | `nat`: guests reach the outside through the host. `isolated`: guests reach nothing but each other |
+| `network.NAME.mode` | `nat` | `nat`: guests reach the outside through the host. `isolated`: guests reach nothing but each other, and only the host reaches them |
 | `network.NAME.isolate_guests` | `false` | The VMs on the network cannot reach each other, only the host and what the mode allows beyond it |
 | `network.NAME.subnet` | required | An IPv4 network from /16 to /29. The host takes the first address |
 | `vm.NAME.image` | required | A bootc container image |
