@@ -316,9 +316,17 @@ when the VM's disk is rebuilt for a new image, size or install option, and it is
 away with an ephemeral VM's root.
 
 - The guest sees an empty second virtio disk from early boot, `/dev/vdb` on the
-  images tested. It has no serial number, so give its filesystem a label and
-  mount it by that. Formatting and mounting it is the image's job: a line in
-  `/etc/fstab` with `x-systemd.makefs` does both.
+  images tested, with no serial number. Formatting and mounting it is the
+  image's job. A line in `/etc/fstab` that names the device and has
+  `x-systemd.makefs` does both:
+
+  ```
+  /dev/vdb  /var/lib/data  ext4  x-systemd.makefs  0 0
+  ```
+
+  A filesystem label only exists once the disk has a filesystem, so it is
+  something to mount by afterwards, not what a first boot can find the disk
+  with.
 - A larger `data` grows the disk at the next `up`, which restarts the VM;
   growing the filesystem is the guest's job. A smaller one is refused.
 - A disk left behind under the VM's name, by a unit file that was lost for
