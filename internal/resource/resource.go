@@ -68,8 +68,11 @@ type VM struct {
 	Disk    uint64 `json:"disk"`
 	Network string `json:"network,omitempty"`
 	Bridge  string `json:"bridge,omitempty"`
-	// MAC is set for every VM on a network: the spec's, or one derived from
-	// the project and VM names. IP is the address reserved for it, if the
+	// HostBridge is a bridge the host owns that the VM joins instead of one
+	// of the spec's networks.
+	HostBridge string `json:"host_bridge,omitempty"`
+	// MAC is set for every VM with a network card: the spec's, or one
+	// derived from the project and VM names. IP is the address reserved for it, if the
 	// spec has one.
 	MAC         string   `json:"mac,omitempty"`
 	IP          string   `json:"ip,omitempty"`
@@ -203,6 +206,10 @@ func FromConfig(c *config.Config) []Resource {
 			Data:               uint64(v.Data),
 			Credentials:        v.Inject.Credentials,
 			CredentialCommands: v.Inject.CredentialCommands,
+		}
+		if v.Bridge != "" {
+			spec.HostBridge = v.Bridge
+			spec.MAC = v.MAC
 		}
 		if len(v.Networks) > 0 {
 			spec.Network = v.Networks[0]

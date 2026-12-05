@@ -41,7 +41,9 @@ type Applier struct {
 	Base func(ctx context.Context, image string, size uint64) (string, error)
 	// NetDown removes what a network's daemon may have left behind.
 	NetDown func(bridge string) error
-	Unit    unit.Options
+	// IsBridge reports an error unless the host has a bridge of that name.
+	IsBridge func(name string) error
+	Unit     unit.Options
 	// Root is prepended to data paths; empty outside tests.
 	Root string
 	Logf func(format string, args ...any)
@@ -63,6 +65,12 @@ func (a *Applier) Apply(ctx context.Context, actions []plan.Action) error {
 		}
 		if err := a.checkData(*act.Desired); err != nil {
 			return fmt.Errorf("%s: %w", act.ID(), err)
+		}
+		if b := act.Desired.VM.HostBridge; b != "" {
+			if err := a.IsBridge(b); err != nil {
+				return fmt.Errorf("%s: %w", act.ID(), hint.Wrap(err,
+					"bridge names a bridge the host already has; spawnah does not make it"))
+			}
 		}
 	}
 	for _, act := range actions {

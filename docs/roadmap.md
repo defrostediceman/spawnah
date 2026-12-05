@@ -46,7 +46,7 @@ Accepted. Not built yet unless marked. All fit the scope: they are things vmspaw
 | Private images: an auth file for pulling (built) | podman's `--authfile` |
 | bootc install options: filesystem, composefs, boot loader, kernel arguments | Arguments to `bootc install` |
 | A moved image tag is noticed | Resolve the digest at plan time and show the rebuild as a plan line |
-| A VM joins a bridge the host owns | The VM's tap is attached to a named bridge. spawnah serves no DHCP on it, adds no firewall rules for it and never deletes it. Hosts have other tools on them, and spawnah has to coexist |
+| A VM joins a bridge the host owns (built) | The VM's tap is attached to a named bridge. spawnah serves no DHCP on it, adds no firewall rules for it and never deletes it. Hosts have other tools on them, and spawnah has to coexist |
 | A credential whose value comes from a host command, run before each start (built) | For single-use tokens. The command's output becomes that one credential; it is not a general hook |
 
 ### Later
@@ -60,6 +60,7 @@ In scope, not needed yet.
 | Pruning cached base disks | Must count every user of a disk by asking the units, never by inferring from files |
 | Per-VM address protection on a network | Rules that tie each VM's tap to its MAC and leased address, so one guest cannot take another's |
 | Restoring a network's rules when something else flushes them | Today the unit must be restarted |
+| Reattaching a VM when the host's bridge is made again | Binding the VM's unit to the bridge's device unit would restart it; untested |
 | Removing what a killed vmspawn leaves in `/var/tmp` | Its copy of the VM's credentials stays there until something clears it |
 | A limit on how much an ephemeral VM may write | Its throwaway layer grows with the guest's writes, up to the disk's size |
 | Ephemeral VMs sharing one disk instead of a copy each | vmspawn allows it; needs base-disk pruning to know about them first |

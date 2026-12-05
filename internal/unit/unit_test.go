@@ -249,3 +249,21 @@ image = "x"
 		t.Errorf("the command runs after the VM starts:\n%s", content)
 	}
 }
+
+func TestHostBridgeUnit(t *testing.T) {
+	c, err := config.Parse("project = \"lab\"\n[vm.job]\nimage = \"x\"\nbridge = \"br0\"\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := resource.FromConfig(c)[0]
+	content := Render(r, opts(t)).Content
+	wantAll(t, "host bridge", content,
+		"After=network-online.target\nWants=network-online.target\n",
+		"Environment=SYSTEMD_VMSPAWN_NETWORK_MAC="+r.VM.MAC+"\n",
+		" --network-tap ",
+		"ExecStartPost=/usr/local/bin/spawnah internal tap-attach --tap vt-lab-job --bridge br0 --timeout 30s\n")
+	// No unit of spawnah's stands behind the bridge.
+	if strings.Contains(content, "Requires=") {
+		t.Errorf("a VM on the host's bridge requires a unit:\n%s", content)
+	}
+}
