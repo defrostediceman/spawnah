@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -34,6 +36,7 @@ func cmdInternal(e env, args []string) int {
 		return exitError
 	}
 	cmds := map[string]func(env, *flag.FlagSet, []string) error{
+		"cred-run":    internalCredRun,
 		"netd":        internalNetd,
 		"net-down":    internalNetDown,
 		"tap-attach":  internalTapAttach,
@@ -217,4 +220,72 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 		return err
 	}
 	return exitCode(code)
+}
+
+// maxCredential is the most systemd takes for one credential.
+const maxCredential = 1 << 20
+
+// internalCredRun runs a command and keeps what it prints as a credential
+// for the VM that is about to start. One newline at the end is dropped: a
+// command that prints a token ends the line, and the token has none.
+func internalCredRun(e env, fs *flag.FlagSet, args []string) error {
+	out := fs.String("out", "", "file to write the credential to")
+	timeout := fs.Duration("timeout", 30*time.Second, "how long the command may take")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *out == "" || fs.NArg() == 0 {
+		return fmt.Errorf("--out and a command are required")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, fs.Arg(0), fs.Args()[1:]...) //nolint:gosec // the spec's own command, as its unit records it
+	value := &capped{max: maxCredential + 1}                     // room for the newline that is dropped
+	cmd.Stdout = value
+	cmd.Stderr = e.stderr
+	// The time limit is for everything the command starts, a script's
+	// children included, so they are one group and are stopped as one. One
+	// that keeps the output open after the command has gone is not waited
+	// for long either.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 2 * time.Second
+	err := cmd.Run()
+	switch {
+	case value.over:
+		return fmt.Errorf("%s: printed more than a credential holds (%d bytes)", fs.Arg(0), maxCredential)
+	case ctx.Err() != nil:
+		return fmt.Errorf("%s: took longer than %s", fs.Arg(0), *timeout)
+	case errors.Is(err, exec.ErrWaitDelay):
+		return fmt.Errorf("%s: left something running that holds its output open", fs.Arg(0))
+	case err != nil:
+		return fmt.Errorf("%s: %w", fs.Arg(0), err)
+	}
+	token := bytes.TrimSuffix(value.buf.Bytes(), []byte("\n"))
+	switch {
+	case len(token) == 0:
+		return fmt.Errorf("%s: printed nothing", fs.Arg(0))
+	case len(token) > maxCredential:
+		return fmt.Errorf("%s: printed more than a credential holds (%d bytes)", fs.Arg(0), maxCredential)
+	}
+	tmp := *out + ".tmp"
+	if err := os.WriteFile(tmp, token, 0o600); err != nil { //nolint:gosec // the unit names the path
+		return err
+	}
+	return os.Rename(tmp, *out) //nolint:gosec // the unit names the path
+}
+
+// capped keeps what is written to it up to max bytes and refuses the rest.
+type capped struct {
+	buf  bytes.Buffer
+	max  int
+	over bool
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	if c.buf.Len()+len(p) > c.max {
+		c.over = true
+		return 0, errors.New("too much output")
+	}
+	return c.buf.Write(p)
 }

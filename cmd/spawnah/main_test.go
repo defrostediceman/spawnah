@@ -390,3 +390,43 @@ func TestCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestCredRun(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "cred")
+	var stderr bytes.Buffer
+	run := func(args ...string) int {
+		stderr.Reset()
+		return cmdInternal(env{stderr: &stderr}, append([]string{"cred-run", "--out", out, "--timeout", "2s", "--"}, args...))
+	}
+
+	// One newline at the end is the command's, not the value's.
+	if code := run("/bin/sh", "-c", "echo token-1; echo noise >&2"); code != exitOK {
+		t.Fatalf("code %d: %s", code, stderr.String())
+	}
+	data, err := os.ReadFile(out)
+	if err != nil || string(data) != "token-1" {
+		t.Errorf("credential = %q, %v", data, err)
+	}
+	if info, _ := os.Stat(out); info.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %v", info.Mode().Perm())
+	}
+
+	// A command that fails, prints nothing, prints too much or does not
+	// finish fails the start and writes no value.
+	for name, args := range map[string][]string{
+		"fails":       {"/bin/sh", "-c", "echo half; exit 3"},
+		"nothing":     {"/bin/true"},
+		"hangs":       {"/bin/sleep", "30"},
+		"child":       {"/bin/sh", "-c", "sleep 30; echo late"},
+		"daemon":      {"/bin/sh", "-c", "echo tok; sleep 30 &"},
+		"too big":     {"/bin/sh", "-c", "head -c 1048578 /dev/zero"},
+		"far too big": {"/bin/sh", "-c", "head -c 3000000 /dev/zero"},
+	} {
+		if code := run(args...); code == exitOK {
+			t.Errorf("%s: succeeded", name)
+		}
+		if data, _ := os.ReadFile(out); string(data) != "token-1" {
+			t.Errorf("%s: credential became %q", name, data[:min(len(data), 20)])
+		}
+	}
+}

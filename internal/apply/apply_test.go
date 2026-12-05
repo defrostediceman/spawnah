@@ -531,3 +531,27 @@ func TestLeftoverDataDisk(t *testing.T) {
 		t.Errorf("another project's data disk was removed: %v", err)
 	}
 }
+
+func TestMissingCredentialCommandStopsBeforeAnyChange(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	prog := filepath.Join(t.TempDir(), "mint")
+	withCmd := spec + "[vm.web.inject.credential_commands]\n\"runner.token\" = [\"" + prog + "\"]\n"
+	c, err := config.Parse(withCmd, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Not there, then there and not a program.
+	for _, make := range []func(){func() {}, func() { _ = os.WriteFile(prog, []byte("#!/bin/sh\n"), 0o600) }} {
+		make()
+		f.sd.calls = nil
+		err = f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
+		if err == nil || !strings.Contains(err.Error(), "not a program that can be run") || len(f.sd.calls) != 0 {
+			t.Fatalf("err = %v, systemd calls = %q", err, f.sd.calls)
+		}
+	}
+	if err := os.Chmod(prog, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.converge(withCmd)
+}
