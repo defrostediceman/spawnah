@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"time"
 
 	"github.com/google/nftables"
 	"github.com/google/nftables/binaryutil"
@@ -97,8 +98,12 @@ func applyFirewall(bridge string, subnet netip.Prefix, nat bool) error {
 	if err != nil {
 		return err
 	}
+	// Made, removed and made again in the one transaction: whatever the
+	// table held goes, a chain of the same name with another hook included,
+	// and there is no moment without the rules.
 	t := c.AddTable(&nftables.Table{Family: nftables.TableFamilyINet, Name: tableName(bridge)})
-	c.FlushTable(t)
+	c.DelTable(t)
+	t = c.AddTable(t)
 
 	drop := []expr.Any{&expr.Verdict{Kind: expr.VerdictDrop}}
 	accept := []expr.Any{&expr.Verdict{Kind: expr.VerdictAccept}}
@@ -139,6 +144,115 @@ func applyFirewall(bridge string, subnet netip.Prefix, nat bool) error {
 		return fmt.Errorf("nftables table %s: %w", t.Name, err)
 	}
 	return nil
+}
+
+// wantChain is what firewallIntact expects of one of applyFirewall's chains.
+type wantChain struct {
+	hook  nftables.ChainHook
+	prio  nftables.ChainPriority
+	rules int
+}
+
+func wantChains(nat bool) map[string]wantChain {
+	filter := *nftables.ChainPriorityFilter
+	if nat {
+		return map[string]wantChain{
+			"postrouting": {*nftables.ChainHookPostrouting, *nftables.ChainPriorityNATSource, 1},
+			"forward":     {*nftables.ChainHookForward, filter, 2},
+		}
+	}
+	return map[string]wantChain{
+		"forward": {*nftables.ChainHookForward, filter, 2},
+		"input":   {*nftables.ChainHookInput, filter, 2},
+	}
+}
+
+// firewallIntact reports whether the network's table still has its chains,
+// on their hooks, with the number of rules they were given. Other software
+// can take them away (`nft flush ruleset` does), and an isolated network is
+// then not isolated. It does not read the rules themselves: what it is for
+// is rules that have gone, not a root user who rewrites one, against whom
+// nothing here would hold anyway.
+func firewallIntact(bridge string, nat bool) (bool, error) {
+	c, err := nftables.New()
+	if err != nil {
+		return false, err
+	}
+	chains, err := c.ListChainsOfTableFamily(nftables.TableFamilyINet)
+	if err != nil {
+		return false, err
+	}
+	want := wantChains(nat)
+	found := 0
+	for _, ch := range chains {
+		w, ours := want[ch.Name]
+		if ch.Table.Name != tableName(bridge) || !ours {
+			continue
+		}
+		if ch.Hooknum == nil || *ch.Hooknum != w.hook || ch.Priority == nil || *ch.Priority != w.prio {
+			return false, nil
+		}
+		rules, err := c.GetRules(ch.Table, ch)
+		if err != nil {
+			return false, err
+		}
+		if len(rules) != w.rules {
+			return false, nil
+		}
+		found++
+	}
+	return found == len(want), nil
+}
+
+// keepFirewall puts the network's rules back whenever they are found changed
+// or gone, until done is closed. It looks once a second. The kernel could
+// tell it of each change instead, but such messages can be dropped under
+// load, and looking is what would have to make up for that anyway.
+func keepFirewall(done <-chan struct{}, bridge string, subnet netip.Prefix, nat bool, logf func(string, ...any)) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	var (
+		errs     int       // checks in a row that could not be made
+		restores int       // since the last line about them
+		said     time.Time // when that line was
+	)
+	for {
+		select {
+		case <-done:
+			return
+		case <-tick.C:
+		}
+		ok, err := firewallIntact(bridge, nat)
+		if err != nil {
+			// A check that cannot be made says nothing about the rules. A
+			// few in a row and they are put back unseen: doing so replaces
+			// them whole and costs nothing if they were there.
+			if errs++; errs == 1 {
+				logf("checking the rules of network %s: %v", bridge, err)
+			}
+			if errs%3 != 0 {
+				continue
+			}
+		} else {
+			errs = 0
+			if ok {
+				continue
+			}
+		}
+		if err := applyFirewall(bridge, subnet, nat); err != nil {
+			if errs == 0 {
+				logf("putting back the rules of network %s: %v", bridge, err)
+			}
+			errs++
+			continue
+		}
+		// Something that removes them over and over is said once a minute,
+		// not once a second.
+		if restores++; time.Since(said) >= time.Minute {
+			logf("the rules of network %s were changed or removed by something else and have been put back (%d time(s) in the last minute)", bridge, restores)
+			restores, said = 0, time.Now()
+		}
+	}
 }
 
 func removeFirewall(bridge string) error {
