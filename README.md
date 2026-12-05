@@ -40,6 +40,20 @@ disk) unless given `-y`, and change nothing if the question goes unanswered.
 `up` refuses a spec that defines no resources while the project has some on
 the host: removing everything is what `destroy` is for.
 
+`status` shows each resource's state, how many times systemd has restarted it
+since it was last started by `up` or by hand, and its address. For an
+ephemeral VM the restarts are mostly its guest powering off. Under the table
+it names a credential command whose last run failed, which is why that VM is
+not up. systemd forgets such a failure when it reloads its units, as any `up`
+makes it do; a VM that is down is then only pointed at its journal.
+
+```
+RESOURCE  STATE       RESTARTS  ADDRESS
+vm.run1   activating  12        -
+
+vm.run1: the command for credential runner.token failed (exit status 1) at Sat 2026-12-05 11:09:08 GMT; see why with: journalctl -e -u spawnah-lab-vm-run1.service
+```
+
 An error is one line for the cause and one `hint:` line for what to do. When a
 command spawnah ran is what failed, `-v` adds that command's own output.
 

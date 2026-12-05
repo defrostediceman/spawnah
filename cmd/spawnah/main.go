@@ -18,6 +18,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -76,6 +77,10 @@ type state interface {
 	apply.Systemd
 	// State is the unit's ActiveState, such as "active", "inactive" or "failed".
 	State(ctx context.Context, unit string) string
+	// Health is how often systemd has restarted the unit since it was last
+	// started by `up` or by hand (-1 if it does not say), and the
+	// credential commands whose last run failed.
+	Health(ctx context.Context, unit string) (restarts int, failed []credFailure)
 }
 
 type env struct {
@@ -404,22 +409,49 @@ func confirm(e env, actions []plan.Action, yes bool) bool {
 
 func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error) {
 	w := tabwriter.NewWriter(e.stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "RESOURCE\tSTATE\tADDRESS")
+	fmt.Fprintln(w, "RESOURCE\tSTATE\tRESTARTS\tADDRESS")
+	var notes []string
 	// A running VM has the MAC its unit was installed with, which is not
 	// the spec's if that was edited since.
 	installed := map[string]string{}
+	// Its credential commands are likewise the ones its unit has, in the
+	// order the unit has them.
+	commands := map[string][]string{}
 	if existing, err := host.Discover(e.unitDir, cfg.Project); err == nil {
 		for _, x := range existing {
 			var vm resource.VM
 			if x.Kind == resource.KindVM && json.Unmarshal([]byte(x.Spec), &vm) == nil {
 				installed[x.Name] = vm.MAC
+				for name := range vm.CredentialCommands {
+					commands[x.Name] = append(commands[x.Name], name)
+				}
+				sort.Strings(commands[x.Name])
 			}
 		}
 	}
 	for _, r := range resource.FromConfig(cfg) {
-		st := "absent"
+		st, restarts := "absent", "-"
 		if _, err := os.Stat(unit.Path(r.Project, r.Kind, r.Name, unit.Options{UnitDir: e.unitDir})); err == nil {
 			st = e.systemd.State(ctx, r.UnitName())
+			n, failed := e.systemd.Health(ctx, r.UnitName())
+			if n >= 0 {
+				restarts = strconv.Itoa(n)
+			}
+			// systemd keeps the outcome of a command's last run only, so a
+			// failure here is why the VM is not up now.
+			for _, f := range failed {
+				name := "(unknown)"
+				if names := commands[r.Name]; r.Kind == resource.KindVM && f.index < len(names) {
+					name = names[f.index]
+				}
+				notes = append(notes, fmt.Sprintf("%s: the command for credential %s failed (%s) at %s; see why with: journalctl -e -u %s",
+					r.ID(), name, f.how, f.when, r.UnitName()))
+			}
+			// systemd forgets those outcomes when it reloads its units, which
+			// any `up` makes it do. A unit that is down still gets a pointer.
+			if len(failed) == 0 && (st == "failed" || st == "activating") {
+				notes = append(notes, fmt.Sprintf("%s is not up; see why with: journalctl -e -u %s", r.ID(), r.UnitName()))
+			}
 		}
 		addr := "-"
 		switch {
@@ -435,9 +467,18 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 			// a reservation there is made for.
 			addr = "mac " + r.VM.MAC
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\n", r.ID(), st, addr)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", r.ID(), st, restarts, addr)
 	}
-	return exitOK, w.Flush()
+	if err := w.Flush(); err != nil {
+		return exitError, err
+	}
+	for i, n := range notes {
+		if i == 0 {
+			fmt.Fprintln(e.stdout)
+		}
+		fmt.Fprintln(e.stdout, n)
+	}
+	return exitOK, nil
 }
 
 // rootOwned refuses a spawnah binary that someone other than root could
