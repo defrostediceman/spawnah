@@ -55,7 +55,7 @@ func TestBaseBuildsOnceAndCaches(t *testing.T) {
 	b := &Builder{Run: p.run, CacheDir: filepath.Join(t.TempDir(), "images"), Logf: t.Logf}
 	const size = 1 << 20
 
-	base, err := b.Base(context.Background(), "quay.io/example/os:1", size, Options{})
+	base, err := b.Base(context.Background(), "quay.io/example/os:1", size, Options{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestBaseBuildsOnceAndCaches(t *testing.T) {
 		t.Errorf("calls = %q", p.calls)
 	}
 
-	again, err := b.Base(context.Background(), "quay.io/example/os:1", size, Options{})
+	again, err := b.Base(context.Background(), "quay.io/example/os:1", size, Options{}, false)
 	if err != nil || again != base {
 		t.Fatalf("second call: %s, %v", again, err)
 	}
@@ -75,7 +75,7 @@ func TestBaseBuildsOnceAndCaches(t *testing.T) {
 		t.Errorf("cached build ran the install again: %q", p.calls)
 	}
 
-	other, err := b.Base(context.Background(), "quay.io/example/os:1", 2*size, Options{})
+	other, err := b.Base(context.Background(), "quay.io/example/os:1", 2*size, Options{}, false)
 	if err != nil || other == base {
 		t.Errorf("a different size reused the disk: %s, %v", other, err)
 	}
@@ -85,7 +85,7 @@ func TestBaseFailedBuildLeavesNothing(t *testing.T) {
 	p := &fakePodman{failRun: true}
 	cache := filepath.Join(t.TempDir(), "images")
 	b := &Builder{Run: p.run, CacheDir: cache, Logf: t.Logf}
-	if _, err := b.Base(context.Background(), "quay.io/example/os:1", 1<<20, Options{}); err == nil {
+	if _, err := b.Base(context.Background(), "quay.io/example/os:1", 1<<20, Options{}, false); err == nil {
 		t.Fatal("want error")
 	}
 	entries, err := os.ReadDir(cache)
@@ -99,7 +99,7 @@ func TestBaseRejectsOddDigest(t *testing.T) {
 		return []byte("<none>\n"), nil
 	}
 	b := &Builder{Run: run, CacheDir: t.TempDir(), Logf: t.Logf}
-	if _, err := b.Base(context.Background(), "x", 1<<20, Options{}); err == nil || !strings.Contains(err.Error(), "unexpected digest") {
+	if _, err := b.Base(context.Background(), "x", 1<<20, Options{}, false); err == nil || !strings.Contains(err.Error(), "unexpected digest") {
 		t.Errorf("err = %v", err)
 	}
 }
@@ -156,16 +156,16 @@ func TestAuthFileGoesToPull(t *testing.T) {
 	p := &fakePodman{}
 	b := &Builder{Run: p.run, CacheDir: t.TempDir(), AuthFile: auth, Logf: t.Logf}
 	// A login file that is not there is reported before podman is asked.
-	if _, err := b.Base(context.Background(), "registry.example/private/os:1", 1<<20, Options{}); err == nil || len(p.calls) != 0 {
+	if _, err := b.Base(context.Background(), "registry.example/private/os:1", 1<<20, Options{}, false); err == nil || len(p.calls) != 0 {
 		t.Fatalf("err = %v, calls = %q", err, p.calls)
 	}
 	if err := os.WriteFile(auth, []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.Base(context.Background(), "registry.example/private/os:1", 1<<20, Options{}); err != nil {
+	if _, err := b.Base(context.Background(), "registry.example/private/os:1", 1<<20, Options{}, false); err != nil {
 		t.Fatal(err)
 	}
-	if want := "podman pull --quiet --authfile=" + auth + " -- registry.example/private/os:1"; p.calls[0] != want {
+	if want := "podman pull --quiet --policy=newer --authfile=" + auth + " -- registry.example/private/os:1"; p.calls[0] != want {
 		t.Errorf("pull = %q; want %q", p.calls[0], want)
 	}
 }
@@ -174,7 +174,7 @@ func TestInstallOptions(t *testing.T) {
 	p := &fakePodman{}
 	b := &Builder{Run: p.run, CacheDir: t.TempDir(), Logf: t.Logf}
 	opts := Options{Filesystem: "ext4", Bootloader: "systemd", Composefs: true, KernelArgs: []string{"console=ttyS0", "-quiet"}}
-	with, err := b.Base(context.Background(), "quay.io/example/os:1", 1<<20, opts)
+	with, err := b.Base(context.Background(), "quay.io/example/os:1", 1<<20, opts, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestInstallOptions(t *testing.T) {
 	}
 	// Each set of options has a disk of its own; the default's is the one
 	// cached before there were options.
-	plain, err := b.Base(context.Background(), "quay.io/example/os:1", 1<<20, Options{})
+	plain, err := b.Base(context.Background(), "quay.io/example/os:1", 1<<20, Options{}, false)
 	if err != nil || plain == with {
 		t.Errorf("default disk %s, with options %s, %v", plain, with, err)
 	}
@@ -196,5 +196,23 @@ func TestInstallOptions(t *testing.T) {
 	// one of them again. Not to be updated to make a test pass.
 	if got := cacheKey(testDigest, 1<<20, Options{}); got != "216de6ed9917640b2b4899d6aaab35a0" {
 		t.Errorf("the default disk's cache key changed: %s", got)
+	}
+}
+
+// Left to choose, the pull settles for the host's copy; told the registry
+// has been seen, it does not.
+func TestPullPolicy(t *testing.T) {
+	for mustPull, want := range map[bool]string{
+		false: "podman pull --quiet --policy=newer -- quay.io/example/os:1",
+		true:  "podman pull --quiet -- quay.io/example/os:1",
+	} {
+		p := &fakePodman{}
+		b := &Builder{Run: p.run, CacheDir: t.TempDir(), Logf: t.Logf}
+		if _, err := b.Base(context.Background(), "quay.io/example/os:1", 1<<20, Options{}, mustPull); err != nil {
+			t.Fatal(err)
+		}
+		if p.calls[0] != want {
+			t.Errorf("mustPull %v: pull = %q; want %q", mustPull, p.calls[0], want)
+		}
 	}
 }
