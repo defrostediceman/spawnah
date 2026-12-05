@@ -152,6 +152,11 @@ func vmService(r resource.Resource, o Options) string {
 		deps += "StartLimitIntervalSec=600\nStartLimitBurst=60\n"
 	}
 
+	// vmspawn copies the VM's credentials to /var/tmp for QEMU to read, in a
+	// place of its own choosing, and one that is killed leaves them there on
+	// disk. TemporaryFileSystem= gives the unit a /var/tmp of its own, in
+	// memory, that goes when the unit stops, however it stops.
+	//
 	// vmspawn runs under spawnah, which holds its console on a socket for
 	// `spawnah console`. Stopping the unit would hard-kill QEMU, so ExecStop
 	// asks vmspawn for a clean power-off first and systemd only signals what
@@ -163,6 +168,7 @@ Description=spawnah vm %s/%s
 Type=exec
 RuntimeDirectory=%s
 RuntimeDirectoryMode=0700
+TemporaryFileSystem=/var/tmp:mode=0700
 %sExecStart=%s
 %sExecStop=%s
 KillMode=mixed
