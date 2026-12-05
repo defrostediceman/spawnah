@@ -61,6 +61,7 @@ From the same operators, once their runners were on spawnah.
 | Longer project and VM names for a VM on a network | Later. The limit is the tap's name, which vmspawn derives from the machine's |
 | A serial number on the data disk | Later. vmspawn's `--bind-volume` gives none; a filesystem label works today |
 | Removing one cached disk by name | Later. `images prune` removes every unused one; nothing removes just one |
+| A VM's console kept on the host | Built. `vm.NAME.log_console` copies it to the journal under the VM's unit, so a boot that failed can be read after the VM has cycled |
 
 ### Later
 

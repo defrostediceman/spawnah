@@ -84,6 +84,25 @@ you can log in to, such as a stock `fedora-bootc`, needs
 `console_autologin = true` under `[vm.NAME.inject]`, which logs root in on the
 console without a password.
 
+`console` shows what the console printed lately and no more. With
+`log_console = true` on a VM, everything it prints is also kept in the host's
+journal under the VM's unit, a line at a time and without the terminal's
+control sequences:
+
+```
+journalctl -u spawnah-PROJECT-vm-NAME -g '^console: '
+```
+
+That is where to read a boot that failed, after the VM has been restarted,
+replaced or destroyed. Anyone who may read the host's journal may read it, so
+it is off unless asked for: a guest that prints a secret on its console
+prints it there. Turning it on or off restarts the VM.
+
+A guest cannot flood the journal with it: after a burst of a few thousand
+lines, 200 a second are kept and the rest are dropped, with a line saying how
+many. A line the guest does not end is passed on after a second, or in
+pieces if it grows long.
+
 A guest whose kernel panics normally halts, and the VM then stays running and
 unreachable. `reboot_on_panic = true` under `[vm.NAME.inject]` makes the guest
 reboot ten seconds after a panic instead.
@@ -106,6 +125,7 @@ reboot ten seconds after a panic instead.
 | `vm.NAME.networks` | none | At most one network from the spec |
 | `vm.NAME.mac` | derived from the names | The network card's MAC address. The same on every start either way |
 | `vm.NAME.ip` | from the pool | An address on the VM's network that is kept for it. Not with `bridge` |
+| `vm.NAME.log_console` | `false` | Keep what the VM prints on its console in the host's journal. See the console, above |
 | `vm.NAME.tpm` | `false` | A virtual TPM whose state is kept with the disk |
 | `vm.NAME.secure_boot` | `false` | Boot with Secure Boot enforced, using the firmware's vendor keys |
 | `vm.NAME.ephemeral` | `false` | What the guest writes is thrown away at every stop. See ephemeral VMs, below |

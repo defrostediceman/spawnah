@@ -99,6 +99,7 @@ type VM struct {
 	// setting existed keep their hash.
 	ConsoleAutologin bool `json:"console_autologin,omitempty"`
 	RebootOnPanic    bool `json:"reboot_on_panic,omitempty"`
+	LogConsole       bool `json:"log_console,omitempty"`
 	Ephemeral        bool `json:"ephemeral,omitempty"`
 	// Install is nil when the image is installed the default way, so that
 	// VMs made before the options existed keep their hashes.
@@ -237,6 +238,7 @@ func FromConfig(c *config.Config) []Resource {
 
 			ConsoleAutologin:   v.Inject.ConsoleAutologin,
 			RebootOnPanic:      v.Inject.RebootOnPanic,
+			LogConsole:         v.LogConsole,
 			Ephemeral:          v.Ephemeral,
 			Data:               uint64(v.Data),
 			Credentials:        v.Inject.Credentials,

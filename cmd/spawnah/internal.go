@@ -225,6 +225,7 @@ func (c exitCode) Error() string { return fmt.Sprintf("exit status %d", int(c)) 
 // its own and serves that terminal for `spawnah console`.
 func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 	socket := fs.String("socket", "", "unix socket to serve the console on")
+	logConsole := fs.Bool("log-console", false, "copy what the VM prints on its console to stderr, a line at a time")
 	state := fs.String("trouble", "", "the VM's note of trouble, for a VM with credential commands")
 	await := fs.String("await", "", "file that tap-attach makes, without which the VM is not taken for settled")
 	stopping := fs.String("stopping", "", "file that vm-poweroff makes when the VM is told to stop")
@@ -273,6 +274,13 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 		Socket: *socket,
 		Argv:   fs.Args(),
 		Logf:   func(format string, a ...any) { fmt.Fprintf(e.stderr, format+"\n", a...) },
+	}
+	// A console that is kept goes to stderr, which for a unit is the
+	// journal, a line at a time and marked as the guest's.
+	if *logConsole {
+		lines := &console.Lines{Out: e.stderr, Prefix: "console: "}
+		defer lines.Close()
+		s.Log = lines
 	}
 	// See trouble.go. A VM that stays up, attached to its network if it has
 	// one, is out of trouble; one that stops before it could have run

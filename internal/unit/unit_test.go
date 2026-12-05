@@ -313,3 +313,18 @@ t = ["/usr/local/bin/mint"]
 		}
 	}
 }
+
+// A VM whose console is kept has it copied to the journal, with no limit on
+// how fast; no other VM's unit changes.
+func TestLogConsoleUnit(t *testing.T) {
+	c, err := config.Parse("project = \"lab\"\n[vm.job]\nimage = \"x\"\nlog_console = true\nephemeral = true\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAll(t, "console kept", Render(resource.FromConfig(c)[0], opts(t)).Content,
+		"vm-run --socket /run/spawnah/lab-job/console --runtime /var/lib/spawnah/lab/vms/job/run --log-console -- ",
+		"Restart=always\nLogRateLimitIntervalSec=0\n")
+	if plain := Render(resources(t)["vm.solo"], opts(t)).Content; strings.Contains(plain, "log-console") || strings.Contains(plain, "LogRateLimit") {
+		t.Errorf("a VM that did not ask has it:\n%s", plain)
+	}
+}

@@ -118,6 +118,13 @@ func vmService(r resource.Resource, o Options) string {
 		// due a new one. `systemctl stop` still stops it.
 		restart = "always"
 	}
+	if v.LogConsole {
+		// A booting guest prints more in a moment than journald lets one
+		// unit log before it starts dropping lines. vm-run bounds what it
+		// passes on itself, and says when it has dropped any.
+		run = append(run, "--log-console")
+		restart += "\nLogRateLimitIntervalSec=0"
+	}
 	if v.MAC != "" {
 		mac = "Environment=SYSTEMD_VMSPAWN_NETWORK_MAC=" + v.MAC + "\n"
 	}
