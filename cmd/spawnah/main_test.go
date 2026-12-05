@@ -15,6 +15,7 @@ import (
 
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/hint"
+	"github.com/defrostediceman/spawnah/internal/image"
 	"github.com/defrostediceman/spawnah/internal/plan"
 	"github.com/defrostediceman/spawnah/internal/resource"
 	"github.com/defrostediceman/spawnah/internal/unit"
@@ -453,5 +454,106 @@ image = "quay.io/example/os@sha256:af8c13aa0d365ceb9bc82f0245da840e21efc9c95e9e8
 	// One that cannot be looked up is said so and planned all the same.
 	if !strings.Contains(out, "note: could not check whether quay.io/example/os:1 has moved") || !strings.Contains(out, "3 to create") {
 		t.Errorf("plan:\n%s", out)
+	}
+}
+
+func TestImages(t *testing.T) {
+	f := newFixture(t)
+	f.env.root = true
+	f.env.cacheDir = filepath.Join(f.dir, "images")
+	images := func(args ...string) (int, string) {
+		f.out.Reset()
+		return run(f.env, append([]string{"images"}, args...)), f.out.String()
+	}
+	if code, out := images(); code != exitOK || !strings.Contains(out, "No disks are cached") {
+		t.Fatalf("no cache yet: code %d\n%s", code, out)
+	}
+	if err := os.MkdirAll(f.env.cacheDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const usedName, spareName = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	file := func(name, content string) string {
+		p := filepath.Join(f.env.cacheDir, name)
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	used := file(usedName+".raw", "disk")
+	file(usedName+".json", `{"image":"quay.io/example/os:1","options":{"filesystem":"ext4","kernel_args":["quiet"]}}`)
+	spare := file(spareName+".raw", "disk")
+	spareNote := file(spareName+".json", `{"image":"quay.io/example/os:0"}`)
+	// Not cached disks, whatever they are called: never listed, so never
+	// pruned.
+	stray := file("notes.raw", "someone's file")
+	orphan := file("cccccccccccccccccccccccccccccccc.json", "{}")
+	work := filepath.Join(f.env.cacheDir, ".build-123")
+	if err := os.Mkdir(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// The fixture's VM does not say which disk it came from yet: it is
+	// named, and counts for nothing.
+	f.install()
+	code, out := images()
+	if code != exitOK || !strings.Contains(out, "Not on record, made by an older spawnah: lab/web.") || strings.Contains(out, "notes") {
+		t.Fatalf("list with an unrecorded VM: code %d\n%s", code, out)
+	}
+
+	units, err := filepath.Glob(filepath.Join(f.env.unitDir, "spawnah-*-vm-*.service"))
+	if err != nil || len(units) != 1 {
+		t.Fatalf("units = %v, %v", units, err)
+	}
+	data, err := os.ReadFile(units[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(units[0], []byte(strings.Replace(string(data), "\nSpec=", "\nBase="+usedName+"\nSpec=", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out = images()
+	wantRow := usedName + "  quay.io/example/os:1 [ext4, quiet]"
+	if code != exitOK || !strings.Contains(out, wantRow) || !strings.Contains(out, "lab/web") || strings.Contains(out, "Not on record") {
+		t.Errorf("list: code %d\n%s", code, out)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, spareName) && strings.Contains(line, "lab/web") {
+			t.Errorf("the VM is listed against the wrong disk:\n%s", out)
+		}
+	}
+
+	// A prune stays out of the way of an `up` that may hold a disk nothing
+	// records yet.
+	unlock, err := image.Lock(f.env.cacheDir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, out := images("prune"); code != exitError || !strings.Contains(out, "run prune again") {
+		t.Errorf("prune during an up: code %d\n%s", code, out)
+	}
+	unlock()
+
+	code, out = images("prune")
+	if code != exitOK || !strings.Contains(out, "removed "+spareName) || !strings.Contains(out, "1 disk(s) removed") ||
+		!strings.Contains(out, "1 kept") || !strings.Contains(out, "2 leftover(s)") {
+		t.Errorf("prune: code %d\n%s", code, out)
+	}
+	for _, kept := range []string{used, stray} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Errorf("%s was removed: %v", kept, err)
+		}
+	}
+	for _, gone := range []string{spare, spareNote, orphan, work} {
+		if _, err := os.Stat(gone); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s is still there: %v", gone, err)
+		}
+	}
+
+	if code, out := images("nonsense"); code != exitError || !strings.Contains(out, "spawnah images prune") {
+		t.Errorf("bad argument: code %d\n%s", code, out)
+	}
+	f.env.root = false
+	if code, out := images(); code != exitError || !strings.Contains(out, "sudo") {
+		t.Errorf("without root: code %d\n%s", code, out)
 	}
 }
