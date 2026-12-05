@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -40,6 +41,8 @@ type Server struct {
 	// Argv is the command to run on the pseudo-terminal.
 	Argv []string
 	Logf func(format string, args ...any)
+	// Log, if set, is given everything the command prints, as it comes.
+	Log io.Writer
 
 	mu      sync.Mutex
 	recent  []byte
@@ -117,6 +120,9 @@ func (s *Server) output(master *os.File) {
 	for {
 		n, err := master.Read(buf)
 		if n > 0 {
+			if s.Log != nil {
+				_, _ = s.Log.Write(buf[:n])
+			}
 			s.mu.Lock()
 			s.recent = append(s.recent, buf[:n]...)
 			if len(s.recent) > scrollback {
