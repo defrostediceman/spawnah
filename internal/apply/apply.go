@@ -37,8 +37,9 @@ type Systemd interface {
 
 type Applier struct {
 	Systemd Systemd
-	// Base returns the base disk for an image at a size, building it if needed.
-	Base func(ctx context.Context, image string, size uint64) (string, error)
+	// Base returns the base disk a VM's own is cloned from, building it if
+	// needed.
+	Base func(ctx context.Context, vm *resource.VM) (string, error)
 	// NetDown removes what a network's daemon may have left behind.
 	NetDown func(bridge string) error
 	// IsBridge reports an error unless the host has a bridge of that name.
@@ -105,7 +106,7 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 	case plan.Replace:
 		// The new base disk first: if the image cannot be had, the VM and
 		// its old disk are left as they were.
-		if _, err := a.Base(ctx, act.Desired.VM.Image, act.Desired.VM.Disk); err != nil {
+		if _, err := a.Base(ctx, act.Desired.VM); err != nil {
 			return err
 		}
 		if err := a.Systemd.Stop(ctx, act.Desired.UnitName()); err != nil {
@@ -214,7 +215,7 @@ func (a *Applier) prepareVM(ctx context.Context, r resource.Resource) error {
 	if _, err := os.Stat(disk); errors.Is(err, os.ErrNotExist) {
 		// The base disk first: if the image cannot be had, nothing of the
 		// VM has been created yet.
-		base, err := a.Base(ctx, r.VM.Image, r.VM.Disk)
+		base, err := a.Base(ctx, r.VM)
 		if err != nil {
 			return err
 		}
