@@ -28,6 +28,10 @@ const (
 	netSchema  = "2"
 	vmSchema   = "3"
 	diskSchema = "1"
+	// credSchema is mixed in as well for a VM with credential commands, so
+	// that a change to how those are run restarts only the VMs that have
+	// them.
+	credSchema = "2"
 )
 
 const (
@@ -181,6 +185,13 @@ func DataPath(project, vm string) string {
 	return filepath.Join(StorageDir, DataVolume(project, vm)+".volume")
 }
 
+// TroubleFile is where a VM with credential commands keeps a note of its
+// trouble between starts. It is in the VM's directory because the unit's
+// runtime directory is emptied at every stop.
+func TroubleFile(project, vm string) string {
+	return filepath.Join(VMDir(project, vm), "trouble.json")
+}
+
 // LeaseFile is where a network's DHCP leases are kept.
 func LeaseFile(project, network string) string {
 	return filepath.Join(ProjectDir(project), "nets", network, "leases.json")
@@ -250,7 +261,7 @@ func FromConfig(c *config.Config) []Resource {
 		}
 		out = append(out, Resource{
 			Project: c.Project, Kind: KindVM, Name: name,
-			Hash: hash(vmSchema, spec),
+			Hash: hash(vmVersion(spec), spec),
 			DiskHash: hash(diskSchema, struct {
 				Image   string
 				Disk    uint64
@@ -260,6 +271,13 @@ func FromConfig(c *config.Config) []Resource {
 		})
 	}
 	return out
+}
+
+func vmVersion(v *VM) string {
+	if len(v.CredentialCommands) > 0 {
+		return vmSchema + "+" + credSchema
+	}
+	return vmSchema
 }
 
 func hash(version string, v any) string {

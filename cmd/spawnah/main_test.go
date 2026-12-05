@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/hint"
@@ -524,7 +525,7 @@ func TestImages(t *testing.T) {
 	// named, and counts for nothing.
 	f.install()
 	code, out := images()
-	if code != exitOK || !strings.Contains(out, "Not on record, made by an older spawnah: lab/web.") || strings.Contains(out, "notes") {
+	if code != exitOK || !strings.Contains(out, "did not record the disk a VM was copied from: lab/web.") || strings.Contains(out, "notes") {
 		t.Fatalf("list with an unrecorded VM: code %d\n%s", code, out)
 	}
 
@@ -541,7 +542,7 @@ func TestImages(t *testing.T) {
 	}
 	code, out = images()
 	wantRow := usedName + "  quay.io/example/os:1 [ext4, quiet]"
-	if code != exitOK || !strings.Contains(out, wantRow) || !strings.Contains(out, "lab/web") || strings.Contains(out, "Not on record") {
+	if code != exitOK || !strings.Contains(out, wantRow) || !strings.Contains(out, "lab/web") || strings.Contains(out, "older spawnah") {
 		t.Errorf("list: code %d\n%s", code, out)
 	}
 	for _, line := range strings.Split(out, "\n") {
@@ -671,5 +672,152 @@ func TestStatusShowsRestartsAndFailedCredentialCommand(t *testing.T) {
 	st.health[web] = ""
 	if out := status(); !regexp.MustCompile(`vm\.web\s+failed\s+-\s`).MatchString(out) {
 		t.Errorf("nothing shown:\n%s", out)
+	}
+}
+
+// A VM's trouble is slowed down the longer it lasts, whatever kind it is,
+// ends when the VM stays up, and is forgotten after a long silence.
+func TestTrouble(t *testing.T) {
+	start := time.Unix(1_800_000_000, 0)
+	// simulate plays a VM's starts for an hour as its unit would: a wait,
+	// the commands, then either a failure or a VM that lives for a time,
+	// and systemd's 5 s before the next start. It returns how often the
+	// commands ran in the first ten minutes and in the hour, and the
+	// longest wait.
+	simulate := func(tr *trouble, commands time.Duration, fails bool, life time.Duration) (tenMin, hour int, longest time.Duration) {
+		now := start
+		for now.Sub(start) < time.Hour {
+			wait := tr.begin(now)
+			longest = max(longest, wait)
+			now = now.Add(wait)
+			if now.Sub(start) < 10*time.Minute {
+				tenMin++
+			}
+			hour++
+			now = now.Add(commands)
+			switch {
+			case fails:
+				tr.went(now, "credential runner.token: exit status 1")
+			case life < settled:
+				now = now.Add(life)
+				tr.went(now, "the VM stopped")
+			default:
+				tr.over()
+				now = now.Add(life)
+			}
+			now = now.Add(5 * time.Second)
+		}
+		return tenMin, hour, longest
+	}
+	for name, c := range map[string]struct {
+		commands time.Duration
+		fails    bool
+		life     time.Duration
+		most     int // runs of the commands in an hour, at most
+	}{
+		"a command that fails at once":          {0, true, 0, 70},
+		"a command that hangs":                  {30 * time.Second, true, 0, 45},
+		"two slow commands, the second failing": {12 * time.Second, true, 0, 60},
+		"a VM that dies at once":                {time.Second, false, 0, 70},
+		"a VM that dies after four seconds":     {time.Second, false, 4 * time.Second, 70},
+		"a VM that dies after nine seconds":     {6 * time.Second, false, 9 * time.Second, 65},
+	} {
+		var tr trouble
+		tenMin, hour, longest := simulate(&tr, c.commands, c.fails, c.life)
+		if hour > c.most || tenMin > 36 || longest != 5*time.Minute || tr.Since != start.Add(c.commands+min(c.life, settled)) && tr.Since != start.Add(c.commands) {
+			t.Errorf("%s: %d runs in ten minutes, %d in an hour, longest wait %s, since %s", name, tenMin, hour, longest, tr.Since.Sub(start))
+		}
+	}
+
+	// A healthy VM that takes a job and powers off is never slowed, however
+	// short the job.
+	var tr trouble
+	if _, hour, longest := simulate(&tr, time.Second, false, 11*time.Second); longest != 0 || hour < 200 {
+		t.Errorf("healthy: %d cycles in an hour, longest wait %s", hour, longest)
+	}
+
+	// Trouble ends when the VM stays up: the start after is not delayed.
+	tr = trouble{}
+	simulate(&tr, 0, true, 0)
+	now := start.Add(time.Hour)
+	if wait := tr.begin(now); wait != 5*time.Minute {
+		t.Errorf("after an hour of failures the wait is %s", wait)
+	}
+	tr.over()
+	if wait := tr.begin(now.Add(time.Minute)); wait != 0 || !tr.Since.IsZero() {
+		t.Errorf("after it stayed up: wait %s, %+v", wait, tr)
+	}
+
+	// Nothing tried for ten minutes, as across a reboot, and it is
+	// forgotten; likewise times the clock has since been set back before.
+	for name, at := range map[string]time.Time{"stale": start.Add(11 * time.Minute), "clock set back": start.Add(-time.Hour)} {
+		tr = trouble{}
+		tr.begin(start)
+		tr.went(start, "x")
+		if wait := tr.begin(at); wait != 0 || !tr.Since.IsZero() || tr.Error != "" {
+			t.Errorf("%s: wait %s, %+v", name, wait, tr)
+		}
+	}
+}
+
+func TestCredentialCommandsKeepNoteOfTrouble(t *testing.T) {
+	dir := t.TempDir()
+	out, state := filepath.Join(dir, "cred"), filepath.Join(dir, "trouble.json")
+	var stderr bytes.Buffer
+	internal := func(args ...string) int { return cmdInternal(env{stderr: &stderr}, args) }
+
+	// A start with no trouble waits for nothing and notes that it began.
+	began := time.Now()
+	if code := internal("cred-wait", "--state", state); code != exitOK || time.Since(began) > 2*time.Second {
+		t.Fatalf("code %d after %s: %s", code, time.Since(began), stderr.String())
+	}
+	if tr, ok := readTrouble(state); !ok || tr.Last.IsZero() || !tr.Since.IsZero() {
+		t.Errorf("after a clean start: %+v, %v", tr, ok)
+	}
+	// A command that fails is noted, by its credential's name.
+	if internal("cred-run", "--out", out, "--state", state, "--name", "runner.token", "--", "/bin/false") == exitOK {
+		t.Fatal("a failing command succeeded")
+	}
+	tr, _ := readTrouble(state)
+	if tr.Since.IsZero() || !strings.HasPrefix(tr.Error, "credential runner.token: /bin/false") {
+		t.Errorf("after a failure: %+v", tr)
+	}
+	// One that works leaves the trouble as it is: it is over when the VM
+	// has stayed up, not before.
+	if code := internal("cred-run", "--out", out, "--state", state, "--name", "runner.token", "--", "/bin/echo", "tok"); code != exitOK {
+		t.Fatal(stderr.String())
+	}
+	if after, _ := readTrouble(state); after.Since != tr.Since {
+		t.Errorf("a command that worked changed the note: %+v", after)
+	}
+
+	// A start that has to wait stops waiting when the note is removed,
+	// which is how `spawnah up` says: now.
+	old := trouble{Since: time.Now().Add(-10 * time.Minute), Last: time.Now().Add(-time.Minute), Error: "x"}
+	if err := old.write(state); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(1500 * time.Millisecond)
+		_ = os.Remove(state)
+	}()
+	began = time.Now()
+	if code := internal("cred-wait", "--state", state); code != exitOK {
+		t.Fatal(stderr.String())
+	}
+	if took := time.Since(began); took < time.Second || took > 10*time.Second {
+		t.Errorf("the wait took %s; want it cut short when the note went", took)
+	}
+
+	// A note that cannot be kept still slows the start down.
+	began = time.Now()
+	done := make(chan int, 1)
+	go func() {
+		done <- internal("cred-wait", "--state", filepath.Join(dir, "no such directory", "trouble.json"))
+	}()
+	select {
+	case <-done:
+		t.Errorf("a start with no note to keep did not wait (%s)", time.Since(began))
+	case <-time.After(2 * time.Second):
 	}
 }
