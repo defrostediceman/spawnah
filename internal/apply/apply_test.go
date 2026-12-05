@@ -923,6 +923,19 @@ func TestMissingDataDiskIsNotMadeAgain(t *testing.T) {
 	if _, err := os.Stat(data); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("an empty disk was made in its place: %v", err)
 	}
+	// Nor for a VM made before records were kept, which has only its unit's
+	// spec to say that it had a disk.
+	record := filepath.Join(f.root, resource.DataRecord("lab", "web"))
+	if err := os.Remove(record); err != nil {
+		t.Fatal(err)
+	}
+	err = f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
+	if err == nil || !strings.Contains(err.Error(), "is not there, and the VM had one") {
+		t.Fatalf("with no record: %v", err)
+	}
+	if err := os.WriteFile(record, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	// Nor after `data` was taken out of the spec and put back: the record
 	// that it has a disk is not the unit's, and is still there.
 	f.converge(spec)

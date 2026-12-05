@@ -7,6 +7,7 @@ package apply
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -82,7 +83,7 @@ func (a *Applier) Apply(ctx context.Context, actions []plan.Action) error {
 		if err := a.checkEncrypted(ctx, act.Desired.VM); err != nil {
 			return fmt.Errorf("%s: %w", act.ID(), err)
 		}
-		if err := a.checkData(*act.Desired); err != nil {
+		if err := a.checkData(act); err != nil {
 			return fmt.Errorf("%s: %w", act.ID(), err)
 		}
 		if a.SafeProgram != nil {
@@ -485,7 +486,8 @@ func (a *Applier) prepareData(r resource.Resource) error {
 // checkData looks at what is where the VM's data disk goes. Something that
 // is not a plain file is not spawnah's to write through, and a smaller disk
 // than there is would cut off whatever the guest keeps at its end.
-func (a *Applier) checkData(r resource.Resource) error {
+func (a *Applier) checkData(act plan.Action) error {
+	r := *act.Desired
 	if r.VM.Data == 0 {
 		return nil
 	}
@@ -497,7 +499,14 @@ func (a *Applier) checkData(r resource.Resource) error {
 		// has not gone by spawnah's doing: more likely what holds it is not
 		// mounted, and an empty disk made in its place would be formatted
 		// and used by the guest, with the real one in the way later.
-		if _, merr := os.Stat(a.path(resource.DataRecord(r.Project, r.Name))); merr == nil {
+		// A VM made before records were kept has none until its next start
+		// writes one, so the unit's own spec counts as well.
+		_, merr := os.Stat(a.path(resource.DataRecord(r.Project, r.Name)))
+		var had resource.VM
+		if act.Existing != nil && json.Unmarshal([]byte(act.Existing.Spec), &had) != nil {
+			had = resource.VM{}
+		}
+		if merr == nil || had.Data > 0 {
 			return hint.Wrap(fmt.Errorf("the data disk %s is not there, and the VM had one", path),
 				"if what holds it is not mounted, mount it; to give the VM a new, empty disk instead: (umask 077; truncate -s %d %s)", r.VM.Data, path)
 		}
