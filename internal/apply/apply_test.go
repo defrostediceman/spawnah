@@ -732,11 +732,38 @@ func TestApplyGoesOnPastAVMThatFails(t *testing.T) {
 		}
 	}
 
-	// Two that fail are both named.
+	// All that fail are named.
 	f = newFixture(t)
 	f.sd.failOn = "restart spawnah-lab-vm-"
 	err = f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), nil))
 	if err == nil || !strings.Contains(err.Error(), "3 of the plan's actions failed (vm.aaa, vm.web, vm.zzz)") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A VM that could not be moved off a network is still on it, so the network
+// is not removed from under it.
+func TestFailedVMKeepsItsOldNetwork(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	moved := strings.NewReplacer("[network.lan]", "[network.dmz]", `networks = ["lan"]`, `networks = ["dmz"]`).Replace(spec)
+	c, err := config.Parse(moved, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	actions := plan.Diff(resource.FromConfig(c), f.existing())
+	f.sd.calls = nil
+	f.sd.failOn = "restart spawnah-lab-vm-web"
+	err = f.a.Apply(context.Background(), actions)
+	if err == nil || !strings.Contains(err.Error(), "vm.web") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.unitDir, "spawnah-lab-net-lan.service")); err != nil {
+		t.Errorf("the old network went although its VM failed: %v", err)
+	}
+	for _, call := range f.sd.calls {
+		if strings.Contains(call, "net-lan") {
+			t.Errorf("the old network was touched: %s", call)
+		}
 	}
 }
