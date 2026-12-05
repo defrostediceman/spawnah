@@ -122,6 +122,23 @@ func vmService(r resource.Resource, o Options) string {
 			"--tap", TapName(v.Machine), "--bridge", v.Bridge, "--timeout", "30s") + "\n"
 	}
 
+	// A credential that comes from a command is made anew before every
+	// start, a restart after the guest powers off included, and kept in the
+	// unit's runtime directory: in memory, and gone when the VM stops.
+	for _, name := range sortedNames(v.CredentialCommands) {
+		mac += "ExecStartPre=" + quoteArgs(append([]string{o.Bin, "internal", "cred-run",
+			"--out", commandCredPath(v.Machine, name), "--"}, v.CredentialCommands[name]...)...) + "\n"
+	}
+	// A command that fails does so at once, and five of those in ten
+	// seconds are all systemd allows before it gives the unit up. What the
+	// command asks may only be away for a moment, so the tries are spaced
+	// out and allowed for five minutes. Not for ever: a VM that fails after
+	// its command has run would have a new token made every few seconds.
+	if len(v.CredentialCommands) > 0 {
+		restart += "\nRestartSec=5"
+		deps += "StartLimitIntervalSec=600\nStartLimitBurst=60\n"
+	}
+
 	// vmspawn runs under spawnah, which holds its console on a socket for
 	// `spawnah console`. Stopping the unit would hard-kill QEMU, so ExecStop
 	// asks vmspawn for a clean power-off first and systemd only signals what
@@ -233,15 +250,27 @@ func vmSpawnArgs(v *resource.VM, dir, volume string) []string {
 	// The spec's own credentials are loaded from where they are: vmspawn
 	// reads the file at each start and hands it to QEMU as a file, so the
 	// value is never on a command line.
-	names := make([]string, 0, len(v.Credentials))
-	for name := range v.Credentials {
+	for _, name := range sortedNames(v.Credentials) {
+		args = append(args, "--load-credential="+name+":"+v.Credentials[name])
+	}
+	for _, name := range sortedNames(v.CredentialCommands) {
+		args = append(args, "--load-credential="+name+":"+commandCredPath(v.Machine, name))
+	}
+	return args
+}
+
+// commandCredPath is where a command's output waits for vmspawn to load it.
+func commandCredPath(machine, name string) string {
+	return filepath.Join(filepath.Dir(console.SocketPath(machine)), "cred-"+name)
+}
+
+func sortedNames[V any](m map[string]V) []string {
+	names := make([]string, 0, len(m))
+	for name := range m {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	for _, name := range names {
-		args = append(args, "--load-credential="+name+":"+v.Credentials[name])
-	}
-	return args
+	return names
 }
 
 // quoteArgs joins a command line for an Exec*= setting. Arguments are

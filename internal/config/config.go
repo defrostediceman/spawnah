@@ -94,6 +94,10 @@ type Inject struct {
 	// holds its value. The file is read each time the VM starts and its
 	// content never passes through spawnah. Load makes the paths absolute.
 	Credentials map[string]string `toml:"credentials"`
+	// CredentialCommands maps a credential's name to a command the host runs
+	// before every start of the VM. What it prints is the credential's value
+	// for that start: a token that may be used once, for instance.
+	CredentialCommands map[string][]string `toml:"credential_commands"`
 }
 
 var (
@@ -325,7 +329,36 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 		}
 		v.Inject.Credentials[name] = path
 	}
+	for _, name := range sortedKeys(v.Inject.CredentialCommands) {
+		err := checkCredentialName(name)
+		if _, both := v.Inject.Credentials[name]; both && err == nil {
+			err = fmt.Errorf("%q: is in inject.credentials too", name)
+		}
+		if err == nil {
+			err = checkCommand(name, v.Inject.CredentialCommands[name])
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("inject.credential_commands: %w", err))
+		}
+	}
 	return errs
+}
+
+// checkCommand checks a command that goes on a unit's ExecStartPre= line.
+func checkCommand(name string, argv []string) error {
+	if len(argv) == 0 {
+		return fmt.Errorf("%q: needs a command, as a list of its words", name)
+	}
+	// The unit runs it with no shell and no search path to speak of.
+	if !filepath.IsAbs(argv[0]) {
+		return fmt.Errorf("%q: %s: name the program by its full path", name, argv[0])
+	}
+	for _, arg := range argv {
+		if strings.ContainsFunc(arg, func(r rune) bool { return r < ' ' || r == 0x7f }) {
+			return fmt.Errorf("%q: the command contains a control character", name)
+		}
+	}
+	return nil
 }
 
 var vmspawnCredentials = map[string]bool{
@@ -337,16 +370,8 @@ var vmspawnCredentials = map[string]bool{
 // of its file. Whether the file is there is for `up` to find out: one that
 // has gone must not stop `down` or `destroy`.
 func resolveCredential(name, entry, baseDir string) (string, error) {
-	if !credRe.MatchString(name) {
-		return "", fmt.Errorf(`%q: a name uses only letters, digits, ".", "_", "@" and "-", does not start with "." or "-" and has at most 128 characters`, name)
-	}
-	if key, ok := ownCredentials[name]; ok {
-		return "", fmt.Errorf("%q: spawnah sets this one itself, from %s", name, key)
-	}
-	// vmspawn passes settings of its own to every guest, and does not start
-	// a VM given one of them twice.
-	if strings.HasPrefix(name, "vmm.") || vmspawnCredentials[name] {
-		return "", fmt.Errorf("%q: systemd-vmspawn sets this one itself", name)
+	if err := checkCredentialName(name); err != nil {
+		return "", err
 	}
 	if entry == "" {
 		return "", fmt.Errorf("%q: needs the path of a file", name)
@@ -373,6 +398,23 @@ func resolveCredential(name, entry, baseDir string) (string, error) {
 		return "", fmt.Errorf("%q: the path contains a control character", name)
 	}
 	return path, nil
+}
+
+// checkCredentialName refuses names systemd would, and names that are
+// already taken.
+func checkCredentialName(name string) error {
+	if !credRe.MatchString(name) {
+		return fmt.Errorf(`%q: a name uses only letters, digits, ".", "_", "@" and "-", does not start with "." or "-" and has at most 128 characters`, name)
+	}
+	if key, ok := ownCredentials[name]; ok {
+		return fmt.Errorf("%q: spawnah sets this one itself, from %s", name, key)
+	}
+	// vmspawn passes settings of its own to every guest, and does not start
+	// a VM given one of them twice.
+	if strings.HasPrefix(name, "vmm.") || vmspawnCredentials[name] {
+		return fmt.Errorf("%q: systemd-vmspawn sets this one itself", name)
+	}
+	return nil
 }
 
 // validateIP checks a fixed address against the network the VM is on.
