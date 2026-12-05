@@ -79,6 +79,45 @@ type VM struct {
 	// when the VM's disk is rebuilt, and when the VM is ephemeral.
 	Data   Size   `toml:"data"`
 	Inject Inject `toml:"inject"`
+	// Install is how the image is put on the VM's disk.
+	Install Install `toml:"install"`
+}
+
+// Install holds options for `bootc install`. Each is part of what the disk
+// is, so changing one rebuilds it.
+type Install struct {
+	// Filesystem of the root: xfs (the default), ext4 or btrfs.
+	Filesystem string `toml:"filesystem"`
+	// Bootloader is grub or systemd. Empty leaves the choice to bootc.
+	Bootloader string `toml:"bootloader"`
+	// Composefs installs with bootc's composefs backend.
+	Composefs bool `toml:"composefs"`
+	// KernelArgs are added to the kernel's command line.
+	KernelArgs []string `toml:"kernel_args"`
+}
+
+func (in *Install) validate() []error {
+	var errs []error
+	if !slices.Contains([]string{"", "xfs", "ext4", "btrfs"}, in.Filesystem) {
+		errs = append(errs, fmt.Errorf("install.filesystem %q: want xfs, ext4 or btrfs", in.Filesystem))
+	}
+	if !slices.Contains([]string{"", "grub", "systemd"}, in.Bootloader) {
+		errs = append(errs, fmt.Errorf("install.bootloader %q: want grub or systemd", in.Bootloader))
+	}
+	for _, arg := range in.KernelArgs {
+		// One argument each: anything the kernel takes for a space would
+		// make two of it on its command line, and a quote would join it to
+		// the next, whatever was meant.
+		if arg == "" || strings.ContainsFunc(arg, func(r rune) bool { return r <= ' ' || r >= 0x7f || r == '"' }) {
+			errs = append(errs, fmt.Errorf(`install.kernel_args %q: one argument each, in plain characters with no spaces or quotes`, arg))
+		}
+	}
+	// The default is said one way, so a spec that spells it out builds the
+	// same disk as one that does not.
+	if in.Filesystem == "xfs" {
+		in.Filesystem = ""
+	}
+	return errs
 }
 
 type Inject struct {
@@ -328,6 +367,7 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 			v.MAC = mac.String()
 		}
 	}
+	errs = append(errs, v.Install.validate()...)
 	if v.IP != "" && v.Bridge == "" {
 		errs = append(errs, v.validateIP(nets)...)
 	}

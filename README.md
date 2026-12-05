@@ -82,6 +82,10 @@ reboot ten seconds after a panic instead.
 | `vm.NAME.secure_boot` | `false` | Boot with Secure Boot enforced, using the firmware's vendor keys |
 | `vm.NAME.ephemeral` | `false` | What the guest writes is thrown away at every stop. See ephemeral VMs, below |
 | `vm.NAME.data` | none | The size of a second, persistent disk, at least 64M. See data disks, below |
+| `vm.NAME.install.filesystem` | `xfs` | The root filesystem: `xfs`, `ext4` or `btrfs` |
+| `vm.NAME.install.bootloader` | bootc's choice | `grub` or `systemd`. Naming either is a different disk from leaving it out |
+| `vm.NAME.install.composefs` | `false` | Install with bootc's composefs backend |
+| `vm.NAME.install.kernel_args` | none | Arguments added to the kernel's command line, one per entry, in this order. Reordering them is a different disk |
 | `vm.NAME.inject.hostname` | none | |
 | `vm.NAME.inject.root_ssh_keys` | none | Public keys, or paths to files of them |
 | `vm.NAME.inject.console_autologin` | `false` | See the console, above |
@@ -131,6 +135,11 @@ bridge = "br0"
 `up` runs the image's own `bootc` as root on the host, with full privileges,
 to install it to a disk. Use only images you would run as root, and name them
 by digest (`image@sha256:...`) if the tag is not yours to control.
+
+The keys under `[vm.NAME.install]` are passed to `bootc install`, which is the
+image's own: an image whose bootc is older, or that lacks what an option
+needs, fails to build and says why with `-v`. Each is part of what the disk
+is, so changing one rebuilds the disk.
 
 `plan` and `up` ask the registry what each image's name stands for now, and a
 VM whose disk was built from something else is planned as a replace:
@@ -240,7 +249,7 @@ must not see what the last one left: a CI runner, for instance.
 ## Data disks
 
 `data = "20G"` gives a VM a second disk that outlives the first. It is kept
-when the VM's disk is rebuilt for a new image or size, and it is not thrown
+when the VM's disk is rebuilt for a new image, size or install option, and it is not thrown
 away with an ephemeral VM's root.
 
 - The guest sees an empty second virtio disk from early boot, `/dev/vdb` on the
@@ -294,8 +303,6 @@ root can write, such as `/usr/local/bin`: its units call back into it as root.
   sequences included.
 - If something else flushes the host's whole nftables ruleset, a network's
   rules are gone until its unit is restarted.
-- A change to an image tag's contents is not noticed; the disk is rebuilt only
-  when the image reference or disk size in the spec changes.
 
 | Path | What |
 |---|---|
