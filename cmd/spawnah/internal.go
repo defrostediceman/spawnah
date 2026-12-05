@@ -231,6 +231,14 @@ const maxCredential = 1 << 20
 func internalCredRun(e env, fs *flag.FlagSet, args []string) error {
 	out := fs.String("out", "", "file to write the credential to")
 	timeout := fs.Duration("timeout", 30*time.Second, "how long the command may take")
+	var extra []string
+	fs.Func("env", "NAME=VALUE to add to the command's environment; may be repeated", func(kv string) error {
+		if !strings.Contains(kv, "=") {
+			return fmt.Errorf("%q is not NAME=VALUE", kv)
+		}
+		extra = append(extra, kv)
+		return nil
+	})
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -243,6 +251,7 @@ func internalCredRun(e env, fs *flag.FlagSet, args []string) error {
 	value := &capped{max: maxCredential + 1}                     // room for the newline that is dropped
 	cmd.Stdout = value
 	cmd.Stderr = e.stderr
+	cmd.Env = append(os.Environ(), extra...)
 	// The time limit is for everything the command starts, a script's
 	// children included, so they are one group and are stopped as one. One
 	// that keeps the output open after the command has gone is not waited

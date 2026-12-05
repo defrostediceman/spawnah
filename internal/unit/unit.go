@@ -141,9 +141,15 @@ func vmService(r resource.Resource, o Options) string {
 	// A credential that comes from a command is made anew before every
 	// start, a restart after the guest powers off included, and kept in the
 	// unit's runtime directory: in memory, and gone when the VM stops.
+	// The commands' extra environment is given to each of them and not set on the
+	// unit, where vmspawn and everything else in it would have it too.
+	credRun := []string{o.Bin, "internal", "cred-run"}
+	for _, name := range sortedNames(v.CredentialEnv) {
+		credRun = append(credRun, "--env", name+"="+v.CredentialEnv[name])
+	}
 	for _, name := range sortedNames(v.CredentialCommands) {
-		mac += "ExecStartPre=" + quoteArgs(append([]string{o.Bin, "internal", "cred-run",
-			"--out", commandCredPath(v.Machine, name), "--"}, v.CredentialCommands[name]...)...) + "\n"
+		argv := append(append([]string{}, credRun...), "--out", commandCredPath(v.Machine, name), "--")
+		mac += "ExecStartPre=" + quoteArgs(append(argv, v.CredentialCommands[name]...)...) + "\n"
 	}
 	// A command that fails does so at once, and five of those in ten
 	// seconds are all systemd allows before it gives the unit up. What the
