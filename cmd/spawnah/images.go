@@ -91,7 +91,7 @@ func cmdImages(e env, args []string) int {
 				return e.fail(hint.New(fmt.Sprintf("%d cached disks have names starting %s", len(found), want), "give more of the name"))
 			case len(users[found[0].Name]) > 0:
 				return e.fail(hint.New(
-					fmt.Sprintf("%s is the disk %s was copied from", found[0].Name, strings.Join(users[found[0].Name], ", ")),
+					fmt.Sprintf("%s is a disk VMs were copied from: %s", found[0].Name, strings.Join(users[found[0].Name], ", ")),
 					"it is kept for the next VM like it; nothing was removed"))
 			}
 			if !slices.ContainsFunc(chosen, func(c image.Cached) bool { return c.Name == found[0].Name }) {

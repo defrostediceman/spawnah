@@ -588,7 +588,7 @@ func TestImages(t *testing.T) {
 		"rm dddd":              "2 cached disks have names starting dddd",
 		"rm eeee":              "no cached disk is named eeee",
 		"rm dd":                "no cached disk is named dd",
-		"rm dddd0 " + usedName: "is the disk lab/web was copied from",
+		"rm dddd0 " + usedName: "is a disk VMs were copied from: lab/web",
 	} {
 		if code, out := images(strings.Fields(args)...); code != exitError || !strings.Contains(out, want) {
 			t.Errorf("images %s: code %d\n%s", args, code, out)
