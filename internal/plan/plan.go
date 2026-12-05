@@ -161,12 +161,15 @@ func describe(a Action) string {
 		}
 		return "update: " + why + " (restarts the network and the VMs on it)"
 	case Replace:
+		if a.Desired.VM.Data > 0 {
+			return "replace: " + why + " (disk rebuilt, DATA ON IT IS LOST; the data disk is kept)"
+		}
 		return "replace: " + why + " (disk rebuilt, DATA ON IT IS LOST)"
 	case Start:
 		return "start (stopped)"
 	default:
 		if vm {
-			return "delete (disk removed, DATA ON IT IS LOST)"
+			return "delete (disk and any data disk removed, DATA ON THEM IS LOST)"
 		}
 		return "delete"
 	}

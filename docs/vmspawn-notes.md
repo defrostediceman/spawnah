@@ -67,7 +67,7 @@ The cache key is in use; noticing a moved tag and the auth file are planned. Mea
 
 ## Ephemeral root with a persistent data disk
 
-The ephemeral root is built; the data disk is planned. Measured on systemd 262.1 with Fedora Cloud Base 45, CentOS Stream 10 bootc and fedora-bootc 45 images.
+Both are built. Measured on systemd 262.1 with Fedora Cloud Base 45, CentOS Stream 10 bootc and fedora-bootc 45 images.
 
 - `--ephemeral` puts a throwaway layer over `--image` and never writes the image: its content and modification time are unchanged after any run. Two VMs can run from one image file at once.
 - The layer is an unlinked file in vmspawn's runtime directory, which is `/run/systemd/vmspawn/<machine>` and so in memory: a guest that wrote 1 GiB took 1 GiB of a host with no swap. There is no flag for another place, but vmspawn takes `$RUNTIME_DIRECTORY` as the parent of that directory. spawnah sets it to `run` in the VM's own directory, and looks for the control socket there too.
@@ -79,6 +79,8 @@ The ephemeral root is built; the data disk is planned. Measured on systemd 262.1
 - `--ephemeral` refuses `--extra-drive=`, but works with `--bind-volume=fs:NAME`. The root is overlaid and discarded at exit; the volume is attached raw, without an overlay, and is there from early boot, so the guest's fstab can use it.
 - The `fs` storage provider is socket-activated and serves `/var/lib/storage/NAME.volume`, which may be a file, a directory or a symlink to either.
 - Pass `:read-only=no` (`--bind-volume=fs:NAME::read-only=no`). With the default, a volume the provider cannot write to (SELinux denies it for files outside `var_lib_t`) is attached read-only without an error and the guest's writes are lost.
+- The guest sees the volume as its second virtio disk with no serial number, so it has nothing to find the disk by until it has a filesystem label.
+- The provider makes `/var/lib/storage` if it is missing; a directory spawnah makes there first gets the same `var_lib_t` label and works.
 - A volume attached at boot cannot be removed while the VM runs.
 - Hot-attach through the control socket's `AddStorage` takes a file descriptor and works for `virtio-scsi` only; `virtio-blk` and `nvme` fail with "Bus 'pcie.0' does not support hotplugging". A hot-attached disk is gone when vmspawn exits.
 - Cloning a base disk by reflink needs XFS or btrfs under spawnah's data directory. On ext4 the clone is a sparse copy: about 2 seconds for a 5 GiB image holding 750 MiB.

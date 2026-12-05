@@ -82,6 +82,8 @@ type VM struct {
 	ConsoleAutologin bool `json:"console_autologin,omitempty"`
 	RebootOnPanic    bool `json:"reboot_on_panic,omitempty"`
 	Ephemeral        bool `json:"ephemeral,omitempty"`
+	// Data is the size of the VM's data disk; zero for none.
+	Data uint64 `json:"data,omitempty"`
 	// Credentials maps a credential's name to the host file it is loaded
 	// from at each start. Values never appear here.
 	Credentials map[string]string `json:"credentials,omitempty"`
@@ -135,6 +137,20 @@ func OverlayDir(project, name string) string {
 	return filepath.Join(VMDir(project, name), "run")
 }
 
+// StorageDir is where systemd's storage provider looks for the volumes
+// vmspawn asks it for by name.
+const StorageDir = "/var/lib/storage"
+
+// DataVolume is the name vmspawn knows a VM's data disk by.
+func DataVolume(project, vm string) string { return "spawnah-" + MachineName(project, vm) }
+
+// DataPath is the file behind a VM's data disk. It is outside the VM's own
+// directory because it outlives the VM's disk, and here in particular because
+// this is the one place the storage provider serves.
+func DataPath(project, vm string) string {
+	return filepath.Join(StorageDir, DataVolume(project, vm)+".volume")
+}
+
 // LeaseFile is where a network's DHCP leases are kept.
 func LeaseFile(project, network string) string {
 	return filepath.Join(ProjectDir(project), "nets", network, "leases.json")
@@ -181,6 +197,7 @@ func FromConfig(c *config.Config) []Resource {
 			ConsoleAutologin: v.Inject.ConsoleAutologin,
 			RebootOnPanic:    v.Inject.RebootOnPanic,
 			Ephemeral:        v.Ephemeral,
+			Data:             uint64(v.Data),
 			Credentials:      v.Inject.Credentials,
 		}
 		if len(v.Networks) > 0 {
