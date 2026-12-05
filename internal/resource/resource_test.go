@@ -192,3 +192,18 @@ func TestInstallOptionsAndHashes(t *testing.T) {
 		t.Error("a kernel argument did not change the disk's hash")
 	}
 }
+
+// A network's hash is as it was before VM units last changed: a network that
+// looks changed is restarted, and every VM on it with it.
+func TestNetworkHashIsNotMovedByVMSchema(t *testing.T) {
+	if got := load(t, spec)[1].Hash; got != hash("2", load(t, spec)[1].Network) {
+		t.Errorf("network.lan hash = %s", got)
+	}
+	if netSchema == vmSchema {
+		t.Skip("the two schemas happen to be equal")
+	}
+	web := load(t, spec)[2]
+	if web.Hash == hash(netSchema, web.VM) {
+		t.Error("a VM's hash is made with the network schema")
+	}
+}

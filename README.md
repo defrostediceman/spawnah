@@ -234,10 +234,13 @@ every start, such as a token that works once:
 - A reboot inside the guest is not a start: the guest keeps the value it has.
 - The command runs with systemd's bare environment: no `HOME`, and a short
   `PATH`. A tool that reads its login from your home needs telling where.
-- The value is in files only root can read, on the host for as long as the VM
-  runs. The command's words are in the VM's unit, and what it prints as errors
-  is in the journal, which others on the host can read: keep secrets out of
-  both.
+- It also runs with a `/var/tmp` of its own: empty, in memory, a tenth of the
+  host's RAM at most, and gone when the command ends. A command that pulls a
+  container image, or keeps a cache there, wants another place for it.
+- The value is held in memory on the host, readable by root only, for as long
+  as the VM runs. The command's words are in the VM's unit, and what it prints
+  as errors is in the journal, which others on the host can read: keep secrets
+  out of both.
 
 ## Ephemeral VMs
 

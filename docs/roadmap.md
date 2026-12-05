@@ -61,7 +61,6 @@ In scope, not needed yet.
 | Per-VM address protection on a network | Rules that tie each VM's tap to its MAC and leased address, so one guest cannot take another's |
 | Restoring a network's rules when something else flushes them | Today the unit must be restarted |
 | Reattaching a VM when the host's bridge is made again | Binding the VM's unit to the bridge's device unit would restart it; untested |
-| Removing what a killed vmspawn leaves in `/var/tmp` | Its copy of the VM's credentials stays there until something clears it |
 | A limit on how much an ephemeral VM may write | Its throwaway layer grows with the guest's writes, up to the disk's size |
 | Ephemeral VMs sharing one disk instead of a copy each | vmspawn allows it; needs base-disk pruning to know about them first |
 | BIOS guests | vmspawn has `--firmware=bios`; untested |
