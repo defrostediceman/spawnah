@@ -55,8 +55,14 @@ type Applier struct {
 
 func (a *Applier) path(p string) string { return filepath.Join(a.Root, p) }
 
-// Apply carries out the actions in order and stops at the first failure.
-// What was done before it stays done; running `up` again continues.
+// Apply carries out the actions in order. A VM that cannot be made or started
+// does not stop the VMs after it: they have nothing to do with each other,
+// and one with a credential command that fails is tried again by its unit in
+// any case. Anything else that fails stops the rest, which may depend on
+// it: a network its VMs need, or a VM that could not be deleted and is still
+// on its network. And once any VM has failed no network is removed: the VM
+// may be running as it was, on the network the plan meant to take away after
+// moving it. What was done stays done; running `up` again continues.
 func (a *Applier) Apply(ctx context.Context, actions []plan.Action) error {
 	// What can be found wrong beforehand is, for every action, before the
 	// first of them stops or removes anything.
@@ -77,13 +83,34 @@ func (a *Applier) Apply(ctx context.Context, actions []plan.Action) error {
 			}
 		}
 	}
+	var first error
+	var failed []string
 	for _, act := range actions {
+		if len(failed) > 0 && act.Op == plan.Delete && act.Kind() == resource.KindNetwork {
+			a.Logf("%s: left in place, as a VM that may still be on it failed", act.ID())
+			continue
+		}
 		a.Logf("%s: %s", act.ID(), verb(act.Op))
-		if err := a.one(ctx, act); err != nil {
-			return fmt.Errorf("%s: %w", act.ID(), err)
+		err := a.one(ctx, act)
+		if err == nil {
+			continue
+		}
+		err = fmt.Errorf("%s: %w", act.ID(), err)
+		if first == nil {
+			first = err
+		}
+		failed = append(failed, act.ID())
+		if act.Kind() != resource.KindVM || act.Op == plan.Delete || ctx.Err() != nil {
+			break
+		}
+		if act.ID() != actions[len(actions)-1].ID() {
+			a.Logf("%s: failed, going on with the rest: %v", act.ID(), err)
 		}
 	}
-	return nil
+	if len(failed) > 1 {
+		return fmt.Errorf("%d of the plan's actions failed (%s); the first: %w", len(failed), strings.Join(failed, ", "), first)
+	}
+	return first
 }
 
 func verb(op plan.Op) string {
