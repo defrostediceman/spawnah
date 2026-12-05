@@ -62,7 +62,8 @@ Commands:
   status    Show the spec's resources, their state and addresses
   console   Attach this terminal to a VM's console: spawnah console [-f FILE] VM
   images    List the disks built from images and kept for making VMs;
-            "spawnah images prune" removes those no VM was made from
+            "spawnah images prune" removes those no VM was made from,
+            "spawnah images rm DISK..." the ones named
   check     Check that this host has what spawnah needs
   version   Print the version
 
