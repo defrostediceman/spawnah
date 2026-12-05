@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,10 +55,18 @@ func TestE2ENetwork(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			done := make(chan error, 1)
+			// The one guest is the veth made below, known once it exists.
+			var guests atomic.Pointer[[]Guest]
 			go func() {
 				done <- Run(ctx, Config{
 					Bridge: bridge, Subnet: subnet, NAT: nat,
 					LeaseFile: filepath.Join(dir, "leases.json"), Logf: t.Logf,
+					Guests: func() ([]Guest, error) {
+						if g := guests.Load(); g != nil {
+							return *g, nil
+						}
+						return nil, nil
+					},
 				})
 			}()
 
@@ -137,6 +146,35 @@ func TestE2ENetwork(t *testing.T) {
 			if err := netlink.LinkSetUp(peer); err != nil {
 				t.Fatal(err)
 			}
+			// The guest's port is held to the guest's MAC from the next look.
+			// The MAC is set here and set again until it stays: udev gives
+			// a new interface one of its own choosing a moment after it
+			// appears.
+			own := net.HardwareAddr{0x02, 0, 0, 0, 0xe2, 0xe0}
+			for i := 0; ; i++ {
+				_ = netlink.LinkSetDown(peer)
+				if err := netlink.LinkSetHardwareAddr(peer, own); err != nil {
+					t.Fatal(err)
+				}
+				if err := netlink.LinkSetUp(peer); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(300 * time.Millisecond)
+				if now, err := netlink.LinkByName(client); err == nil && now.Attrs().HardwareAddr.String() == own.String() {
+					break
+				}
+				if i == 10 {
+					t.Fatal("the test guest's MAC would not stay set")
+				}
+			}
+			guests.Store(&[]Guest{{Port: port, MAC: own.String()}})
+			deadline := time.Now().Add(5 * time.Second)
+			for !guardIntact(bridge, 1) {
+				if time.Now().After(deadline) {
+					t.Fatal("the guard's rules for the guest did not appear")
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
 
 			c, err := nclient4.New(client, nclient4.WithTimeout(3*time.Second), nclient4.WithRetry(5))
 			if err != nil {
@@ -156,6 +194,48 @@ func TestE2ENetwork(t *testing.T) {
 			}
 			t.Logf("leased %s", got)
 
+			// Under another MAC the same port gets nothing through: not even
+			// a request for an address.
+			other := net.HardwareAddr{0x02, 0, 0, 0, 0xbe, 0xef}
+			setMAC := func(mac net.HardwareAddr) {
+				t.Helper()
+				for _, step := range []func() error{
+					func() error { return netlink.LinkSetDown(peer) },
+					func() error { return netlink.LinkSetHardwareAddr(peer, mac) },
+					func() error { return netlink.LinkSetUp(peer) },
+				} {
+					if err := step(); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			setMAC(other)
+			spoof, err := nclient4.New(client, nclient4.WithTimeout(time.Second), nclient4.WithRetry(2), nclient4.WithHWAddr(other))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if lease, err := spoof.Request(ctx); err == nil {
+				t.Errorf("a frame from another MAC got through the guest's port: leased %s", lease.ACK.YourIPAddr)
+			}
+			spoof.Close()
+			setMAC(own)
+			// The rules come back if removed, as the network's own do.
+			nc, err := nftables.New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			nc.DelTable(&nftables.Table{Family: nftables.TableFamilyBridge, Name: tableName(bridge)})
+			if err := nc.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			deadline = time.Now().Add(5 * time.Second)
+			for !guardIntact(bridge, 1) {
+				if time.Now().After(deadline) {
+					t.Fatal("the guard's rules did not come back")
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+
 			cancel()
 			select {
 			case err := <-done:
@@ -170,6 +250,14 @@ func TestE2ENetwork(t *testing.T) {
 			}
 			if hasTable(t, tableName(bridge)) {
 				t.Errorf("nftables table still present after shutdown")
+			}
+			if nc, err := nftables.New(); err == nil {
+				tables, _ := nc.ListTablesOfFamily(nftables.TableFamilyBridge)
+				for _, tb := range tables {
+					if tb.Name == tableName(bridge) {
+						t.Errorf("the guard's table is still present after shutdown")
+					}
+				}
 			}
 		})
 	}

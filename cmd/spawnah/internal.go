@@ -24,6 +24,7 @@ import (
 	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/network"
 	"github.com/defrostediceman/spawnah/internal/resource"
+	"github.com/defrostediceman/spawnah/internal/unit"
 	"github.com/defrostediceman/spawnah/internal/vmctl"
 )
 
@@ -91,8 +92,30 @@ func internalNetd(e env, fs *flag.FlagSet, args []string) error {
 		NAT:       *mode == config.ModeNAT,
 		LeaseFile: *leases,
 		Reserved:  func() (map[string]netip.Addr, error) { return reservedAddresses(*units, *project, *name) },
+		Guests:    func() ([]network.Guest, error) { return guests(*units, *project, *name) },
 		Logf:      func(format string, a ...any) { fmt.Fprintf(e.stderr, format+"\n", a...) },
 	})
+}
+
+// guests lists the VMs whose units put them on the network, with the port
+// each one's tap is.
+func guests(unitDir, project, name string) ([]network.Guest, error) {
+	if unitDir == "" || project == "" {
+		return nil, nil
+	}
+	existing, err := host.Discover(unitDir, project)
+	if err != nil {
+		return nil, err
+	}
+	var out []network.Guest
+	for _, e := range existing {
+		var vm resource.VM
+		if e.Kind != resource.KindVM || json.Unmarshal([]byte(e.Spec), &vm) != nil || vm.Network != name || vm.MAC == "" {
+			continue
+		}
+		out = append(out, network.Guest{Port: unit.TapName(vm.Machine), MAC: vm.MAC})
+	}
+	return out, nil
 }
 
 // reservedAddresses returns the fixed addresses of the VMs on a network, read

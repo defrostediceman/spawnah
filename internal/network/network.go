@@ -27,7 +27,11 @@ type Config struct {
 	// It is asked again from time to time, so it may change while serving.
 	// When it fails, the last list it gave stays in force.
 	Reserved func() (map[string]netip.Addr, error)
-	Logf     func(format string, args ...any)
+	// Guests returns the VMs on the network. With it, each VM's port is
+	// held to the VM's own MAC and address; without it nothing is, as for a
+	// network whose ports are not VMs' taps. It is asked once a second.
+	Guests func() ([]Guest, error)
+	Logf   func(format string, args ...any)
 }
 
 func (c Config) validate() error {
@@ -69,7 +73,12 @@ func Run(ctx context.Context, c Config) error {
 	if err := applyFirewall(c.Bridge, c.Subnet, c.NAT); err != nil {
 		return err
 	}
-	srv, stopped, err := newDHCPServer(pool, c.NAT, c.Logf).serve(c.Bridge)
+	g := &guard{bridge: c.Bridge, pool: pool, guests: c.Guests, logf: c.Logf}
+	g.refresh()
+	g.sync(true)
+	dhcp := newDHCPServer(pool, c.NAT, c.Logf)
+	dhcp.granted = func() { g.sync(false) }
+	srv, stopped, err := dhcp.serve(c.Bridge)
 	if err != nil {
 		return fmt.Errorf("dhcp on %s: %w", c.Bridge, err)
 	}
@@ -84,7 +93,7 @@ func Run(ctx context.Context, c Config) error {
 	watch, watched := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(watched)
-		keepFirewall(watch, c.Bridge, c.Subnet, c.NAT, c.Logf)
+		keepFirewall(watch, c.Bridge, c.Subnet, c.NAT, c.Logf, func() { g.refresh(); g.sync(true) })
 	}()
 	stopWatch := func() { close(watch); <-watched }
 
@@ -104,7 +113,7 @@ func Run(ctx context.Context, c Config) error {
 // Down removes a network's firewall rules and bridge. It is safe to call for
 // a network that is already gone.
 func Down(bridge string) error {
-	return errors.Join(removeFirewall(bridge), deleteBridge(bridge))
+	return errors.Join(removeFirewall(bridge), removeGuard(bridge), deleteBridge(bridge))
 }
 
 // notifyReady tells systemd a Type=notify service has finished starting. It

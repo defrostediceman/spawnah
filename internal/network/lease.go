@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -72,6 +73,28 @@ type Pool struct {
 	fixedByIP   map[netip.Addr]string
 	fixedLoaded time.Time
 	fixedErr    string
+}
+
+// addresses returns what each client may call its own: the address the pool
+// has down for it, and the one reserved for it, by MAC. A lease that has run
+// out still counts: the pool gives the address to nobody else until it has
+// to, and takes the record away when it does, so the address is one client's
+// at any time; and a guest that never renews, or whose lease another guest
+// gave up in its name, is not cut off.
+func (p *Pool) addresses() (leased, reserved map[string]netip.Addr) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	leased, reserved = map[string]netip.Addr{}, map[string]netip.Addr{}
+	for mac, l := range p.leases {
+		if _, quarantined := strings.CutPrefix(mac, "declined "); !quarantined {
+			leased[mac] = l.IP
+		}
+	}
+	fixed, _ := p.reservations()
+	for mac, ip := range fixed {
+		reserved[mac] = ip
+	}
+	return leased, reserved
 }
 
 // reservedFor is how long a list of reservations is used before it is read
