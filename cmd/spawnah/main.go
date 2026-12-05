@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -337,13 +338,69 @@ func cmdPlan(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 	if err != nil {
 		return exitError, err
 	}
-	desired, _ := e.resolved(ctx, cfg)
+	desired, unchecked := e.resolved(ctx, cfg)
 	actions := plan.Diff(desired, existing)
-	plan.Render(e.stdout, actions)
+	e.render(actions, unchecked)
 	if len(actions) > 0 {
 		return exitChanges, nil
 	}
 	return exitOK, nil
+}
+
+// render prints a plan. One with nothing in it only says the host matches
+// the spec if every image could be looked up: otherwise that is not known.
+func (e env) render(actions []plan.Action, unchecked int) {
+	if len(actions) == 0 && unchecked > 0 {
+		fmt.Fprintf(e.stdout, "No changes found, but %d image(s) could not be checked: whether they have moved is not known.\n", unchecked)
+		return
+	}
+	plan.Render(e.stdout, actions)
+}
+
+// dropSuperseded removes the cached disks named, where no VM on the host is
+// on record as copied from one any more. A VM that has moved to a new image
+// has no use for the disk of the old, and with a tag that moves often and a
+// timer that follows it, the old ones would otherwise pile up without end.
+// It is done only if the cache can be had alone, and never fails a command
+// that has otherwise worked: `spawnah images prune` removes what is left.
+func (e env) dropSuperseded(names []string) {
+	if e.cacheDir == "" || len(names) == 0 {
+		return
+	}
+	unlock, err := image.Lock(e.cacheDir, true)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	vms, err := host.DiscoverVMs(e.unitDir)
+	if err != nil {
+		return
+	}
+	used := map[string]bool{}
+	for _, vm := range vms {
+		used[vm.Base] = true
+	}
+	cached, err := image.List(e.cacheDir)
+	if err != nil {
+		return
+	}
+	for _, c := range cached {
+		if slices.Contains(names, c.Name) && !used[c.Name] && image.Remove(e.cacheDir, c.Name) == nil {
+			fmt.Fprintf(e.stdout, "removed the cached disk %s, which no VM is copied from any more\n", c.Name)
+		}
+	}
+}
+
+// superseded names the cached disks that the VMs of these actions were
+// copied from before a new one took their place.
+func superseded(actions []plan.Action) []string {
+	var names []string
+	for _, a := range actions {
+		if (a.Op == plan.Refresh || a.Op == plan.Replace) && a.Existing != nil && a.Existing.Base != "" {
+			names = append(names, a.Existing.Base)
+		}
+	}
+	return names
 }
 
 // cmdRefresh applies the part of a plan that can be left to a timer: new
@@ -373,16 +430,10 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 		}
 		plan.Render(e.stdout, actions)
 		fmt.Fprintln(e.stdout)
-		if e.cacheDir != "" {
-			unlock, err := image.Lock(e.cacheDir, false)
-			if err != nil {
-				return exitError, err
-			}
-			defer unlock()
-		}
-		if err := e.applier(cfg).Apply(ctx, actions); err != nil {
+		if err := e.applyLocked(ctx, cfg, actions); err != nil {
 			return exitError, err
 		}
+		e.dropSuperseded(superseded(actions))
 		fmt.Fprintln(e.stdout, "\nDone.")
 	}
 	if rest > 0 {
@@ -393,7 +444,7 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 	// a registry it cannot reach.
 	if unchecked > 0 {
 		return exitError, hint.New(fmt.Sprintf("%d image(s) could not be looked up, so their VMs were not checked", unchecked),
-			"the notes above say why; auth_file in the spec names a login for a private registry")
+			"the notes above say why")
 	}
 	if len(actions) == 0 {
 		fmt.Fprintln(e.stdout, "No ephemeral VM's image has moved.")
@@ -406,7 +457,7 @@ func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error
 	if err != nil {
 		return exitError, err
 	}
-	desired, _ := e.resolved(ctx, cfg)
+	desired, unchecked := e.resolved(ctx, cfg)
 	// A spec with nothing in it is far more often a wrong or half-written
 	// file than a wish to remove everything, and destroy exists for that.
 	if len(desired) == 0 && len(existing) > 0 {
@@ -415,7 +466,7 @@ func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error
 			"to remove them, run: spawnah destroy")
 	}
 	actions := plan.Diff(desired, existing)
-	plan.Render(e.stdout, actions)
+	e.render(actions, unchecked)
 	if len(actions) == 0 {
 		return exitOK, nil
 	}
@@ -428,16 +479,10 @@ func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error
 		return exitError, errNotConfirmed
 	}
 	fmt.Fprintln(e.stdout)
-	if e.cacheDir != "" {
-		unlock, err := image.Lock(e.cacheDir, false)
-		if err != nil {
-			return exitError, err
-		}
-		defer unlock()
-	}
-	if err := e.applier(cfg).Apply(ctx, actions); err != nil {
+	if err := e.applyLocked(ctx, cfg, actions); err != nil {
 		return exitError, err
 	}
+	e.dropSuperseded(superseded(actions))
 	fmt.Fprintln(e.stdout, "\nDone.")
 	return exitOK, nil
 }
@@ -676,4 +721,17 @@ func lockProject(dir, project string) (unlock func(), err error) {
 		return nil, err
 	}
 	return func() { _ = f.Close() }, nil
+}
+
+// applyLocked applies a plan while holding the disk cache shared, so that
+// nothing prunes a disk between its being asked for and being recorded.
+func (e env) applyLocked(ctx context.Context, cfg *config.Config, actions []plan.Action) error {
+	if e.cacheDir != "" {
+		unlock, err := image.Lock(e.cacheDir, false)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
+	return e.applier(cfg).Apply(ctx, actions)
 }

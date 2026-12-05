@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -174,6 +175,11 @@ func describe(a Action) string {
 		return "create"
 	case Update:
 		if vm {
+			// A VM that stops being ephemeral with a new disk put by for it
+			// takes that disk: nothing would change it over afterwards.
+			if slices.Contains(a.Changes, "ephemeral") && !a.Desired.VM.Ephemeral {
+				return "update: " + why + " (restarts the VM on its disk, or on a new one that was waiting for it)"
+			}
 			return "update: " + why + " (restarts the VM, disk kept)"
 		}
 		return "update: " + why + " (restarts the network and the VMs on it)"

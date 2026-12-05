@@ -200,7 +200,9 @@ VM whose disk was built from something else is planned as a replace:
   asks first, as for any replace; `up -y` does not ask. A name with a digest
   in it never moves and is the way to hold a VM still.
 - An image that cannot be looked up gets a `note:` line and is planned as if
-  it had not moved: with no network, or a name that gives no registry.
+  it had not moved: with no network, or a name that gives no registry. A
+  plan with nothing else in it then says that it could not check, and does
+  not say the host matches the spec.
 - A name under `localhost/`, where podman keeps images built on the host, is
   not looked up: rebuild its VM by changing the name or tag.
 - A VM is only checked once its disk has been built while the image could be
@@ -376,6 +378,8 @@ WantedBy=timers.target
 A VM that keeps its disk is never touched by `refresh`: a moved image is a
 replace for it, which loses the disk and is `up`'s to do, with its question.
 
+- The cached disk of the old image is removed once no VM on the host is
+  copied from it, so a tag that moves often does not fill the disk.
 - A VM changes over when it next starts, so one that never stops never does.
   A VM that is not running when the disk is put by is started on it.
 - `refresh` exits 1 if it could not look an image up, having done what it

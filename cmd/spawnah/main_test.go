@@ -874,3 +874,57 @@ func TestRefreshCommand(t *testing.T) {
 	}
 	unlock()
 }
+
+// A plan with nothing in it does not say the host matches the spec when an
+// image could not be looked up: that much is not known.
+func TestPlanSaysWhatItCouldNotCheck(t *testing.T) {
+	f := newFixture(t)
+	f.install()
+	f.env.digest = func(context.Context, string, string) (string, error) { return "", errors.New("no route") }
+	code, out := f.plan()
+	if code != exitOK || !strings.Contains(out, "No changes found, but 1 image(s) could not be checked") || strings.Contains(out, "matches the spec") {
+		t.Errorf("code %d\n%s", code, out)
+	}
+	f.env.digest = nil
+	if code, out := f.plan(); code != exitOK || !strings.Contains(out, "No changes. The host matches the spec.") {
+		t.Errorf("with nothing to look up: code %d\n%s", code, out)
+	}
+}
+
+// A cached disk that a VM has moved off goes, unless another VM is still on
+// record as copied from it.
+func TestDropSuperseded(t *testing.T) {
+	f := newFixture(t)
+	f.env.cacheDir = filepath.Join(f.dir, "images")
+	if err := os.MkdirAll(f.env.cacheDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const old, shared = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	for _, name := range []string{old, shared} {
+		if err := os.WriteFile(filepath.Join(f.env.cacheDir, name+".raw"), []byte("disk"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.install()
+	units, _ := filepath.Glob(filepath.Join(f.env.unitDir, "spawnah-*-vm-*.service"))
+	for _, u := range units {
+		data, err := os.ReadFile(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(u, []byte(strings.Replace(string(data), "\nSpec=", "\nBase="+shared+"\nSpec=", 1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.out.Reset()
+	f.env.dropSuperseded([]string{old, shared})
+	if _, err := os.Stat(filepath.Join(f.env.cacheDir, old+".raw")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the disk nothing is copied from is still there: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.env.cacheDir, shared+".raw")); err != nil {
+		t.Errorf("a disk a VM is copied from was removed: %v", err)
+	}
+	if !strings.Contains(f.out.String(), "removed the cached disk "+old) {
+		t.Errorf("nothing said: %s", f.out.String())
+	}
+}
