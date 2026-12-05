@@ -132,6 +132,16 @@ func parseHealth(shown string) (restarts int, failed []credFailure) {
 			}
 			continue
 		}
+		// systemd's own exit status for a start whose credentials it could
+		// not set up, which it reports on the first command it would have
+		// run: an encrypted file it cannot decrypt, most often.
+		if strings.HasPrefix(line, "ExecStartPre=") && strings.HasSuffix(line, " ; status=243 }") {
+			failed = append(failed, credFailure{index: -1, how: "an encrypted credential or secret could not be decrypted"})
+			if credRunRe.MatchString(line) {
+				index++
+			}
+			continue
+		}
 		m := credRunRe.FindStringSubmatch(line)
 		if m == nil {
 			continue

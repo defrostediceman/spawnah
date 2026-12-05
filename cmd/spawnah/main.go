@@ -97,8 +97,12 @@ type env struct {
 	// lockDir is where a project is locked against two commands changing
 	// it at once; empty for no locking.
 	lockDir string
-	systemd state
-	run     image.Runner
+	// tmpDir is where a decrypted login file is kept for the length of a
+	// command: in memory. authPlain is that file, when there is one.
+	tmpDir    string
+	authPlain string
+	systemd   state
+	run       image.Runner
 	// bin is the path units use to call back into spawnah. checkBin, when
 	// set, says whether units may safely be pointed at it.
 	bin      string
@@ -146,6 +150,7 @@ func main() {
 		unitDir:  resource.UnitDir,
 		cacheDir: filepath.Join(resource.DataDir, "images"),
 		lockDir:  resource.DataDir,
+		tmpDir:   "/run",
 		systemd:  systemctl{run: runCommand},
 		run:      runCommand,
 		bin:      bin,
@@ -209,7 +214,9 @@ func cmdSpec(e env, name string, args []string) int {
 		return e.fail(hint.New(name+" must be run as root", "run it with sudo"))
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	// SIGHUP too: a terminal that goes away must not leave what a command
+	// cleans up as it ends, such as a decrypted login file.
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 
 	cfg, err := config.Load(*file)
@@ -221,6 +228,27 @@ func cmdSpec(e env, name string, args []string) int {
 	}
 	if err != nil {
 		return e.fail(specError(*file, err))
+	}
+	// A login file that is encrypted is decrypted for the commands that use
+	// one, into a file in memory that goes when the command ends.
+	if resource.Encrypted(cfg.AuthFile) && (name == "plan" || name == "up" || name == "refresh") {
+		plain, cleanup, err := e.decryptAuthFile(ctx, cfg.AuthFile)
+		switch {
+		case err == nil:
+			defer cleanup()
+			e.authPlain = plain
+		case name == "plan":
+			// A plan can still be made without it; it says what it could
+			// not check.
+			e.digest = func(context.Context, string, string) (string, error) {
+				return "", fmt.Errorf("auth_file %s could not be decrypted: %w", cfg.AuthFile, err)
+			}
+		default:
+			// Going on would pull with a file podman cannot read, and
+			// settle for whatever copy of an image the host has.
+			return e.fail(hint.Wrap(fmt.Errorf("auth_file %s could not be decrypted: %w", cfg.AuthFile, err),
+				"encrypt it again on this host: systemd-creds encrypt - %s", cfg.AuthFile))
+		}
 	}
 	if name == "console" {
 		if err := cmdConsole(e, cfg, fs.Arg(0)); err != nil {
@@ -301,7 +329,7 @@ func (e env) resolved(ctx context.Context, cfg *config.Config) (desired []resour
 		digest, done := digests[image]
 		if !done {
 			var err error
-			if digest, err = e.digest(ctx, image, cfg.AuthFile); err != nil {
+			if digest, err = e.digest(ctx, image, e.authFile(cfg)); err != nil {
 				fmt.Fprintf(e.stderr, "note: could not check whether %s has moved: %v\n", image, err)
 				unchecked++
 			}
@@ -316,7 +344,7 @@ func (e env) applier(cfg *config.Config) *apply.Applier {
 	logf := func(format string, a ...any) { fmt.Fprintf(e.stdout, format+"\n", a...) }
 	builder := &image.Builder{
 		Run: e.run, CacheDir: e.cacheDir,
-		AuthFile: cfg.AuthFile, Logf: logf,
+		AuthFile: e.authFile(cfg), AuthName: cfg.AuthFile, Logf: logf,
 	}
 	return &apply.Applier{
 		Systemd: e.systemd,
@@ -329,8 +357,12 @@ func (e env) applier(cfg *config.Config) *apply.Applier {
 		},
 		NetDown:  network.Down,
 		IsBridge: network.IsBridge,
-		Unit:     unit.Options{Bin: e.bin, UnitDir: e.unitDir},
-		Logf:     logf,
+		Decrypts: func(ctx context.Context, name, path string) error {
+			_, err := e.run(ctx, "systemd-creds", "decrypt", "--no-ask-password", "--name="+name, path, "/dev/null")
+			return err
+		},
+		Unit: unit.Options{Bin: e.bin, UnitDir: e.unitDir},
+		Logf: logf,
 	}
 }
 
@@ -570,6 +602,10 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 			// systemd keeps the outcome of a command's last run only, so a
 			// failure here is why the VM is not up now.
 			for _, f := range failed {
+				if f.index < 0 {
+					said = append(said, fmt.Sprintf("%s: %s; see which with: journalctl -e -u %s", r.ID(), f.how, r.UnitName()))
+					continue
+				}
 				name := "(unknown)"
 				if names := commands[r.Name]; r.Kind == resource.KindVM && f.index < len(names) {
 					name = names[f.index]
@@ -735,4 +771,49 @@ func (e env) applyLocked(ctx context.Context, cfg *config.Config, actions []plan
 		defer unlock()
 	}
 	return e.applier(cfg).Apply(ctx, actions)
+}
+
+// authFile is the login file to pull and look images up with: the spec's,
+// or the decrypted copy of it.
+func (e env) authFile(cfg *config.Config) string {
+	if e.authPlain != "" {
+		return e.authPlain
+	}
+	return cfg.AuthFile
+}
+
+// decryptAuthFile has systemd-creds decrypt a login file and returns the
+// path of the plain copy, which is in memory and for root only, and what
+// removes it. The name the file was encrypted under is not checked: it is
+// used here as a file, not as a named credential. --no-ask-password keeps a
+// user's `plan` from stopping to ask for one.
+func (e env) decryptAuthFile(ctx context.Context, path string) (plain string, cleanup func(), err error) {
+	if e.run == nil || e.tmpDir == "" {
+		return "", nil, errors.New("nothing to decrypt it with")
+	}
+	// A copy left by a command that was killed is of no use to anyone.
+	stale, _ := filepath.Glob(filepath.Join(e.tmpDir, "spawnah-auth-*"))
+	for _, old := range stale {
+		if info, err := os.Stat(old); err == nil && time.Since(info.ModTime()) > time.Hour {
+			_ = os.Remove(old)
+		}
+	}
+	data, err := e.run(ctx, "systemd-creds", "decrypt", "--no-ask-password", "--name=", path, "-")
+	if err != nil {
+		return "", nil, err
+	}
+	f, err := os.CreateTemp(e.tmpDir, "spawnah-auth-")
+	if err != nil {
+		return "", nil, err
+	}
+	cleanup = func() { _ = os.Remove(f.Name()) }
+	_, err = f.Write(data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	return f.Name(), cleanup, nil
 }

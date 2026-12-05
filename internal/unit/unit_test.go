@@ -341,3 +341,32 @@ func TestLogConsoleUnit(t *testing.T) {
 		t.Errorf("a VM that did not ask has it:\n%s", plain)
 	}
 }
+
+// Encrypted files are named to systemd, which decrypts them; the commands
+// find the host's secrets in the unit's credentials directory, and vmspawn
+// loads the guest's encrypted credentials from there. A plain file is loaded
+// from where it is, as before.
+func TestEncryptedCredentialsUnit(t *testing.T) {
+	c, err := config.Parse(`project = "lab"
+[vm.job]
+image = "x"
+[vm.job.inject.secrets]
+"gh.pat" = "/etc/spawnah/gh-pat.cred"
+[vm.job.inject.credentials]
+"app.key" = "/etc/spawnah/app-key.cred"
+"app.plain" = "/etc/spawnah/plain"
+[vm.job.inject.credential_commands]
+"runner.token" = ["/usr/local/bin/mint"]
+`, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := Render(resource.FromConfig(c)[0], opts(t)).Content
+	wantAll(t, "encrypted", content,
+		"LoadCredentialEncrypted=gh.pat:/etc/spawnah/gh-pat.cred\nLoadCredentialEncrypted=app.key:/etc/spawnah/app-key.cred\n",
+		" --load-credential=app.key:%d/app.key --load-credential=app.plain:/etc/spawnah/plain ")
+	// The host's secret is the commands', not the guest's.
+	if strings.Contains(content, "--load-credential=gh.pat") || strings.Contains(content, "\x00") {
+		t.Errorf("the host's secret is passed to the guest, or a placeholder is left:\n%s", content)
+	}
+}

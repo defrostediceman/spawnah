@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/defrostediceman/spawnah/internal/config"
 )
@@ -118,6 +119,9 @@ type VM struct {
 	CredentialCommands map[string][]string `json:"credential_commands,omitempty"`
 	// CredentialEnv is added to those commands' environment.
 	CredentialEnv map[string]string `json:"credential_env,omitempty"`
+	// Secrets maps a name to the encrypted file systemd decrypts for those
+	// commands.
+	Secrets map[string]string `json:"secrets,omitempty"`
 }
 
 // Install is how `bootc install` is asked to put the image on the disk.
@@ -203,6 +207,10 @@ func TroubleFile(project, vm string) string {
 	return filepath.Join(VMDir(project, vm), "trouble.json")
 }
 
+// Encrypted reports whether a credential's file is one encrypted with
+// systemd-creds, which by this tool's convention is named so: "*.cred".
+func Encrypted(path string) bool { return strings.HasSuffix(path, ".cred") }
+
 // LeaseFile is where a network's DHCP leases are kept.
 func LeaseFile(project, network string) string {
 	return filepath.Join(ProjectDir(project), "nets", network, "leases.json")
@@ -256,6 +264,7 @@ func FromConfig(c *config.Config) []Resource {
 			Credentials:        v.Inject.Credentials,
 			CredentialCommands: v.Inject.CredentialCommands,
 			CredentialEnv:      v.Inject.CredentialEnv,
+			Secrets:            v.Inject.Secrets,
 		}
 		if in := v.Install; in.Filesystem != "" || in.Bootloader != "" || in.Composefs || len(in.KernelArgs) > 0 {
 			spec.Install = &Install{
