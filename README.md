@@ -17,10 +17,11 @@ Status: early development.
 ```bash
 spawnah plan    -f examples/lab.toml   # show what would change
 spawnah up      -f examples/lab.toml   # make the host match the spec
+spawnah refresh -f examples/lab.toml   # only: new disks for ephemeral VMs whose image has moved
 spawnah status  -f examples/lab.toml   # state and addresses
 spawnah console -f examples/lab.toml web   # the VM's console
 spawnah check                          # does this host have what spawnah needs?
-spawnah images                         # the disks kept for making VMs; "images prune" removes unused ones
+spawnah images                         # the disks kept for making VMs; "images prune" and "images rm" remove them
 spawnah down    -f examples/lab.toml   # stop everything, keep disks
 spawnah destroy -f examples/lab.toml   # remove everything, disks included
 ```
@@ -115,7 +116,8 @@ reboot ten seconds after a panic instead.
 |---|---|---|
 | `project` | required | Scopes everything the spec creates. Letters and digits, starting with a letter |
 | `auth_file` | none | A registry login file for pulling private images. See images, below |
-| `network.NAME.mode` | `nat` | `nat`: guests reach the outside through the host. `isolated`: guests reach each other only |
+| `network.NAME.mode` | `nat` | `nat`: guests reach the outside through the host. `isolated`: guests reach nothing but each other, and only the host reaches them |
+| `network.NAME.isolate_guests` | `false` | The VMs on the network cannot reach each other, only the host and what the mode allows beyond it |
 | `network.NAME.subnet` | required | An IPv4 network from /16 to /29. The host takes the first address |
 | `vm.NAME.image` | required | A bootc container image |
 | `vm.NAME.cpus` | `1` | |
@@ -149,8 +151,8 @@ reboot ten seconds after a panic instead.
 - On an `isolated` network guests reach each other and get addresses, and
   nothing else: not the outside, and not the host. The host can still open
   connections to them, so SSH from the host works.
-- Guests on one network can reach each other, and each is held to its own
-  addresses. At a VM's port these are dropped: a frame from another MAC than
+- Guests on one network can reach each other, unless `isolate_guests` is
+  set (below), and each is held to its own addresses. At a VM's port these are dropped: a frame from another MAC than
   its unit gave it; an IPv4 or ARP packet from an address the network has
   not leased or reserved for it; a frame with a VLAN tag; what a DHCP server
   sends; and a DHCP request made in another VM's name. So a guest cannot
@@ -160,6 +162,14 @@ reboot ten seconds after a panic instead.
   a bridge of the host's is not held to anything. A VM whose unit was
   written in the last second is not yet held. And if the kernel cannot take
   the rules, the network runs without them and says so in its journal.
+- With `isolate_guests = true` the VMs on a network do not reach each other
+  at all, in IPv4 or IPv6: not directly, and not by way of the host. It is
+  for VMs that share a network only because they share a way out. On a
+  `nat` network each still reaches the host and the outside. On an
+  `isolated` one, which already keeps guests from the host, what is left is
+  VMs that only the host can open connections to. A network that cannot
+  install these rules does not start. Only VMs' own taps are kept apart:
+  an interface someone attaches to the bridge by hand is not.
 - A VM's `ip` reaches it by DHCP, so the guest must ask for an address in
   the usual way. Giving a running VM an `ip` restarts it.
 - Choose an `ip` nothing is using. A VM that already leased it from the pool
@@ -219,7 +229,9 @@ VM whose disk was built from something else is planned as a replace:
   asks first, as for any replace; `up -y` does not ask. A name with a digest
   in it never moves and is the way to hold a VM still.
 - An image that cannot be looked up gets a `note:` line and is planned as if
-  it had not moved: with no network, or a name that gives no registry.
+  it had not moved: with no network, or a name that gives no registry. A
+  plan with nothing else in it then says that it could not check, and does
+  not say the host matches the spec.
 - A name under `localhost/`, where podman keeps images built on the host, is
   not looked up: rebuild its VM by changing the name or tag.
 - A VM is only checked once its disk has been built while the image could be
@@ -248,9 +260,13 @@ something needs it.
 - A VM made before spawnah recorded where a VM's disk came from is named in
   the output, and the disk it was copied from counts as unused. Replacing
   such a VM puts it on record.
-- `prune` does not run while an `up` is running, and says so.
+- Neither `prune` nor `rm` runs while an `up` is running, and each says so.
 - Only the disks spawnah built are listed or removed. Anything else in the
   directory is left alone.
+
+`sudo spawnah images rm DISK...` removes the disks named, by the name the
+listing gives or the start of it. It refuses a disk some VM is on record as
+copied from, and removes nothing if any of the names is wrong.
 
 A private image needs a login for its registry. Root does not see a login made
 by your own `podman login`, so write one to a file that stays and name it in
@@ -357,8 +373,57 @@ must not see what the last one left: a CI runner, for instance.
   `spawnah down` and `systemctl stop` stop it and it stays stopped.
 - A reboot inside the guest keeps what was written: only a power-off, or a
   stop from the host, gives a new root.
-- The TPM's state and the firmware's variables are kept across starts.
-  Credentials are passed in again at each one.
+- The TPM's state and the firmware's variables are kept across starts, until
+  the VM moves to a new image (below). Credentials are passed in again at
+  each start.
+
+### Moving to a new image
+
+An ephemeral VM whose image's tag has moved is not replaced on the spot. The
+plan shows a refresh:
+
+```
+   ^ vm.run1  refresh: image (ghcr.io/example/runner:main has moved) (a new disk from its next start; nothing is stopped)
+```
+
+`up` puts a disk built from the new image beside the VM's own, and the VM
+changes over to it at its next start: when its guest next powers off, for a
+VM that takes one job at a time. Nothing is stopped and nothing is asked,
+since such a VM keeps nothing on its disk. The TPM's state and the firmware's
+variables start afresh with the new disk.
+
+`spawnah refresh` does only that part of a plan and leaves the rest to `up`,
+so it is safe to run unattended. A timer keeps the VMs on the current image:
+
+```ini
+# /etc/systemd/system/spawnah-refresh.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/spawnah refresh -f /etc/spawnah/lab.toml
+
+# /etc/systemd/system/spawnah-refresh.timer
+[Timer]
+OnCalendar=*:0/15
+[Install]
+WantedBy=timers.target
+```
+
+A VM that keeps its disk is never touched by `refresh`: a moved image is a
+replace for it, which loses the disk and is `up`'s to do, with its question.
+
+- The cached disk of the old image is removed once no VM on the host is
+  copied from it, so a tag that moves often does not fill the disk.
+- A VM changes over when it next starts, so one that never stops never does.
+  A VM that is not running when the disk is put by is started on it.
+- `refresh` exits 1 if it could not look an image up, having done what it
+  could: a registry it cannot reach, or a login that has stopped working, is
+  then a failed timer and not a silent one.
+- Only one of `up`, `refresh`, `down` and `destroy` changes a project at a
+  time. `refresh` stands aside for another that is running; the others say
+  so and stop.
+- After a new version of spawnah has changed how ephemeral VMs are run, the
+  plan shows them as updates, and `refresh` leaves them alone until one `up`
+  has been run.
 
 ## Data disks
 

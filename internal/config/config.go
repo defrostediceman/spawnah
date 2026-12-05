@@ -48,6 +48,9 @@ type Config struct {
 type Network struct {
 	Mode   string `toml:"mode"`
 	Subnet string `toml:"subnet"`
+	// IsolateGuests keeps the VMs on the network from reaching each other:
+	// each still reaches the host, and through it whatever the mode allows.
+	IsolateGuests bool `toml:"isolate_guests"`
 
 	// Prefix is Subnet parsed; set by Load.
 	Prefix netip.Prefix `toml:"-"`

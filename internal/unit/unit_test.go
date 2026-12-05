@@ -204,7 +204,7 @@ func TestEphemeralVMUnit(t *testing.T) {
 	content := Render(resource.FromConfig(c)[0], opts(t)).Content
 	overlay := "/var/lib/spawnah/lab/vms/job/run"
 	wantAll(t, "ephemeral", content,
-		"vm-run --socket /run/spawnah/lab-job/console --runtime "+overlay+" -- /usr/bin/systemd-vmspawn",
+		"vm-run --socket /run/spawnah/lab-job/console --runtime "+overlay+" --next /var/lib/spawnah/lab/vms/job/disk.next -- /usr/bin/systemd-vmspawn",
 		" --ephemeral ",
 		"vm-poweroff --machine lab-job --timeout 90s --runtime "+overlay+"\n",
 		"Restart=always\n")
@@ -314,6 +314,19 @@ t = ["/usr/local/bin/mint"]
 	}
 }
 
+// Only a network that asks for it has its guests kept apart, so no other
+// network's unit changes.
+func TestIsolateGuestsUnit(t *testing.T) {
+	c, err := config.Parse("project = \"lab\"\n[network.lan]\nsubnet = \"10.50.0.0/24\"\nisolate_guests = true\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAll(t, "guests kept apart", Render(resource.FromConfig(c)[0], opts(t)).Content, " --network lan --isolate-guests\n", `"isolate_guests":true`)
+	if plain := Render(resources(t)["network.lan"], opts(t)).Content; strings.Contains(plain, "isolate") {
+		t.Errorf("a network that did not ask has it:\n%s", plain)
+	}
+}
+
 // A VM whose console is kept has it copied to the journal, with no limit on
 // how fast; no other VM's unit changes.
 func TestLogConsoleUnit(t *testing.T) {
@@ -322,7 +335,7 @@ func TestLogConsoleUnit(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantAll(t, "console kept", Render(resource.FromConfig(c)[0], opts(t)).Content,
-		"vm-run --socket /run/spawnah/lab-job/console --runtime /var/lib/spawnah/lab/vms/job/run --log-console -- ",
+		"vm-run --socket /run/spawnah/lab-job/console --runtime /var/lib/spawnah/lab/vms/job/run --next /var/lib/spawnah/lab/vms/job/disk.next --log-console -- ",
 		"Restart=always\nLogRateLimitIntervalSec=0\n")
 	if plain := Render(resources(t)["vm.solo"], opts(t)).Content; strings.Contains(plain, "log-console") || strings.Contains(plain, "LogRateLimit") {
 		t.Errorf("a VM that did not ask has it:\n%s", plain)

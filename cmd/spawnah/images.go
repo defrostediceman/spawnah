@@ -6,6 +6,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -16,23 +17,27 @@ import (
 	"github.com/defrostediceman/spawnah/internal/image"
 )
 
-// cmdImages lists the cached base disks, or with "prune" removes the ones no
-// VM on the host was copied from. Whether a disk is some VM's is read from
+// cmdImages lists the cached base disks, with "prune" removes the ones no VM
+// on the host was copied from, and with "rm" the ones named. Whether a disk is some VM's is read from
 // the VMs' units, every project's, and never guessed from the files.
 func cmdImages(e env, args []string) int {
 	prune := len(args) == 1 && args[0] == "prune"
-	if len(args) > 0 && !prune {
-		return e.fail(hint.New(fmt.Sprintf("unexpected argument %q", args[0]), "spawnah images, or spawnah images prune"))
+	rm := len(args) > 0 && args[0] == "rm"
+	switch {
+	case rm && len(args) == 1:
+		return e.fail(hint.New("images rm needs the disks to remove", "name them as spawnah images lists them, or by the start of the name"))
+	case len(args) > 0 && !prune && !rm:
+		return e.fail(hint.New(fmt.Sprintf("unexpected argument %q", args[0]), "spawnah images, spawnah images prune, or spawnah images rm DISK..."))
 	}
 	if !e.root {
 		return e.fail(hint.New("images must be run as root", "run it with sudo"))
 	}
-	if prune {
+	if prune || rm {
 		// Alone in the cache: an `up` that has asked for a disk and not yet
 		// written the unit that records it would lose the disk to this.
 		unlock, err := image.Lock(e.cacheDir, true)
 		if errors.Is(err, image.ErrBusy) {
-			return e.fail(hint.New("a spawnah up is running and may be using a disk nothing records yet", "run prune again when it has finished"))
+			return e.fail(hint.New("a spawnah up or refresh is running and may be using a disk nothing records yet", "run it again when that has finished"))
 		}
 		if err != nil {
 			return e.fail(err)
@@ -66,6 +71,41 @@ func cmdImages(e env, args []string) int {
 		legacy = fmt.Sprintf("Made by an older spawnah, which did not record the disk a VM was copied from: %s. "+
 			"That disk counts as unused. The VMs are not affected; replacing one builds its disk again and puts it on record.\n",
 			strings.Join(unrecorded, ", "))
+	}
+
+	if rm {
+		// Every name is settled before anything is removed, so a mistake in
+		// one removes none.
+		var chosen []image.Cached
+		for _, want := range args[1:] {
+			var found []image.Cached
+			for _, c := range cached {
+				if c.Name == want || (len(want) >= 4 && strings.HasPrefix(c.Name, want)) {
+					found = append(found, c)
+				}
+			}
+			switch {
+			case len(found) == 0:
+				return e.fail(hint.New(fmt.Sprintf("no cached disk is named %s", want), "spawnah images lists them; the start of a name will do, from four characters"))
+			case len(found) > 1:
+				return e.fail(hint.New(fmt.Sprintf("%d cached disks have names starting %s", len(found), want), "give more of the name"))
+			case len(users[found[0].Name]) > 0:
+				return e.fail(hint.New(
+					fmt.Sprintf("%s is a disk VMs were copied from: %s", found[0].Name, strings.Join(users[found[0].Name], ", ")),
+					"it is kept for the next VM like it; nothing was removed"))
+			}
+			if !slices.ContainsFunc(chosen, func(c image.Cached) bool { return c.Name == found[0].Name }) {
+				chosen = append(chosen, found[0])
+			}
+		}
+		for _, c := range chosen {
+			if err := image.Remove(e.cacheDir, c.Name); err != nil {
+				return e.fail(err)
+			}
+			fmt.Fprintf(e.stdout, "removed %s  %s\n", c.Name, describeImage(c))
+		}
+		fmt.Fprint(e.stdout, legacy)
+		return exitOK
 	}
 
 	if prune {

@@ -22,6 +22,7 @@ import (
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/console"
 	"github.com/defrostediceman/spawnah/internal/host"
+	"github.com/defrostediceman/spawnah/internal/image"
 	"github.com/defrostediceman/spawnah/internal/network"
 	"github.com/defrostediceman/spawnah/internal/resource"
 	"github.com/defrostediceman/spawnah/internal/unit"
@@ -70,6 +71,7 @@ func internalNetd(e env, fs *flag.FlagSet, args []string) error {
 	subnet := fs.String("subnet", "", "IPv4 subnet in CIDR form")
 	mode := fs.String("mode", config.ModeNAT, "nat or isolated")
 	leases := fs.String("leases", "", "DHCP lease file")
+	apart := fs.Bool("isolate-guests", false, "keep the VMs on the network from reaching each other")
 	units := fs.String("units", "", "directory of the project's units, for reserved addresses")
 	project := fs.String("project", "", "project the network belongs to")
 	name := fs.String("network", "", "the network's name in its project")
@@ -93,7 +95,9 @@ func internalNetd(e env, fs *flag.FlagSet, args []string) error {
 		LeaseFile: *leases,
 		Reserved:  func() (map[string]netip.Addr, error) { return reservedAddresses(*units, *project, *name) },
 		Guests:    func() ([]network.Guest, error) { return guests(*units, *project, *name) },
-		Logf:      func(format string, a ...any) { fmt.Fprintf(e.stderr, format+"\n", a...) },
+
+		IsolateGuests: *apart,
+		Logf:          func(format string, a ...any) { fmt.Fprintf(e.stderr, format+"\n", a...) },
 	})
 }
 
@@ -227,6 +231,7 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 	socket := fs.String("socket", "", "unix socket to serve the console on")
 	logConsole := fs.Bool("log-console", false, "copy what the VM prints on its console to stderr, a line at a time")
 	state := fs.String("trouble", "", "the VM's note of trouble, for a VM with credential commands")
+	next := fs.String("next", "", "a disk to change over to, if it is there, before the VM is started")
 	await := fs.String("await", "", "file that tap-attach makes, without which the VM is not taken for settled")
 	stopping := fs.String("stopping", "", "file that vm-poweroff makes when the VM is told to stop")
 	runtime := fs.String("runtime", "", "where systemd-vmspawn makes its machine directory, instead of under /run")
@@ -265,6 +270,14 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 			return err
 		}
 		if err := os.Setenv("RUNTIME_DIRECTORY", *runtime); err != nil {
+			return err
+		}
+	}
+	if *next != "" {
+		if err := changeDisk(*next); err != nil {
+			if *state != "" {
+				noteTrouble(e, *state, func(t *trouble) { t.went(time.Now(), err.Error()) })
+			}
 			return err
 		}
 	}
@@ -460,4 +473,14 @@ func internalCredWait(e env, fs *flag.FlagSet, args []string) error {
 		}
 	}
 	return nil
+}
+
+// changeDisk makes the disk waiting at next, if there is one, the VM's disk.
+func changeDisk(next string) error {
+	dir := filepath.Dir(next)
+	if filepath.Base(next) != "disk.next" || !strings.HasPrefix(dir, resource.DataDir+"/") {
+		return fmt.Errorf("--next %s: not a VM's waiting disk under %s", next, resource.DataDir)
+	}
+	_, err := image.TakeNext(dir)
+	return err
 }

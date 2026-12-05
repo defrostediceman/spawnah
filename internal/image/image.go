@@ -426,3 +426,23 @@ func copySparse(out, in *os.File) error {
 	}
 	return nil
 }
+
+// TakeNext makes the disk waiting in a VM's directory, if there is one, the
+// VM's disk, and reports whether it did. The TPM's state and the firmware's
+// variables go with the old disk, as at any replace: keys sealed for the old
+// installation mean nothing to the new one. They go first, so that a change
+// that is cut short is done again at the next call and not left half done.
+func TakeNext(dir string) (bool, error) {
+	next := filepath.Join(dir, "disk.next")
+	if _, err := os.Lstat(next); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	for _, name := range []string{"tpm", "efi-vars", "efi-vars-secure-boot"} {
+		if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
+			return false, err
+		}
+	}
+	return true, os.Rename(next, filepath.Join(dir, "disk.raw"))
+}

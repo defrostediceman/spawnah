@@ -182,7 +182,7 @@ func TestStatus(t *testing.T) {
 
 func TestChangingCommandsNeedRoot(t *testing.T) {
 	f := newFixture(t)
-	for _, cmd := range []string{"up", "down", "destroy", "console"} {
+	for _, cmd := range []string{"up", "refresh", "down", "destroy", "console"} {
 		f.out.Reset()
 		args := []string{cmd, "-f", f.specPath}
 		if cmd == "console" {
@@ -557,7 +557,7 @@ func TestImages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code, out := images("prune"); code != exitError || !strings.Contains(out, "run prune again") {
+	if code, out := images("prune"); code != exitError || !strings.Contains(out, "run it again when that has finished") {
 		t.Errorf("prune during an up: code %d\n%s", code, out)
 	}
 	unlock()
@@ -575,6 +575,36 @@ func TestImages(t *testing.T) {
 	for _, gone := range []string{spare, spareNote, orphan, work} {
 		if _, err := os.Stat(gone); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s is still there: %v", gone, err)
+		}
+	}
+
+	// One disk by name, or by the start of it; never the one a VM came from,
+	// and nothing at all if any name is wrong.
+	const third, fourth = "dddd0000000000000000000000000000", "dddd1111111111111111111111111111"
+	file(third+".raw", "disk")
+	file(fourth+".raw", "disk")
+	for args, want := range map[string]string{
+		"rm":                   "needs the disks to remove",
+		"rm dddd":              "2 cached disks have names starting dddd",
+		"rm eeee":              "no cached disk is named eeee",
+		"rm dd":                "no cached disk is named dd",
+		"rm dddd0 " + usedName: "is a disk VMs were copied from: lab/web",
+	} {
+		if code, out := images(strings.Fields(args)...); code != exitError || !strings.Contains(out, want) {
+			t.Errorf("images %s: code %d\n%s", args, code, out)
+		}
+	}
+	for _, name := range []string{third, fourth, usedName} {
+		if _, err := os.Stat(filepath.Join(f.env.cacheDir, name+".raw")); err != nil {
+			t.Errorf("%s went although the command was refused: %v", name, err)
+		}
+	}
+	if code, out := images("rm", "dddd0", fourth, third); code != exitOK || strings.Count(out, "removed "+third) != 1 || !strings.Contains(out, "removed "+fourth) {
+		t.Errorf("rm: code %d\n%s", code, out)
+	}
+	for _, name := range []string{third, fourth} {
+		if _, err := os.Stat(filepath.Join(f.env.cacheDir, name+".raw")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s is still there: %v", name, err)
 		}
 	}
 
@@ -819,5 +849,112 @@ func TestCredentialCommandsKeepNoteOfTrouble(t *testing.T) {
 	case <-done:
 		t.Errorf("a start with no note to keep did not wait (%s)", time.Since(began))
 	case <-time.After(2 * time.Second):
+	}
+}
+
+func TestChangeDisk(t *testing.T) {
+	// Only a VM's own waiting disk is ever changed over to.
+	stray := filepath.Join(t.TempDir(), "disk.next")
+	if err := os.WriteFile(stray, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := changeDisk(stray); err == nil || !strings.Contains(err.Error(), "not a VM's waiting disk") {
+		t.Errorf("a disk outside spawnah's data: %v", err)
+	}
+	if err := changeDisk(filepath.Join(resource.DataDir, "p", "vms", "v", "other")); err == nil {
+		t.Error("a file that is not disk.next was accepted")
+	}
+}
+
+// refresh does the refreshes of a plan and nothing else, as root, and fails
+// when it could not look an image up: that is all it is for.
+func TestRefreshCommand(t *testing.T) {
+	f := newFixture(t)
+	f.env.root = true
+	f.writeSpec(strings.Replace(spec, `networks = ["lan"]`, "networks = [\"lan\"]\nephemeral = true", 1) +
+		"\n[vm.keep]\nimage = \"quay.io/fedora/fedora-bootc:45\"\n")
+	now := "sha256:" + strings.Repeat("a", 64)
+	f.env.digest = func(context.Context, string, string) (string, error) { return now, nil }
+	f.install()
+	refresh := func(args ...string) (int, string) {
+		f.out.Reset()
+		return run(f.env, append([]string{"refresh", "-f", f.specPath}, args...)), f.out.String()
+	}
+	// Units that record no image yet are not checked, so nothing has moved.
+	if code, out := refresh("-y"); code != exitOK || !strings.Contains(out, "No ephemeral VM's image has moved.") {
+		t.Fatalf("nothing moved: code %d\n%s", code, out)
+	}
+	// A registry that cannot be asked is a failure, not "nothing moved".
+	f.env.digest = func(context.Context, string, string) (string, error) { return "", errors.New("no route") }
+	if code, out := refresh(); code != exitError || !strings.Contains(out, "could not be looked up") || strings.Contains(out, "No ephemeral VM's image has moved") {
+		t.Errorf("registry unreachable: code %d\n%s", code, out)
+	}
+	// Another command at work on the project: a timer's refresh stands aside.
+	f.env.lockDir = t.TempDir()
+	unlock, err := lockProject(f.env.lockDir, "lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, out := refresh(); code != exitOK || !strings.Contains(out, "Another spawnah command is changing project lab") {
+		t.Errorf("project busy: code %d\n%s", code, out)
+	}
+	f.out.Reset()
+	if code := run(f.env, []string{"down", "-f", f.specPath}); code != exitError || !strings.Contains(f.out.String(), "another spawnah command is changing project lab") {
+		t.Errorf("down while busy: code %d\n%s", code, f.out.String())
+	}
+	unlock()
+}
+
+// A plan with nothing in it does not say the host matches the spec when an
+// image could not be looked up: that much is not known.
+func TestPlanSaysWhatItCouldNotCheck(t *testing.T) {
+	f := newFixture(t)
+	f.install()
+	f.env.digest = func(context.Context, string, string) (string, error) { return "", errors.New("no route") }
+	code, out := f.plan()
+	if code != exitOK || !strings.Contains(out, "No changes found, but 1 image(s) could not be checked") || strings.Contains(out, "matches the spec") {
+		t.Errorf("code %d\n%s", code, out)
+	}
+	f.env.digest = nil
+	if code, out := f.plan(); code != exitOK || !strings.Contains(out, "No changes. The host matches the spec.") {
+		t.Errorf("with nothing to look up: code %d\n%s", code, out)
+	}
+}
+
+// A cached disk that a VM has moved off goes, unless another VM is still on
+// record as copied from it.
+func TestDropSuperseded(t *testing.T) {
+	f := newFixture(t)
+	f.env.cacheDir = filepath.Join(f.dir, "images")
+	if err := os.MkdirAll(f.env.cacheDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const old, shared = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	for _, name := range []string{old, shared} {
+		if err := os.WriteFile(filepath.Join(f.env.cacheDir, name+".raw"), []byte("disk"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.install()
+	units, _ := filepath.Glob(filepath.Join(f.env.unitDir, "spawnah-*-vm-*.service"))
+	for _, u := range units {
+		data, err := os.ReadFile(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(u, []byte(strings.Replace(string(data), "\nSpec=", "\nBase="+shared+"\nSpec=", 1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.out.Reset()
+	f.env.dropSuperseded([]string{old, shared})
+	if _, err := os.Stat(filepath.Join(f.env.cacheDir, old+".raw")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the disk nothing is copied from is still there: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.env.cacheDir, shared+".raw")); err != nil {
+		t.Errorf("a disk a VM is copied from was removed: %v", err)
+	}
+	if !strings.Contains(f.out.String(), "removed the cached disk "+old) {
+		t.Errorf("nothing said: %s", f.out.String())
 	}
 }
