@@ -57,6 +57,15 @@ Checked by hand on Fedora 45, systemd 262.1, bootc 1.17.1, with `quay.io/fedora/
 - With firewalld running (default zone `public`), a hand-made bridge is in no zone, and DHCP requests from the guest reach the bridge but are dropped before a DHCP server listening on a UDP socket.
 - A packet socket on the bridge sees the requests before the packet filter does, so spawnah's DHCP server uses one and needs nothing from firewalld.
 
+## Address protection
+
+- Rules in a network's own `inet` table never see a frame that goes from one guest to another: the bridge forwards it without routing it. Holding a guest to its addresses takes a table in the `bridge` family, hooked at prerouting, matching on the port the frame came in by.
+- A VM's tap is named after its machine, so the rules name the port before the tap exists and still hold when an ephemeral VM's tap is made again.
+- udev gives a new veth a MAC of its own choosing a moment after it appears, so a test that reads a veth's MAC at once reads one that is about to change.
+- In those rules `meta protocol` is the protocol after the kernel has taken an outer VLAN tag off, so a rule to drop tagged frames has to read the type from the frame itself (`ether type`), for both 802.1Q and 802.1ad.
+- Frames to the link-local group addresses (`01:80:c2:00:00:0x`) do not pass the prerouting hook, yet the bridge learns the sender's port from them. `no_linklocal_learn` on the bridge stops that.
+- A DHCP message names its client in a field of its own (`chaddr`, 36 bytes into the UDP header), which nothing ties to the frame's source MAC: a release in another client's name is otherwise accepted.
+
 ## Image digests
 
 All of this is in use. Measured on `quay.io/fedora/fedora-bootc:45` with podman 6.1.3 and skopeo 1.24.1.

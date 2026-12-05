@@ -123,8 +123,17 @@ reboot ten seconds after a panic instead.
 - On an `isolated` network guests reach each other and get addresses, and
   nothing else: not the outside, and not the host. The host can still open
   connections to them, so SSH from the host works.
-- Guests on one network are not protected from each other. One can take
-  another's address, as on any shared switch.
+- Guests on one network can reach each other, and each is held to its own
+  addresses. At a VM's port these are dropped: a frame from another MAC than
+  its unit gave it; an IPv4 or ARP packet from an address the network has
+  not leased or reserved for it; a frame with a VLAN tag; what a DHCP server
+  sends; and a DHCP request made in another VM's name. So a guest cannot
+  take another's address, answer for it, give up its lease or hand it a
+  router of its own.
+- That protection has limits. IPv6 between guests is not looked at. A VM on
+  a bridge of the host's is not held to anything. A VM whose unit was
+  written in the last second is not yet held. And if the kernel cannot take
+  the rules, the network runs without them and says so in its journal.
 - A VM's `ip` reaches it by DHCP, so the guest must ask for an address in
   the usual way. Giving a running VM an `ip` restarts it.
 - Choose an `ip` nothing is using. A VM that already leased it from the pool

@@ -208,7 +208,9 @@ func firewallIntact(bridge string, nat bool) (bool, error) {
 // or gone, until done is closed. It looks once a second. The kernel could
 // tell it of each change instead, but such messages can be dropped under
 // load, and looking is what would have to make up for that anyway.
-func keepFirewall(done <-chan struct{}, bridge string, subnet netip.Prefix, nat bool, logf func(string, ...any)) {
+//
+// each is called at every look, for what else is kept in step that often.
+func keepFirewall(done <-chan struct{}, bridge string, subnet netip.Prefix, nat bool, logf func(string, ...any), each func()) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	var (
@@ -222,6 +224,7 @@ func keepFirewall(done <-chan struct{}, bridge string, subnet netip.Prefix, nat 
 			return
 		case <-tick.C:
 		}
+		each()
 		ok, err := firewallIntact(bridge, nat)
 		if err != nil {
 			// A check that cannot be made says nothing about the rules. A

@@ -60,6 +60,16 @@ func ensureBridge(name string, gateway netip.Addr, bits int) error {
 		return fmt.Errorf("turning IPv6 off on bridge %s: %w", name, err)
 	}
 
+	// A bridge learns which port a MAC is on from the frames it sees, and
+	// frames to the link-local group addresses are learnt from before any
+	// rule can drop them: a guest sending one in another's MAC would have
+	// the other's traffic sent to it. With this the bridge does not learn
+	// from them.
+	learn := fmt.Sprintf("/sys/class/net/%s/bridge/no_linklocal_learn", name)
+	if err := os.WriteFile(learn, []byte("1\n"), 0o600); err != nil {
+		return fmt.Errorf("bridge %s: turning off learning from link-local frames: %w", name, err)
+	}
+
 	addr, err := netlink.ParseAddr(fmt.Sprintf("%s/%d", gateway, bits))
 	if err != nil {
 		return err
