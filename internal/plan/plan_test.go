@@ -159,3 +159,10 @@ func TestRenderSaysWhy(t *testing.T) {
 		t.Errorf("got:\n%s", buf.String())
 	}
 }
+
+func TestChangesNameTheSpecKey(t *testing.T) {
+	got := changes(`{"host_bridge":"br1","mac":"x"}`, `{"host_bridge":"br0","mac":"x"}`)
+	if len(got) != 1 || got[0] != "bridge" {
+		t.Errorf("changes = %v", got)
+	}
+}

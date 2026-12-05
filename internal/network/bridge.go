@@ -120,27 +120,59 @@ func deleteBridge(name string) error {
 // bridge and brings it up. systemd-vmspawn creates the tap down and
 // unattached shortly after it starts.
 func AttachTap(ctx context.Context, tap, bridge string) error {
-	br, err := netlink.LinkByName(bridge)
-	if err != nil {
-		return fmt.Errorf("bridge %s: %w", bridge, err)
-	}
-	for {
-		link, err := netlink.LinkByName(tap)
-		if err == nil {
-			if err := netlink.LinkSetMaster(link, br); err != nil {
-				return fmt.Errorf("attaching %s to %s: %w", tap, bridge, err)
-			}
-			return netlink.LinkSetUp(link)
-		}
+	// Both are waited for: the tap is made by vmspawn a moment after it
+	// starts, and a bridge of the host's may be made late in its boot. A
+	// failure here stops the VM that has just started, so it is not one to
+	// report early.
+	wait := func(what string, err error) error {
 		if !isNotFound(err) {
 			return err
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("tap %s did not appear: %w", tap, ctx.Err())
+			return fmt.Errorf("%s did not appear: %w", what, ctx.Err())
 		case <-time.After(100 * time.Millisecond):
+			return nil
 		}
 	}
+	for {
+		br, err := netlink.LinkByName(bridge)
+		if err != nil {
+			if err := wait("bridge "+bridge, err); err != nil {
+				return err
+			}
+			continue
+		}
+		if br.Type() != "bridge" {
+			return fmt.Errorf("%s is a %s, not a bridge", bridge, br.Type())
+		}
+		link, err := netlink.LinkByName(tap)
+		if err != nil {
+			if err := wait("tap "+tap, err); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := netlink.LinkSetMaster(link, br); err != nil {
+			return fmt.Errorf("attaching %s to %s: %w", tap, bridge, err)
+		}
+		return netlink.LinkSetUp(link)
+	}
+}
+
+// IsBridge reports an error unless name is a bridge on this host.
+func IsBridge(name string) error {
+	link, err := netlink.LinkByName(name)
+	if isNotFound(err) {
+		return fmt.Errorf("the host has no interface %s", name)
+	}
+	if err != nil {
+		return err
+	}
+	if link.Type() != "bridge" {
+		return fmt.Errorf("%s is a %s, not a bridge", name, link.Type())
+	}
+	return nil
 }
 
 // enableForwarding turns on IPv4 routing for the host, which a NAT network

@@ -81,9 +81,15 @@ func newFixture(t *testing.T) *fixture {
 			return base, nil
 		},
 		NetDown: func(bridge string) error { f.downs = append(f.downs, bridge); return nil },
-		Unit:    unit.Options{Bin: "/usr/local/bin/spawnah", UnitDir: f.unitDir},
-		Root:    root,
-		Logf:    t.Logf,
+		IsBridge: func(name string) error {
+			if name != "br0" {
+				return errors.New("the host has no interface " + name)
+			}
+			return nil
+		},
+		Unit: unit.Options{Bin: "/usr/local/bin/spawnah", UnitDir: f.unitDir},
+		Root: root,
+		Logf: t.Logf,
 	}
 	return f
 }
@@ -554,4 +560,22 @@ func TestMissingCredentialCommandStopsBeforeAnyChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.converge(withCmd)
+}
+
+func TestHostBridgeMustExist(t *testing.T) {
+	f := newFixture(t)
+	onBridge := func(name string) []plan.Action {
+		c, err := config.Parse("project = \"lab\"\n[vm.web]\nimage = \"quay.io/example/os:1\"\nbridge = \""+name+"\"\n", t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return plan.Diff(resource.FromConfig(c), f.existing())
+	}
+	err := f.a.Apply(context.Background(), onBridge("br9"))
+	if err == nil || !strings.Contains(err.Error(), "no interface br9") || len(f.sd.calls) != 0 {
+		t.Fatalf("err = %v, systemd calls = %q", err, f.sd.calls)
+	}
+	if err := f.a.Apply(context.Background(), onBridge("br0")); err != nil {
+		t.Fatal(err)
+	}
 }
