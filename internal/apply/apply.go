@@ -116,7 +116,7 @@ func (a *Applier) Apply(ctx context.Context, actions []plan.Action) error {
 func verb(op plan.Op) string {
 	return map[plan.Op]string{
 		plan.Create: "creating", plan.Update: "updating", plan.Replace: "replacing",
-		plan.Delete: "deleting", plan.Start: "starting",
+		plan.Delete: "deleting", plan.Start: "starting", plan.Refresh: "putting a new disk by",
 	}[op]
 }
 
@@ -145,6 +145,20 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 					return err
 				}
 			}
+		}
+		if err := a.fresh(*act.Desired); err != nil {
+			return err
+		}
+		return a.start(ctx, act.Desired.UnitName(), false)
+	case plan.Refresh:
+		if err := a.refresh(ctx, *act.Desired); err != nil {
+			return err
+		}
+		// A VM that is running changes over when it next starts by itself.
+		// One that is not is started, as a plan with nothing else in it for
+		// the VM would have started it.
+		if act.Existing.Active {
+			return nil
 		}
 		if err := a.fresh(*act.Desired); err != nil {
 			return err
@@ -189,6 +203,15 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 	if act.Existing != nil && act.Op == plan.Update {
 		r.ImageDigest = act.Existing.ImageDigest
 	}
+	if r.Kind == resource.KindVM && !r.VM.Ephemeral {
+		// A disk put by for an ephemeral VM that is ephemeral no longer has
+		// nothing to change it over at a start. It is taken now: until this
+		// moment the VM kept nothing on its old disk, and the unit already
+		// records the new one.
+		if _, err := image.TakeNext(a.path(resource.VMDir(r.Project, r.Name))); err != nil {
+			return err
+		}
+	}
 	if r.Kind == resource.KindVM {
 		// Which cached disk the VM's own came from is recorded likewise: the
 		// one just copied, or for a disk that is kept the one on record.
@@ -214,6 +237,32 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 		return err
 	}
 	return a.start(ctx, r.UnitName(), true)
+}
+
+// refresh puts a disk of the image as it now is beside an ephemeral VM's own,
+// for vm-run to change over to at the VM's next start, and records it as the
+// VM's. The VM is not touched: it finishes what it is doing on the disk it
+// has.
+func (a *Applier) refresh(ctx context.Context, r resource.Resource) error {
+	base, err := a.Base(ctx, r.VM, true)
+	if err != nil {
+		return err
+	}
+	next := a.path(resource.NextDisk(r.Project, r.Name))
+	// One put by earlier and never taken up is superseded.
+	if err := os.Remove(next); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := image.Clone(base, next); err != nil {
+		return fmt.Errorf("cloning disk: %w", err)
+	}
+	r.Base = image.Name(base)
+	f := unit.Render(r, a.Unit)
+	if err := writeFile(f.Path, f.Content, 0o644); err != nil {
+		return err
+	}
+	// The unit differs only in what it records; reloading restarts nothing.
+	return a.Systemd.DaemonReload(ctx)
 }
 
 // fresh forgets what trouble a VM was in, just before a start that is asked

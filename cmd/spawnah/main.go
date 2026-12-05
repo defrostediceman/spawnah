@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -57,6 +58,8 @@ const usage = `Usage: spawnah <command> [flags]
 Commands:
   plan      Show what would change to make this host match the spec
   up        Make this host match the spec
+  refresh   Only put a new disk by for each ephemeral VM whose image has
+            moved, for its next start: what a timer can run unattended
   down      Stop everything in the spec's project, keeping disks
   destroy   Remove everything in the spec's project, disks included
   status    Show the spec's resources, their state and addresses
@@ -91,8 +94,11 @@ type env struct {
 	unitDir string
 	// cacheDir holds the base disks VMs' own are copied from.
 	cacheDir string
-	systemd  state
-	run      image.Runner
+	// lockDir is where a project is locked against two commands changing
+	// it at once; empty for no locking.
+	lockDir string
+	systemd state
+	run     image.Runner
 	// bin is the path units use to call back into spawnah. checkBin, when
 	// set, says whether units may safely be pointed at it.
 	bin      string
@@ -139,6 +145,7 @@ func main() {
 		stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr,
 		unitDir:  resource.UnitDir,
 		cacheDir: filepath.Join(resource.DataDir, "images"),
+		lockDir:  resource.DataDir,
 		systemd:  systemctl{run: runCommand},
 		run:      runCommand,
 		bin:      bin,
@@ -155,7 +162,7 @@ func run(e env, args []string) int {
 		return exitError
 	}
 	switch args[0] {
-	case "plan", "up", "down", "destroy", "status", "console":
+	case "plan", "up", "refresh", "down", "destroy", "status", "console":
 		return cmdSpec(e, args[0], args[1:])
 	case "check":
 		return cmdCheck(e)
@@ -180,7 +187,9 @@ func cmdSpec(e env, name string, args []string) int {
 	file := fs.String("f", defaultSpec, "spec file")
 	fs.BoolVar(&e.verbose, "v", false, "show the output of a command that failed")
 	yes := new(bool)
-	if name == "up" || name == "destroy" {
+	if name == "up" || name == "destroy" || name == "refresh" {
+		// refresh never asks; it takes the flag so that a command line made
+		// for up serves for it.
 		yes = fs.Bool("y", false, "do not ask before destroying data")
 	}
 	if err := fs.Parse(args); err != nil {
@@ -219,8 +228,26 @@ func cmdSpec(e env, name string, args []string) int {
 		}
 		return exitOK
 	}
+	// One command at a time changes a project. Two would each act on a plan
+	// the other has since made untrue: a refresh that took minutes to build
+	// a disk would write a unit from the spec as it was before an `up`.
+	if (name == "up" || name == "refresh" || name == "down" || name == "destroy") && e.lockDir != "" {
+		unlock, err := lockProject(e.lockDir, cfg.Project)
+		if errors.Is(err, image.ErrBusy) {
+			if name == "refresh" {
+				// A timer's refresh that finds an `up` at work has nothing to add.
+				fmt.Fprintf(e.stdout, "Another spawnah command is changing project %s; nothing was done.\n", cfg.Project)
+				return exitOK
+			}
+			return e.fail(hint.New(fmt.Sprintf("another spawnah command is changing project %s", cfg.Project), "run it again when that has finished"))
+		}
+		if err != nil {
+			return e.fail(err)
+		}
+		defer unlock()
+	}
 	code, err := map[string]func(context.Context, env, *config.Config, bool) (int, error){
-		"plan": cmdPlan, "up": cmdUp, "down": cmdDown, "destroy": cmdDestroy, "status": cmdStatus,
+		"plan": cmdPlan, "up": cmdUp, "refresh": cmdRefresh, "down": cmdDown, "destroy": cmdDestroy, "status": cmdStatus,
 	}[name](ctx, e, cfg, *yes)
 	if err != nil {
 		return e.fail(err)
@@ -252,10 +279,10 @@ func lookUp(ctx context.Context, image, authFile string) (string, error) {
 // plan can tell a tag that has moved. An image that cannot be looked up is
 // said so and planned as if it had not moved: `up` works without a network,
 // and a registry's bad day must not stop a plan.
-func (e env) resolved(ctx context.Context, cfg *config.Config) []resource.Resource {
-	desired := resource.FromConfig(cfg)
+func (e env) resolved(ctx context.Context, cfg *config.Config) (desired []resource.Resource, unchecked int) {
+	desired = resource.FromConfig(cfg)
 	if e.digest == nil {
-		return desired
+		return desired, 0
 	}
 	// All of them together get no longer than a registry that is not there
 	// would take for two.
@@ -276,12 +303,13 @@ func (e env) resolved(ctx context.Context, cfg *config.Config) []resource.Resour
 			var err error
 			if digest, err = e.digest(ctx, image, cfg.AuthFile); err != nil {
 				fmt.Fprintf(e.stderr, "note: could not check whether %s has moved: %v\n", image, err)
+				unchecked++
 			}
 			digests[image] = digest
 		}
 		desired[i].ImageDigest = digest
 	}
-	return desired
+	return desired, unchecked
 }
 
 func (e env) applier(cfg *config.Config) *apply.Applier {
@@ -311,10 +339,116 @@ func cmdPlan(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 	if err != nil {
 		return exitError, err
 	}
-	actions := plan.Diff(e.resolved(ctx, cfg), existing)
-	plan.Render(e.stdout, actions)
+	desired, unchecked := e.resolved(ctx, cfg)
+	actions := plan.Diff(desired, existing)
+	e.render(actions, unchecked)
 	if len(actions) > 0 {
 		return exitChanges, nil
+	}
+	return exitOK, nil
+}
+
+// render prints a plan. One with nothing in it only says the host matches
+// the spec if every image could be looked up: otherwise that is not known.
+func (e env) render(actions []plan.Action, unchecked int) {
+	if len(actions) == 0 && unchecked > 0 {
+		fmt.Fprintf(e.stdout, "No changes found, but %d image(s) could not be checked: whether they have moved is not known.\n", unchecked)
+		return
+	}
+	plan.Render(e.stdout, actions)
+}
+
+// dropSuperseded removes the cached disks named, where no VM on the host is
+// on record as copied from one any more. A VM that has moved to a new image
+// has no use for the disk of the old, and with a tag that moves often and a
+// timer that follows it, the old ones would otherwise pile up without end.
+// It is done only if the cache can be had alone, and never fails a command
+// that has otherwise worked: `spawnah images prune` removes what is left.
+func (e env) dropSuperseded(names []string) {
+	if e.cacheDir == "" || len(names) == 0 {
+		return
+	}
+	unlock, err := image.Lock(e.cacheDir, true)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	vms, err := host.DiscoverVMs(e.unitDir)
+	if err != nil {
+		return
+	}
+	used := map[string]bool{}
+	for _, vm := range vms {
+		used[vm.Base] = true
+	}
+	cached, err := image.List(e.cacheDir)
+	if err != nil {
+		return
+	}
+	for _, c := range cached {
+		if slices.Contains(names, c.Name) && !used[c.Name] && image.Remove(e.cacheDir, c.Name) == nil {
+			fmt.Fprintf(e.stdout, "removed the cached disk %s, which no VM is copied from any more\n", c.Name)
+		}
+	}
+}
+
+// superseded names the cached disks that the VMs of these actions were
+// copied from before a new one took their place.
+func superseded(actions []plan.Action) []string {
+	var names []string
+	for _, a := range actions {
+		if (a.Op == plan.Refresh || a.Op == plan.Replace) && a.Existing != nil && a.Existing.Base != "" {
+			names = append(names, a.Existing.Base)
+		}
+	}
+	return names
+}
+
+// cmdRefresh applies the part of a plan that can be left to a timer: new
+// disks for ephemeral VMs whose image has moved. It stops nothing and loses
+// nothing, so it asks nothing; everything else in the plan is `up`'s.
+func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error) {
+	existing, err := discover(ctx, e, cfg.Project)
+	if err != nil {
+		return exitError, err
+	}
+	desired, unchecked := e.resolved(ctx, cfg)
+	var actions []plan.Action
+	rest := 0
+	for _, a := range plan.Diff(desired, existing) {
+		if a.Op == plan.Refresh {
+			actions = append(actions, a)
+		} else {
+			rest++
+		}
+	}
+	if len(actions) > 0 {
+		// The units are written again, with this binary in them.
+		if e.checkBin != nil {
+			if err := e.checkBin(e.bin); err != nil {
+				return exitError, err
+			}
+		}
+		plan.Render(e.stdout, actions)
+		fmt.Fprintln(e.stdout)
+		if err := e.applyLocked(ctx, cfg, actions); err != nil {
+			return exitError, err
+		}
+		e.dropSuperseded(superseded(actions))
+		fmt.Fprintln(e.stdout, "\nDone.")
+	}
+	if rest > 0 {
+		fmt.Fprintf(e.stdout, "%d other change(s) are left for spawnah up; spawnah plan shows them.\n", rest)
+	}
+	// Looking images up is all this command is for: one that could not be
+	// is a failure, or a timer would go on reporting success for ever with
+	// a registry it cannot reach.
+	if unchecked > 0 {
+		return exitError, hint.New(fmt.Sprintf("%d image(s) could not be looked up, so their VMs were not checked", unchecked),
+			"the notes above say why")
+	}
+	if len(actions) == 0 {
+		fmt.Fprintln(e.stdout, "No ephemeral VM's image has moved.")
 	}
 	return exitOK, nil
 }
@@ -324,7 +458,7 @@ func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error
 	if err != nil {
 		return exitError, err
 	}
-	desired := e.resolved(ctx, cfg)
+	desired, unchecked := e.resolved(ctx, cfg)
 	// A spec with nothing in it is far more often a wrong or half-written
 	// file than a wish to remove everything, and destroy exists for that.
 	if len(desired) == 0 && len(existing) > 0 {
@@ -333,7 +467,7 @@ func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error
 			"to remove them, run: spawnah destroy")
 	}
 	actions := plan.Diff(desired, existing)
-	plan.Render(e.stdout, actions)
+	e.render(actions, unchecked)
 	if len(actions) == 0 {
 		return exitOK, nil
 	}
@@ -346,16 +480,10 @@ func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error
 		return exitError, errNotConfirmed
 	}
 	fmt.Fprintln(e.stdout)
-	if e.cacheDir != "" {
-		unlock, err := image.Lock(e.cacheDir, false)
-		if err != nil {
-			return exitError, err
-		}
-		defer unlock()
-	}
-	if err := e.applier(cfg).Apply(ctx, actions); err != nil {
+	if err := e.applyLocked(ctx, cfg, actions); err != nil {
 		return exitError, err
 	}
+	e.dropSuperseded(superseded(actions))
 	fmt.Fprintln(e.stdout, "\nDone.")
 	return exitOK, nil
 }
@@ -574,4 +702,37 @@ func vmAddress(r resource.Resource, mac string) string {
 		}
 	}
 	return ""
+}
+
+// lockProject takes the project's lock, or says image.ErrBusy at once if
+// another command has it.
+func lockProject(dir, project string) (unlock func(), err error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, ".lock-"+project), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // a validated project name
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil { //nolint:gosec // a descriptor fits an int
+		_ = f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, image.ErrBusy
+		}
+		return nil, err
+	}
+	return func() { _ = f.Close() }, nil
+}
+
+// applyLocked applies a plan while holding the disk cache shared, so that
+// nothing prunes a disk between its being asked for and being recorded.
+func (e env) applyLocked(ctx context.Context, cfg *config.Config, actions []plan.Action) error {
+	if e.cacheDir != "" {
+		unlock, err := image.Lock(e.cacheDir, false)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
+	return e.applier(cfg).Apply(ctx, actions)
 }
