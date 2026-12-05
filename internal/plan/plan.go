@@ -83,6 +83,10 @@ func Diff(desired []resource.Resource, existing []host.Existing) []Action {
 			a = Action{Op: Create, Desired: d}
 		case d.Kind == resource.KindVM && e.DiskHash != d.DiskHash:
 			a = Action{Op: Replace, Desired: d, Existing: e, Changes: changes(d.SpecJSON(), e.Spec)}
+		case d.ImageDigest != "" && e.ImageDigest != "" && d.ImageDigest != e.ImageDigest:
+			// The name is the same and no longer means the same image.
+			a = Action{Op: Replace, Desired: d, Existing: e,
+				Changes: append([]string{"image (" + d.VM.Image + " has moved)"}, changes(d.SpecJSON(), e.Spec)...)}
 		case e.Hash != d.Hash:
 			a = Action{Op: Update, Desired: d, Existing: e, Changes: changes(d.SpecJSON(), e.Spec)}
 		case !e.Active:

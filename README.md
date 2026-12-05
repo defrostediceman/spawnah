@@ -132,6 +132,26 @@ bridge = "br0"
 to install it to a disk. Use only images you would run as root, and name them
 by digest (`image@sha256:...`) if the tag is not yours to control.
 
+`plan` and `up` ask the registry what each image's name stands for now, and a
+VM whose disk was built from something else is planned as a replace:
+
+```
+ -/+ vm.web  replace: image (quay.io/example/os:1 has moved) (disk rebuilt, DATA ON IT IS LOST)
+```
+
+- So a tag that is rebuilt upstream rebuilds the VM at the next `up`, which
+  asks first, as for any replace; `up -y` does not ask. A name with a digest
+  in it never moves and is the way to hold a VM still.
+- An image that cannot be looked up gets a `note:` line and is planned as if
+  it had not moved: with no network, or a name that gives no registry.
+- A VM is only checked once its disk has been built while the image could be
+  looked up. One made before that is not checked until its disk is next
+  rebuilt.
+- Only a registry reached over HTTPS with a certificate the host trusts is
+  asked, with the login `auth_file` holds for it as a user and password.
+  podman's own registry settings, mirrors and credential helpers included,
+  are not read.
+
 A private image needs a login for its registry. Root does not see a login made
 by your own `podman login`, so write one to a file that stays and name it in
 the spec:

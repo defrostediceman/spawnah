@@ -26,6 +26,9 @@ type Existing struct {
 	Name     string
 	Hash     string
 	DiskHash string
+	// ImageDigest is the image the VM's disk was built from, if the
+	// registry could be asked at the time.
+	ImageDigest string
 	// Spec is the spec the unit was rendered from, as JSON. Empty for units
 	// written before it was recorded.
 	Spec     string
@@ -106,6 +109,8 @@ func readUnit(path string) (Existing, error) {
 			e.Hash = v
 		case "DiskHash":
 			e.DiskHash = v
+		case "ImageDigest":
+			e.ImageDigest = v
 		case "Spec":
 			e.Spec = v
 		}
