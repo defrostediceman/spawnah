@@ -45,7 +45,7 @@ Accepted. Not built yet unless marked. All fit the scope: they are things vmspaw
 | One persistent data disk per VM, kept across rebuilds (built) | vmspawn's `--bind-volume`, which `--ephemeral` accepts. A delete says a data disk goes with the VM |
 | Private images: an auth file for pulling (built) | podman's `--authfile` |
 | bootc install options: filesystem, composefs, boot loader, kernel arguments | Arguments to `bootc install` |
-| A moved image tag is noticed | Resolve the digest at plan time and show the rebuild as a plan line |
+| A moved image tag is noticed (built) | Resolve the digest at plan time and show the rebuild as a plan line |
 | A VM joins a bridge the host owns (built) | The VM's tap is attached to a named bridge. spawnah serves no DHCP on it, adds no firewall rules for it and never deletes it. Hosts have other tools on them, and spawnah has to coexist |
 | A credential whose value comes from a host command, run before each start (built) | For single-use tokens. The command's output becomes that one credential; it is not a general hook |
 

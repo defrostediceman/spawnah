@@ -58,11 +58,12 @@ Checked by hand on Fedora 45, systemd 262.1, bootc 1.17.1, with `quay.io/fedora/
 
 ## Image digests
 
-The cache key is in use; noticing a moved tag and the auth file are planned. Measured on `quay.io/fedora/fedora-bootc:45` with podman 6.1.3 and skopeo 1.24.1.
+All of this is in use. Measured on `quay.io/fedora/fedora-bootc:45` with podman 6.1.3 and skopeo 1.24.1.
 
 - A multi-arch tag has two digests. The index digest is what `bootc install` prints, what the registry returns for the tag and what `skopeo inspect` reports. The platform manifest digest is what `podman image inspect --format {{.Digest}}` reports after a pull, and what spawnah keys its disk cache on.
 - When a tag moves the index digest always changes. The platform digest changes only if that architecture's build changed, so it is the right cache key.
 - The platform digest can be had without pulling, in about 0.7 seconds: read the tag's raw manifest, and if it is an index take the entry for this OS and architecture; otherwise hash the raw bytes. `podman manifest inspect` returns the index but re-serialises it, so its output must not be hashed.
+- `podman manifest inspect` refuses an image that is not an index ("Treating single images as manifest lists is not implemented"), so it cannot answer for every image. spawnah asks the registry itself.
 - Registry credentials are looked up in `$REGISTRY_AUTH_FILE`, then `$XDG_RUNTIME_DIR/containers/auth.json`, then `~/.config/containers/auth.json`. Root under `sudo` reads `/run/user/0/containers/auth.json`; a systemd service has no `XDG_RUNTIME_DIR` and reads `/run/containers/0/auth.json`. A user's `podman login` is therefore not seen by `sudo spawnah`.
 
 ## Ephemeral root with a persistent data disk

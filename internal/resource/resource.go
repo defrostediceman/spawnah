@@ -48,6 +48,10 @@ type Resource struct {
 	// built from: when it changes the disk must be rebuilt.
 	Hash     string
 	DiskHash string
+	// ImageDigest (VMs only) is what the image's name stood for when it was
+	// last looked up, if it could be. It is in no hash: a plan compares it
+	// with the one recorded when the VM's disk was built.
+	ImageDigest string
 
 	Network *Network
 	VM      *VM
