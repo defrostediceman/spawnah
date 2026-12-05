@@ -57,8 +57,19 @@ type Builder struct {
 // pullArgs names the login file, if there is one. Without it podman looks
 // where it always does, which for root is not where a user's `podman login`
 // wrote.
-func (b *Builder) pullArgs(image string) []string {
+//
+// With mustPull off the policy is podman's "newer": what the registry has is
+// fetched if it differs from the copy here, and the copy here is used if the
+// pull fails, whatever the reason. So an image built on this host and never
+// pushed works, and so does `up` with the network down. It is off only when
+// nothing has said what the registry holds: once the plan has seen the
+// registry's image, settling for the copy here would rebuild a VM from the
+// very image it was being moved off.
+func (b *Builder) pullArgs(image string, mustPull bool) []string {
 	args := []string{"pull", "--quiet"}
+	if !mustPull {
+		args = append(args, "--policy=newer")
+	}
 	if b.AuthFile != "" {
 		args = append(args, "--authfile="+b.AuthFile)
 	}
@@ -66,8 +77,9 @@ func (b *Builder) pullArgs(image string) []string {
 }
 
 // Base pulls image and returns the path of its base disk at size bytes,
-// building the disk if it is not cached.
-func (b *Builder) Base(ctx context.Context, image string, size uint64, opts Options) (string, error) {
+// building the disk if it is not cached. mustPull says the registry has been
+// asked about the image and the pull has to reach it too.
+func (b *Builder) Base(ctx context.Context, image string, size uint64, opts Options, mustPull bool) (string, error) {
 	b.Logf("pulling %s", image)
 	if b.AuthFile != "" {
 		if info, err := os.Stat(b.AuthFile); err != nil || !info.Mode().IsRegular() {
@@ -75,7 +87,7 @@ func (b *Builder) Base(ctx context.Context, image string, size uint64, opts Opti
 				"write one with: sudo podman login --authfile %s REGISTRY", b.AuthFile)
 		}
 	}
-	if _, err := b.Run(ctx, "podman", b.pullArgs(image)...); err != nil {
+	if _, err := b.Run(ctx, "podman", b.pullArgs(image, mustPull)...); err != nil {
 		err = fmt.Errorf("pulling %s: %w", image, err)
 		if b.AuthFile != "" {
 			return "", hint.Wrap(err, "check the image name, and that %s has a login for its registry", b.AuthFile)

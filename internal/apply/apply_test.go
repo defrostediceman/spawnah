@@ -61,7 +61,9 @@ type fixture struct {
 	sd      *fakeSystemd
 	a       *Applier
 	builds  int
-	downs   []string
+	// mustPull is what the last disk build was told.
+	mustPull bool
+	downs    []string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -76,8 +78,9 @@ func newFixture(t *testing.T) *fixture {
 	}
 	f.a = &Applier{
 		Systemd: f.sd,
-		Base: func(context.Context, *resource.VM) (string, error) {
+		Base: func(_ context.Context, _ *resource.VM, mustPull bool) (string, error) {
 			f.builds++
+			f.mustPull = mustPull
 			return base, nil
 		},
 		NetDown: func(bridge string) error { f.downs = append(f.downs, bridge); return nil },
@@ -303,7 +306,7 @@ func TestReplaceKeepsDiskWhenImageFails(t *testing.T) {
 	if err := os.WriteFile(f.vmFile("disk.raw"), []byte("guest wrote this"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f.a.Base = func(context.Context, *resource.VM) (string, error) { return "", errors.New("no such image") }
+	f.a.Base = func(context.Context, *resource.VM, bool) (string, error) { return "", errors.New("no such image") }
 	c, _ := config.Parse(strings.Replace(spec, "os:1", "os:typo", 1), t.TempDir())
 	f.sd.calls = nil
 	err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
@@ -375,7 +378,7 @@ func TestFailedDeleteIsFoundAgain(t *testing.T) {
 
 func TestFailedImageLeavesNoVM(t *testing.T) {
 	f := newFixture(t)
-	f.a.Base = func(context.Context, *resource.VM) (string, error) { return "", errors.New("no such image") }
+	f.a.Base = func(context.Context, *resource.VM, bool) (string, error) { return "", errors.New("no such image") }
 	c, _ := config.Parse(spec, t.TempDir())
 	err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), nil))
 	if err == nil || !strings.Contains(err.Error(), "vm.web: no such image") {
@@ -577,5 +580,41 @@ func TestHostBridgeMustExist(t *testing.T) {
 	}
 	if err := f.a.Apply(context.Background(), onBridge("br0")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A replace the registry's answer asked for must not be satisfied by the
+// copy of the image the host already has: that is the image being replaced.
+func TestReplaceForMovedImageMustPull(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	if f.mustPull {
+		t.Error("a create with nothing looked up insisted on the registry")
+	}
+	c, err := config.Parse(spec, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	desired := resource.FromConfig(c)
+	existing := f.existing()
+	for i := range desired {
+		if desired[i].Kind == resource.KindVM {
+			desired[i].ImageDigest = "sha256:new"
+		}
+	}
+	for i := range existing {
+		if existing[i].Kind == resource.KindVM {
+			existing[i].ImageDigest = "sha256:old"
+		}
+	}
+	actions := plan.Diff(desired, existing)
+	if len(actions) != 1 || actions[0].Op != plan.Replace {
+		t.Fatalf("actions = %v", actions)
+	}
+	if err := f.a.Apply(context.Background(), actions); err != nil {
+		t.Fatal(err)
+	}
+	if !f.mustPull {
+		t.Error("the replace would have settled for the host's copy of the image")
 	}
 }
