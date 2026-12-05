@@ -106,4 +106,5 @@ Two things to keep true:
 
 - The firmware variables file carries the Secure Boot mode. A disk first booted with Secure Boot off and then started with it on reuses the old file and comes up in setup mode. spawnah names the file by mode; a mode change must never reuse the other mode's file.
 - `bootc install` with `--pid=host` runs podman against the host's default image store. A separate store needs `CONTAINERS_STORAGE_CONF` pointing at a file that sets `graphroot` and `runroot`. This matters only if spawnah ever keeps its own store.
+- `--filesystem ext4` and `--karg=` work on stock fedora-bootc 45: the root is ext4 and the arguments are on the kernel's command line. `--composefs-backend --bootloader systemd` fails there, because the image carries no systemd-boot (`/usr/lib/systemd/boot/efi`); it needs an image built for it.
 - SSH over vsock (`ssh root@machine/NAME`) is refused on fedora-bootc 45, whose SELinux policy stops the guest's vsock listener; it works on the CentOS Stream 10 and AlmaLinux 10 images.

@@ -275,8 +275,14 @@ func (e env) applier(cfg *config.Config) *apply.Applier {
 		AuthFile: cfg.AuthFile, Logf: logf,
 	}
 	return &apply.Applier{
-		Systemd:  e.systemd,
-		Base:     builder.Base,
+		Systemd: e.systemd,
+		Base: func(ctx context.Context, vm *resource.VM) (string, error) {
+			var opts image.Options
+			if in := vm.Install; in != nil {
+				opts = image.Options{Filesystem: in.Filesystem, Bootloader: in.Bootloader, Composefs: in.Composefs, KernelArgs: in.KernelArgs}
+			}
+			return builder.Base(ctx, vm.Image, vm.Disk, opts)
+		},
 		NetDown:  network.Down,
 		IsBridge: network.IsBridge,
 		Unit:     unit.Options{Bin: e.bin, UnitDir: e.unitDir},

@@ -76,7 +76,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 	f.a = &Applier{
 		Systemd: f.sd,
-		Base: func(context.Context, string, uint64) (string, error) {
+		Base: func(context.Context, *resource.VM) (string, error) {
 			f.builds++
 			return base, nil
 		},
@@ -303,7 +303,7 @@ func TestReplaceKeepsDiskWhenImageFails(t *testing.T) {
 	if err := os.WriteFile(f.vmFile("disk.raw"), []byte("guest wrote this"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f.a.Base = func(context.Context, string, uint64) (string, error) { return "", errors.New("no such image") }
+	f.a.Base = func(context.Context, *resource.VM) (string, error) { return "", errors.New("no such image") }
 	c, _ := config.Parse(strings.Replace(spec, "os:1", "os:typo", 1), t.TempDir())
 	f.sd.calls = nil
 	err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
@@ -375,7 +375,7 @@ func TestFailedDeleteIsFoundAgain(t *testing.T) {
 
 func TestFailedImageLeavesNoVM(t *testing.T) {
 	f := newFixture(t)
-	f.a.Base = func(context.Context, string, uint64) (string, error) { return "", errors.New("no such image") }
+	f.a.Base = func(context.Context, *resource.VM) (string, error) { return "", errors.New("no such image") }
 	c, _ := config.Parse(spec, t.TempDir())
 	err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), nil))
 	if err == nil || !strings.Contains(err.Error(), "vm.web: no such image") {
