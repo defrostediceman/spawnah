@@ -1,0 +1,81 @@
+name: Dependencies
+
+# Weekly, keep moving to the newest Go: the golang image, go.mod's go line,
+# every module and the Go tools (`just deps-bump-go`), then everything pr.yml
+# runs, then a PR. A PR opened with github.token starts no pull_request run,
+# which is why the checks are run here first.
+# The bump job runs the new modules' code: it holds no write token, and nothing
+# it writes is run later. just comes uncached in every workflow, so no job can
+# plant a binary for another. The PR job refuses a diff that isn't only pins
+# (`just deps-check`, run from main's justfile).
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependencies
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    name: Bump & test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-just-pinned
+      - run: just runner-podman
+      - run: just deps-bump-go
+      - run: just ci
+      - run: just test-e2e
+      - id: diff
+        run: |
+          git diff -- justfile go.mod go.sum > deps.patch
+          if [[ -s deps.patch ]]; then echo changed=true >> "$GITHUB_OUTPUT"; fi
+      - if: steps.diff.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deps-patch
+          path: deps.patch
+          if-no-files-found: error
+          retention-days: 7
+
+  pr:
+    name: Open the PR
+    needs: bump
+    if: needs.bump.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the bot-branch check walks main's history
+      - uses: ./.github/actions/setup-just-pinned
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: deps-patch
+          path: ${{ runner.temp }}/deps
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PATCH: ${{ runner.temp }}/deps/deps.patch
+        run: |
+          # the recipe runs from main's justfile, never from the patched one
+          cp justfile "$RUNNER_TEMP/justfile"
+          git apply --include=justfile --include=go.mod --include=go.sum -- "$PATCH"
+          just --justfile "$RUNNER_TEMP/justfile" --working-directory . deps-check
+          v=$(sed -n 's/^go //p' go.mod)
+          just --justfile "$RUNNER_TEMP/justfile" --working-directory . open-deps-pr deps/go \
+            "fix(deps): move to go $v & the newest modules & go tools" justfile go.mod go.sum
