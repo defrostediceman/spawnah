@@ -37,7 +37,7 @@ func cmdImages(e env, args []string) int {
 		// written the unit that records it would lose the disk to this.
 		unlock, err := image.Lock(e.cacheDir, true)
 		if errors.Is(err, image.ErrBusy) {
-			return e.fail(hint.New("a spawnah up is running and may be using a disk nothing records yet", "run it again when that has finished"))
+			return e.fail(hint.New("a spawnah up or refresh is running and may be using a disk nothing records yet", "run it again when that has finished"))
 		}
 		if err != nil {
 			return e.fail(err)

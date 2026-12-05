@@ -60,6 +60,7 @@ From the same operators, once their runners were on spawnah.
 | `status` shows a VM's restart count and its last credential-command failure | Built. Both are read from systemd, so there is still nothing kept beside the units |
 | Longer project and VM names for a VM on a network | Later. The limit is the tap's name, which vmspawn derives from the machine's |
 | A serial number on the data disk | Later. vmspawn's `--bind-volume` gives none; a filesystem label works today |
+| An ephemeral VM moves to a new image between its runs, unattended | Built. A moved tag is a refresh for an ephemeral VM: a new disk waits for its next start. `spawnah refresh` does only that, for a timer |
 | Removing one cached disk by name | Built. `spawnah images rm DISK...` |
 
 ### Later

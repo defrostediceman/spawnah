@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -24,6 +25,10 @@ const (
 	Replace    // VM only: disk is rebuilt, data on it is lost
 	Delete
 	Start // matches the spec but is not running
+	// Refresh is for an ephemeral VM whose image has moved: a new disk is
+	// put by for its next start. Nothing is stopped and nothing lost, since
+	// such a VM keeps nothing on its disk.
+	Refresh
 )
 
 type Action struct {
@@ -87,6 +92,9 @@ func Diff(desired []resource.Resource, existing []host.Existing) []Action {
 			// The name is the same and no longer means the same image.
 			a = Action{Op: Replace, Desired: d, Existing: e,
 				Changes: append([]string{"image (" + d.VM.Image + " has moved)"}, changes(d.SpecJSON(), e.Spec)...)}
+			if d.VM.Ephemeral && e.Hash == d.Hash {
+				a.Op = Refresh
+			}
 		case e.Hash != d.Hash:
 			a = Action{Op: Update, Desired: d, Existing: e, Changes: changes(d.SpecJSON(), e.Spec)}
 		case !e.Active:
@@ -123,7 +131,7 @@ func DestroyAll(existing []host.Existing) []Action {
 	return Diff(nil, existing)
 }
 
-var symbols = map[Op]string{Create: "+", Update: "~", Replace: "-/+", Delete: "-", Start: ">"}
+var symbols = map[Op]string{Create: "+", Update: "~", Replace: "-/+", Delete: "-", Start: ">", Refresh: "^"}
 
 // derived are spec fields worked out from others; a change in one is never
 // the reason to show.
@@ -167,6 +175,11 @@ func describe(a Action) string {
 		return "create"
 	case Update:
 		if vm {
+			// A VM that stops being ephemeral with a new disk put by for it
+			// takes that disk: nothing would change it over afterwards.
+			if slices.Contains(a.Changes, "ephemeral") && !a.Desired.VM.Ephemeral {
+				return "update: " + why + " (restarts the VM on its disk, or on a new one that was waiting for it)"
+			}
 			return "update: " + why + " (restarts the VM, disk kept)"
 		}
 		return "update: " + why + " (restarts the network and the VMs on it)"
@@ -177,6 +190,8 @@ func describe(a Action) string {
 		return "replace: " + why + " (disk rebuilt, DATA ON IT IS LOST)"
 	case Start:
 		return "start (stopped)"
+	case Refresh:
+		return "refresh: " + why + " (a new disk from its next start; nothing is stopped)"
 	default:
 		if vm {
 			return "delete (disk and any data disk removed, DATA ON THEM IS LOST)"
@@ -204,7 +219,7 @@ func Render(w io.Writer, actions []Action) {
 	for _, c := range []struct {
 		op   Op
 		verb string
-	}{{Create, "create"}, {Update, "update"}, {Replace, "replace"}, {Delete, "delete"}, {Start, "start"}} {
+	}{{Create, "create"}, {Update, "update"}, {Replace, "replace"}, {Refresh, "refresh"}, {Delete, "delete"}, {Start, "start"}} {
 		if n := counts[c.op]; n > 0 {
 			parts = append(parts, fmt.Sprintf("%d to %s", n, c.verb))
 		}
