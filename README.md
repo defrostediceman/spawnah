@@ -85,6 +85,7 @@ reboot ten seconds after a panic instead.
 | `vm.NAME.inject.root_ssh_keys` | none | Public keys, or paths to files of them |
 | `vm.NAME.inject.console_autologin` | `false` | See the console, above |
 | `vm.NAME.inject.reboot_on_panic` | `false` | See above |
+| `vm.NAME.inject.credential_commands` | none | A table of systemd credential names and the host commands that print their values, run before every start. See credentials, below |
 | `vm.NAME.inject.credentials` | none | A table of systemd credential names and the host files that hold their values. See credentials, below |
 
 ## Networks
@@ -150,6 +151,31 @@ a service there takes it with `ImportCredential=` or `LoadCredential=`.
   that it does.
 - The names spawnah and systemd-vmspawn set themselves, such as
   `system.hostname`, are refused here.
+
+A credential can also come from a command, for a value that must be new at
+every start, such as a token that works once:
+
+```toml
+[vm.runner.inject.credential_commands]
+"runner.token" = ["/usr/local/bin/mint-runner-token", "--repo", "example/app"]
+```
+
+- The command is a list of words, the first the program's full path. It runs
+  on the host as root, with no shell, before every start of the VM: at `up`,
+  at boot, and when an ephemeral VM's guest powers off and is started again.
+- What it prints is the value, less one newline at the end. It has 30 seconds;
+  if it fails, prints nothing or runs out of time, the VM does not start and
+  is tried again every 5 seconds. After five minutes of that the VM is left
+  stopped, and `up` starts it again.
+- A VM with such a command waits those 5 seconds before any restart, an
+  ephemeral VM's included.
+- A reboot inside the guest is not a start: the guest keeps the value it has.
+- The command runs with systemd's bare environment: no `HOME`, and a short
+  `PATH`. A tool that reads its login from your home needs telling where.
+- The value is in files only root can read, on the host for as long as the VM
+  runs. The command's words are in the VM's unit, and what it prints as errors
+  is in the journal, which others on the host can read: keep secrets out of
+  both.
 
 ## Ephemeral VMs
 

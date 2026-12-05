@@ -228,3 +228,24 @@ func TestDataDiskUnit(t *testing.T) {
 		t.Errorf("a VM with no data disk has one:\n%s", plain)
 	}
 }
+
+func TestCredentialCommandUnit(t *testing.T) {
+	c, err := config.Parse(`project = "lab"
+[vm.job]
+image = "x"
+[vm.job.inject.credential_commands]
+"runner.token" = ["/usr/local/bin/mint", "--scope", "a b", "50%"]
+`, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := Render(resource.FromConfig(c)[0], opts(t)).Content
+	wantAll(t, "command", content,
+		`ExecStartPre=/usr/local/bin/spawnah internal cred-run --out /run/spawnah/lab-job/cred-runner.token -- /usr/local/bin/mint --scope "a b" 50%%`+"\n",
+		" --load-credential=runner.token:/run/spawnah/lab-job/cred-runner.token",
+		"[Unit]\nDescription=spawnah vm lab/job\nStartLimitIntervalSec=600\nStartLimitBurst=60\n",
+		"Restart=on-failure\nRestartSec=5\n")
+	if strings.Index(content, "ExecStartPre=") > strings.Index(content, "ExecStart=") {
+		t.Errorf("the command runs after the VM starts:\n%s", content)
+	}
+}
