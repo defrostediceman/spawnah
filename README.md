@@ -142,6 +142,7 @@ reboot ten seconds after a panic instead.
 | `vm.NAME.inject.reboot_on_panic` | `false` | See above |
 | `vm.NAME.inject.credential_commands` | none | A table of systemd credential names and the host commands that print their values, run before every start. See credentials, below |
 | `vm.NAME.inject.credential_env` | none | A table of environment variables for the VM's credential commands. See credentials, below |
+| `vm.NAME.inject.secrets` | none | A table of names and files encrypted with `systemd-creds`, decrypted in memory for the VM's credential commands. See secrets, below |
 | `vm.NAME.inject.credentials` | none | A table of systemd credential names and the host files that hold their values. See credentials, below |
 
 ## Networks
@@ -358,6 +359,66 @@ every start, such as a token that works once:
   as errors is in the journal, which others on the host can read: keep secrets
   out of both.
 
+## Secrets
+
+A secret that sits on the host as a plain file is in every backup and disk
+image of the host. spawnah takes files encrypted with
+[`systemd-creds`](https://www.freedesktop.org/software/systemd/man/latest/systemd-creds.html)
+wherever it takes a secret, and has systemd decrypt them in memory when they
+are used. Such a file is named `*.cred`, and for a guest's credential and for
+`auth_file` the name is what says so: a plain file named `x.cred` stops the
+VM starting, and an encrypted one named otherwise is passed on as it is,
+encrypted.
+
+```sh
+(umask 077; systemd-creds encrypt --name=gh.pat --tpm2-pcrs= - /etc/spawnah/gh-pat.cred)   # the secret on standard input
+```
+
+`--name` has to be the name the file is used under in the spec: systemd
+refuses a file encrypted for another name. With `--tpm2-pcrs=` the file is
+bound to the host's TPM and to nothing about what the host has booted, so an
+update of the host does not make it unreadable; left out, it is bound to
+Secure Boot's state as well. The file also needs the host's own key,
+`/var/lib/systemd/credential.secret`, to be read. `systemd-creds` writes
+the file for anyone to read, which matters on a host with no TPM, where that
+key is all that protects it: hence the `umask`.
+
+- **For a credential command**: `[vm.NAME.inject.secrets]` maps names to
+  encrypted files. The command finds each as a file,
+  `$CREDENTIALS_DIRECTORY/NAME`. They are not passed to the guest. Several
+  VMs can name the same file, under the one name it was encrypted for.
+
+  ```toml
+  [vm.runner1.inject.secrets]
+  "gh.pat" = "/etc/spawnah/gh-pat.cred"
+  [vm.runner1.inject.credential_commands]
+  "runner.token" = ["/usr/local/bin/mint-runner-token", "runner1"]
+  ```
+
+- **For the guest**: a file under `inject.credentials` whose name ends
+  `.cred` is decrypted and passed to the guest as that credential.
+- **For pulling images**: an `auth_file` whose name ends `.cred` is decrypted
+  into a file in memory for the length of the command, for root only, and
+  removed when the command ends. `--name` does not matter for it. `plan` as
+  an ordinary user cannot decrypt it and says that it could not check the
+  images; `up` and `refresh` stop if they cannot.
+
+What this protects and what it does not:
+
+- The plain text is never in a file on disk, a unit, a command line or an
+  environment variable. It is in memory, in files only root can read: a
+  VM's while the VM runs, the login for pulling while a command runs.
+- `up` tries each encrypted file before it stops anything, so a file that
+  will not decrypt, or was encrypted under another name, is said then and
+  not found at the VM's next start. One that stops decrypting later, after a
+  TPM reset for instance, keeps the VM from starting, and `status` says so.
+- Root on the host can decrypt everything: this keeps secrets out of
+  backups, images and stray reads, not from the host's administrator.
+- On a host with no TPM, `systemd-creds` uses a key kept on the host's disk
+  instead, and the file is then only as safe as that disk.
+- A host that is rebuilt, or whose TPM is reset, cannot read the files:
+  encrypt them again.
+
 ## Ephemeral VMs
 
 `ephemeral = true` gives a VM a root that is new at every start, for jobs that
@@ -459,6 +520,9 @@ away with an ephemeral VM's root.
   particular name gets no address.
 - What `inject` passes in reaches the guest as systemd credentials, which
   anything running as root in the guest can read.
+- `systemd-vmspawn` gives every guest a key of its own for SSH over the
+  VM's vsock, so root on the host can log in to any guest whose image
+  listens there, whatever keys the spec injects.
 - `inject.hostname` only applies to an image with no hostname of its own: a
   static `/etc/hostname` in the image wins.
 - A NAT network's traffic is forwarded by the host, so the host's firewall must

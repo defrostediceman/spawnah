@@ -62,6 +62,8 @@ From the same operators, once their runners were on spawnah.
 | A serial number on the data disk | Later. vmspawn's `--bind-volume` gives none; a filesystem label works today |
 | An ephemeral VM moves to a new image between its runs, unattended | Built. A moved tag is a refresh for an ephemeral VM: a new disk waits for its next start. `spawnah refresh` does only that, for a timer |
 | Removing one cached disk by name | Built. `spawnah images rm DISK...` |
+| Secrets kept encrypted on the host | Built. Files encrypted with `systemd-creds` for credential commands (`inject.secrets`), for the guest (`inject.credentials`) and for pulling (`auth_file`). The runners' token then sits on the host as ciphertext |
+| A credential encrypted to the guest's own TPM | Later. So that the host passes on ciphertext only that guest can read, for long-lived secrets of a VM that keeps its TPM |
 | The VMs on a network kept from each other | Built. `network.NAME.isolate_guests`. The guests' own firewalls were the only thing between a runner and the agent |
 | A VM's console kept on the host | Built. `vm.NAME.log_console` copies it to the journal under the VM's unit, so a boot that failed can be read after the VM has cycled |
 

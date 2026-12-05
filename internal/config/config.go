@@ -152,6 +152,12 @@ type Inject struct {
 	// commands, which otherwise get systemd's bare one: where a tool's
 	// login is, for instance.
 	CredentialEnv map[string]string `toml:"credential_env"`
+	// Secrets maps a name to a file encrypted with systemd-creds. Each is
+	// decrypted in memory for the VM's credential commands, which read it
+	// from $CREDENTIALS_DIRECTORY, and is not passed to the guest: it is
+	// for what a command needs in order to make a credential, such as the
+	// token that lets it ask for one.
+	Secrets map[string]string `toml:"secrets"`
 }
 
 var (
@@ -414,6 +420,33 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("inject.credential_commands: %w", err))
+		}
+	}
+	for _, name := range sortedKeys(v.Inject.Secrets) {
+		path, err := resolveCredential(name, v.Inject.Secrets[name], baseDir)
+		_, guest := v.Inject.Credentials[name]
+		_, made := v.Inject.CredentialCommands[name]
+		switch {
+		case err != nil:
+		case guest || made:
+			err = fmt.Errorf("%q: is the name of a credential of the VM too", name)
+		case len(v.Inject.CredentialCommands) == 0:
+			err = fmt.Errorf("%q: the VM has no inject.credential_commands to read it", name)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("inject.secrets: %w", err))
+			continue
+		}
+		v.Inject.Secrets[name] = path
+	}
+	// An encrypted file's path goes into a unit setting of its own, where
+	// nothing quotes it.
+	for _, table := range []map[string]string{v.Inject.Secrets, v.Inject.Credentials} {
+		for _, name := range sortedKeys(table) {
+			encrypted := strings.HasSuffix(table[name], ".cred") || table[name] == v.Inject.Secrets[name]
+			if encrypted && strings.ContainsAny(table[name], " \t%") {
+				errs = append(errs, fmt.Errorf(`%q: the path of an encrypted file must not contain a space or "%%"`, name))
+			}
 		}
 	}
 	for _, name := range sortedKeys(v.Inject.CredentialEnv) {

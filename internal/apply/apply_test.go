@@ -864,3 +864,39 @@ func TestRefreshStartsAStoppedVM(t *testing.T) {
 		t.Errorf("systemd calls = %s", got)
 	}
 }
+
+// A file that will not decrypt as its credential stops `up` before the VM
+// that runs now is touched: at its next start systemd would refuse it.
+func TestEncryptedFileIsTriedBeforeAnyChange(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	dir := t.TempDir()
+	for _, name := range []string{"key.cred", "pat.cred", "mint"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sealed := spec + "[vm.web.inject.credentials]\n\"app.key\" = \"" + dir + "/key.cred\"\n" +
+		"[vm.web.inject.secrets]\n\"gh.pat\" = \"" + dir + "/pat.cred\"\n" +
+		"[vm.web.inject.credential_commands]\n\"runner.token\" = [\"" + dir + "/mint\"]\n"
+	c, err := config.Parse(sealed, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tried []string
+	f.a.Decrypts = func(_ context.Context, name, path string) error {
+		tried = append(tried, name+"="+filepath.Base(path))
+		if name == "gh.pat" {
+			return errors.New("embedded name does not match")
+		}
+		return nil
+	}
+	f.sd.calls = nil
+	err = f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
+	if err == nil || !strings.Contains(err.Error(), `does not decrypt as "gh.pat"`) || len(f.sd.calls) != 0 {
+		t.Fatalf("err = %v, systemd calls = %q", err, f.sd.calls)
+	}
+	if got := strings.Join(tried, " "); got != "app.key=key.cred gh.pat=pat.cred" {
+		t.Errorf("tried %s", got)
+	}
+}
