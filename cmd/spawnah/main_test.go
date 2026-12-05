@@ -557,7 +557,7 @@ func TestImages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if code, out := images("prune"); code != exitError || !strings.Contains(out, "run prune again") {
+	if code, out := images("prune"); code != exitError || !strings.Contains(out, "run it again when that has finished") {
 		t.Errorf("prune during an up: code %d\n%s", code, out)
 	}
 	unlock()
@@ -575,6 +575,36 @@ func TestImages(t *testing.T) {
 	for _, gone := range []string{spare, spareNote, orphan, work} {
 		if _, err := os.Stat(gone); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s is still there: %v", gone, err)
+		}
+	}
+
+	// One disk by name, or by the start of it; never the one a VM came from,
+	// and nothing at all if any name is wrong.
+	const third, fourth = "dddd0000000000000000000000000000", "dddd1111111111111111111111111111"
+	file(third+".raw", "disk")
+	file(fourth+".raw", "disk")
+	for args, want := range map[string]string{
+		"rm":                   "needs the disks to remove",
+		"rm dddd":              "2 cached disks have names starting dddd",
+		"rm eeee":              "no cached disk is named eeee",
+		"rm dd":                "no cached disk is named dd",
+		"rm dddd0 " + usedName: "is a disk VMs were copied from: lab/web",
+	} {
+		if code, out := images(strings.Fields(args)...); code != exitError || !strings.Contains(out, want) {
+			t.Errorf("images %s: code %d\n%s", args, code, out)
+		}
+	}
+	for _, name := range []string{third, fourth, usedName} {
+		if _, err := os.Stat(filepath.Join(f.env.cacheDir, name+".raw")); err != nil {
+			t.Errorf("%s went although the command was refused: %v", name, err)
+		}
+	}
+	if code, out := images("rm", "dddd0", fourth, third); code != exitOK || strings.Count(out, "removed "+third) != 1 || !strings.Contains(out, "removed "+fourth) {
+		t.Errorf("rm: code %d\n%s", code, out)
+	}
+	for _, name := range []string{third, fourth} {
+		if _, err := os.Stat(filepath.Join(f.env.cacheDir, name+".raw")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s is still there: %v", name, err)
 		}
 	}
 

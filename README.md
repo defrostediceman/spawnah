@@ -21,7 +21,7 @@ spawnah refresh -f examples/lab.toml   # only: new disks for ephemeral VMs whose
 spawnah status  -f examples/lab.toml   # state and addresses
 spawnah console -f examples/lab.toml web   # the VM's console
 spawnah check                          # does this host have what spawnah needs?
-spawnah images                         # the disks kept for making VMs; "images prune" removes unused ones
+spawnah images                         # the disks kept for making VMs; "images prune" and "images rm" remove them
 spawnah down    -f examples/lab.toml   # stop everything, keep disks
 spawnah destroy -f examples/lab.toml   # remove everything, disks included
 ```
@@ -231,9 +231,13 @@ something needs it.
 - A VM made before spawnah recorded where a VM's disk came from is named in
   the output, and the disk it was copied from counts as unused. Replacing
   such a VM puts it on record.
-- `prune` does not run while an `up` is running, and says so.
+- Neither `prune` nor `rm` runs while an `up` is running, and each says so.
 - Only the disks spawnah built are listed or removed. Anything else in the
   directory is left alone.
+
+`sudo spawnah images rm DISK...` removes the disks named, by the name the
+listing gives or the start of it. It refuses a disk some VM is on record as
+copied from, and removes nothing if any of the names is wrong.
 
 A private image needs a login for its registry. Root does not see a login made
 by your own `podman login`, so write one to a file that stays and name it in
