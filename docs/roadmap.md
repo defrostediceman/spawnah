@@ -59,7 +59,6 @@ In scope, not needed yet.
 | DHCP classless static routes; forwarding without masquerade | Small additions to the DHCP server and the firewall table |
 | Pruning cached base disks | Must count every user of a disk by asking the units, never by inferring from files |
 | Per-VM address protection on a network | Rules that tie each VM's tap to its MAC and leased address, so one guest cannot take another's |
-| Restoring a network's rules when something else flushes them | Today the unit must be restarted |
 | Reattaching a VM when the host's bridge is made again | Binding the VM's unit to the bridge's device unit would restart it; untested |
 | A limit on how much an ephemeral VM may write | Its throwaway layer grows with the guest's writes, up to the disk's size |
 | Ephemeral VMs sharing one disk instead of a copy each | vmspawn allows it; needs base-disk pruning to know about them first |

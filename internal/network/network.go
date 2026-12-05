@@ -80,13 +80,23 @@ func Run(ctx context.Context, c Config) error {
 		c.Logf("sd_notify: %v", err)
 	}
 
+	// Stopped before the rules are taken down, or it would put them back.
+	watch, watched := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(watched)
+		keepFirewall(watch, c.Bridge, c.Subnet, c.NAT, c.Logf)
+	}()
+	stopWatch := func() { close(watch); <-watched }
+
 	select {
 	case <-ctx.Done():
+		stopWatch()
 		_ = srv.Close()
 		return Down(c.Bridge)
 	case err := <-stopped:
 		// The bridge and rules are left for the restarted daemon to adopt,
 		// so running VMs stay connected.
+		stopWatch()
 		return fmt.Errorf("dhcp on %s stopped: %w", c.Bridge, err)
 	}
 }
