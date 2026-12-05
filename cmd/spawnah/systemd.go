@@ -8,6 +8,8 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -77,4 +79,52 @@ func (s systemctl) State(ctx context.Context, unit string) string {
 		return st
 	}
 	return "unknown"
+}
+
+// credFailure is a credential command whose last run did not succeed.
+type credFailure struct {
+	// index is the command's place among the unit's credential commands,
+	// which are in the order of their credentials' names.
+	index int
+	how   string // "exit status 1", "killed by a signal"
+	when  string // as systemd prints it
+}
+
+// credRunRe matches what systemctl shows for one of a unit's credential
+// commands, and takes the outcome from the end of it. systemd prints the
+// command's words as they are, unquoted, and they may hold anything, an
+// imitation of the outcome included: so nothing is read out of them, and the
+// outcome is the one the line ends with. A command that has not run, or is
+// running, ends "code=(null) ; status=0/0".
+var credRunRe = regexp.MustCompile(`^ExecStartPre=\{ path=\S+ ; argv\[\]=\S+ internal cred-run .* ; stop_time=\[([^\]]*)\] ; pid=\d+ ; code=(\S+) ; status=(\d+)\S* \}$`)
+
+func (s systemctl) Health(ctx context.Context, unit string) (int, []credFailure) {
+	out, _ := s.run(ctx, "systemctl", "show", "-p", "NRestarts", "-p", "ExecStartPre", unit)
+	return parseHealth(string(out))
+}
+
+// parseHealth returns -1 restarts when systemd did not say.
+func parseHealth(shown string) (restarts int, failed []credFailure) {
+	restarts = -1
+	index := 0
+	for _, line := range strings.Split(shown, "\n") {
+		if n, ok := strings.CutPrefix(line, "NRestarts="); ok {
+			if v, err := strconv.Atoi(n); err == nil {
+				restarts = v
+			}
+			continue
+		}
+		m := credRunRe.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		switch {
+		case m[2] == "exited" && m[3] != "0":
+			failed = append(failed, credFailure{index: index, how: "exit status " + m[3], when: m[1]})
+		case m[2] == "killed" || m[2] == "dumped":
+			failed = append(failed, credFailure{index: index, how: "killed by a signal", when: m[1]})
+		}
+		index++
+	}
+	return restarts, failed
 }

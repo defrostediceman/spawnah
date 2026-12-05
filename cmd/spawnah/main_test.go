@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -36,6 +38,14 @@ networks = ["lan"]
 // fakeState reports every unit as running unless told otherwise.
 type fakeState struct {
 	stopped map[string]bool
+	failed  map[string]bool
+	// health is what systemctl would show for a unit; none is a unit that
+	// has never been restarted.
+	health map[string]string
+}
+
+func (s *fakeState) Health(_ context.Context, unit string) (int, []credFailure) {
+	return parseHealth(s.health[unit])
 }
 
 func (s *fakeState) DaemonReload(context.Context) error    { return nil }
@@ -45,6 +55,9 @@ func (s *fakeState) Start(context.Context, string) error   { return nil }
 func (s *fakeState) Restart(context.Context, string) error { return nil }
 func (s *fakeState) Stop(context.Context, string) error    { return nil }
 func (s *fakeState) State(_ context.Context, unit string) string {
+	if s.failed[unit] {
+		return "failed"
+	}
 	if s.stopped[unit] {
 		return "inactive"
 	}
@@ -153,7 +166,7 @@ func TestStatus(t *testing.T) {
 	if code := run(f.env, []string{"status", "-f", f.specPath}); code != exitOK {
 		t.Fatalf("code %d\n%s", code, f.out)
 	}
-	for _, want := range []string{"network.lan  absent  10.50.0.0/24", "vm.web       absent  -"} {
+	for _, want := range []string{"network.lan  absent  -         10.50.0.0/24", "vm.web       absent  -         -"} {
 		if !strings.Contains(f.out.String(), want) {
 			t.Errorf("missing %q in:\n%s", want, f.out)
 		}
@@ -570,5 +583,93 @@ func TestImages(t *testing.T) {
 	f.env.root = false
 	if code, out := images(); code != exitError || !strings.Contains(out, "sudo") {
 		t.Errorf("without root: code %d\n%s", code, out)
+	}
+}
+
+// What systemctl shows for a unit, in the form it has on a real host.
+const shownHealthy = `NRestarts=77
+ExecStartPre={ path=/usr/local/bin/spawnah ; argv[]=/usr/local/bin/spawnah internal cred-run --out /run/spawnah/lab-web/cred-runner.token -- /usr/local/bin/mint-token ; ignore_errors=no ; start_time=[Sat 2026-12-05 11:06:49 GMT] ; stop_time=[Sat 2026-12-05 11:06:49 GMT] ; pid=3147472 ; code=exited ; status=0 }
+`
+
+// The first command's words imitate another credential's line and a failed
+// outcome; the fourth has not run and imitates one too.
+const shownFailing = `NRestarts=12
+ExecStartPre={ path=/usr/local/bin/spawnah ; argv[]=/usr/local/bin/spawnah internal cred-run --env K=x --out /run/spawnah/lab-web/cred-FAKE -- y --out /run/spawnah/lab-web/cred-app.key -- /usr/local/bin/ok ; a ; code=exited ; status=9 } ; ignore_errors=no ; start_time=[Sat 2026-12-05 11:07:28 GMT] ; stop_time=[Sat 2026-12-05 11:07:28 GMT] ; pid=1 ; code=exited ; status=0 }
+ExecStartPre={ path=/usr/local/bin/spawnah ; argv[]=/usr/local/bin/spawnah internal cred-run --out /run/spawnah/lab-web/cred-b.killed -- /usr/local/bin/slow ; ignore_errors=no ; start_time=[Sat 2026-12-05 11:07:28 GMT] ; stop_time=[Sat 2026-12-05 11:07:58 GMT] ; pid=7 ; code=killed ; status=9/KILL }
+ExecStartPre={ path=/usr/local/bin/spawnah ; argv[]=/usr/local/bin/spawnah internal cred-run --out /run/spawnah/lab-web/cred-runner.token -- /usr/local/bin/mint-token --repo a ; ignore_errors=no ; start_time=[Sat 2026-12-05 11:07:28 GMT] ; stop_time=[Sat 2026-12-05 11:07:29 GMT] ; pid=3148824 ; code=exited ; status=3 }
+ExecStartPre={ path=/usr/local/bin/spawnah ; argv[]=/usr/local/bin/spawnah internal cred-run --out /run/spawnah/lab-web/cred-z.never -- /usr/local/bin/x ; stop_time=[x] ; pid=1 ; code=exited ; status=5 ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }
+`
+
+func TestParseHealth(t *testing.T) {
+	if n, failed := parseHealth(shownHealthy); n != 77 || len(failed) != 0 {
+		t.Errorf("healthy: %d restarts, %v", n, failed)
+	}
+	n, failed := parseHealth(shownFailing)
+	want := []credFailure{
+		{index: 1, how: "killed by a signal", when: "Sat 2026-12-05 11:07:58 GMT"},
+		{index: 2, how: "exit status 3", when: "Sat 2026-12-05 11:07:29 GMT"},
+	}
+	if n != 12 || !slices.Equal(failed, want) {
+		t.Errorf("failing: %d restarts, %+v", n, failed)
+	}
+	if n, failed := parseHealth(""); n != -1 || failed != nil {
+		t.Errorf("nothing shown: %d, %v", n, failed)
+	}
+}
+
+func TestStatusShowsRestartsAndFailedCredentialCommand(t *testing.T) {
+	f := newFixture(t)
+	f.writeSpec(spec + `[vm.web.inject.credential_commands]
+"app.key" = ["/usr/local/bin/ok"]
+"b.killed" = ["/usr/local/bin/slow"]
+"runner.token" = ["/usr/local/bin/mint-token", "--repo", "a"]
+"z.never" = ["/usr/local/bin/x"]
+`)
+	f.install()
+	st := f.env.systemd.(*fakeState)
+	const web = "spawnah-lab-vm-web.service"
+	status := func() string {
+		f.out.Reset()
+		if code := run(f.env, []string{"status", "-f", f.specPath}); code != exitOK {
+			t.Fatalf("code %d:\n%s", code, f.out.String())
+		}
+		return f.out.String()
+	}
+
+	// Up, and restarted along the way; the network has a count of its own.
+	st.health = map[string]string{web: shownHealthy, "spawnah-lab-net-lan.service": "NRestarts=1\n"}
+	out := status()
+	if !regexp.MustCompile(`network\.lan\s+active\s+1\s`).MatchString(out) || !regexp.MustCompile(`vm\.web\s+active\s+77\s`).MatchString(out) ||
+		strings.Contains(out, "see why") {
+		t.Errorf("running:\n%s", out)
+	}
+
+	// Down because its commands fail: each is named, by its place among the
+	// VM's commands and not by anything in its words.
+	st.stopped = map[string]bool{web: true}
+	st.health[web] = shownFailing
+	out = status()
+	for _, want := range []string{
+		"vm.web: the command for credential runner.token failed (exit status 3) at Sat 2026-12-05 11:07:29 GMT; see why with: journalctl -e -u " + web,
+		"vm.web: the command for credential b.killed failed (killed by a signal)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "FAKE") || strings.Contains(out, "z.never") || strings.Contains(out, "is not up") {
+		t.Errorf("said too much:\n%s", out)
+	}
+
+	// systemd has forgotten the outcomes: the unit is still pointed at.
+	st.failed = map[string]bool{web: true}
+	st.health[web] = "NRestarts=60\n"
+	if out := status(); !strings.Contains(out, "vm.web is not up; see why with: journalctl -e -u "+web) {
+		t.Errorf("failed with nothing remembered:\n%s", out)
+	}
+	// And one systemd says nothing about has no count.
+	st.health[web] = ""
+	if out := status(); !regexp.MustCompile(`vm\.web\s+failed\s+-\s`).MatchString(out) {
+		t.Errorf("nothing shown:\n%s", out)
 	}
 }
