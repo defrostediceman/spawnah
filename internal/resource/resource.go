@@ -30,8 +30,9 @@ const (
 	diskSchema = "1"
 	// credSchema is mixed in as well for a VM with credential commands, so
 	// that a change to how those are run restarts only the VMs that have
-	// them.
-	credSchema = "2"
+	// them; ephemeralSchema likewise for ephemeral VMs.
+	credSchema      = "2"
+	ephemeralSchema = "2"
 )
 
 const (
@@ -188,6 +189,12 @@ func DataPath(project, vm string) string {
 	return filepath.Join(StorageDir, DataVolume(project, vm)+".volume")
 }
 
+// NextDisk is where a disk waits for an ephemeral VM to change over to it at
+// its next start.
+func NextDisk(project, vm string) string {
+	return filepath.Join(VMDir(project, vm), "disk.next")
+}
+
 // TroubleFile is where a VM with credential commands keeps a note of its
 // trouble between starts. It is in the VM's directory because the unit's
 // runtime directory is emptied at every stop.
@@ -279,10 +286,14 @@ func FromConfig(c *config.Config) []Resource {
 }
 
 func vmVersion(v *VM) string {
+	version := vmSchema
 	if len(v.CredentialCommands) > 0 {
-		return vmSchema + "+" + credSchema
+		version += "+" + credSchema
 	}
-	return vmSchema
+	if v.Ephemeral {
+		version += "+e" + ephemeralSchema
+	}
+	return version
 }
 
 func hash(version string, v any) string {

@@ -204,7 +204,7 @@ func TestEphemeralVMUnit(t *testing.T) {
 	content := Render(resource.FromConfig(c)[0], opts(t)).Content
 	overlay := "/var/lib/spawnah/lab/vms/job/run"
 	wantAll(t, "ephemeral", content,
-		"vm-run --socket /run/spawnah/lab-job/console --runtime "+overlay+" -- /usr/bin/systemd-vmspawn",
+		"vm-run --socket /run/spawnah/lab-job/console --runtime "+overlay+" --next /var/lib/spawnah/lab/vms/job/disk.next -- /usr/bin/systemd-vmspawn",
 		" --ephemeral ",
 		"vm-poweroff --machine lab-job --timeout 90s --runtime "+overlay+"\n",
 		"Restart=always\n")

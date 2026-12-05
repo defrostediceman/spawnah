@@ -191,3 +191,36 @@ func TestMovedImageIsAReplace(t *testing.T) {
 		t.Errorf("no recorded digest: %v", summarise(got))
 	}
 }
+
+// An ephemeral VM whose image moved gets a new disk put by, not a replace:
+// it keeps nothing on its disk, so nothing has to stop. Any other change
+// with it, or a VM that keeps its disk, and it is a replace like any other.
+func TestMovedImageOfEphemeralVMIsARefresh(t *testing.T) {
+	job := vm("job", "h", "d")
+	job.VM = &resource.VM{Image: "quay.io/example/os:1", Ephemeral: true}
+	job.ImageDigest = "sha256:new"
+	was := have(job)
+	was.ImageDigest = "sha256:old"
+
+	actions := Diff([]resource.Resource{job}, []host.Existing{was})
+	if len(actions) != 1 || actions[0].Op != Refresh || actions[0].Destructive() {
+		t.Fatalf("actions = %+v", actions)
+	}
+	var out strings.Builder
+	Render(&out, actions)
+	if !strings.Contains(out.String(), "^ vm.job  refresh: image (quay.io/example/os:1 has moved) (a new disk from its next start; nothing is stopped)") ||
+		!strings.Contains(out.String(), "Plan: 1 to refresh.") {
+		t.Errorf("plan:\n%s", out.String())
+	}
+
+	changed := was
+	changed.Hash = "another"
+	if actions := Diff([]resource.Resource{job}, []host.Existing{changed}); len(actions) != 1 || actions[0].Op != Replace {
+		t.Errorf("with another change too: %+v", actions)
+	}
+	kept := job
+	kept.VM = &resource.VM{Image: "quay.io/example/os:1"}
+	if actions := Diff([]resource.Resource{kept}, []host.Existing{was}); len(actions) != 1 || actions[0].Op != Replace {
+		t.Errorf("a VM that keeps its disk: %+v", actions)
+	}
+}

@@ -767,3 +767,100 @@ func TestFailedVMKeepsItsOldNetwork(t *testing.T) {
 		}
 	}
 }
+
+// A refresh puts the new disk beside the VM's own and records it; the VM is
+// not stopped, started or otherwise touched.
+func TestRefreshPutsADiskBy(t *testing.T) {
+	f := newFixture(t)
+	eph := strings.Replace(spec, "memory = \"4G\"", "memory = \"4G\"\nephemeral = true", 1)
+	f.converge(eph)
+	newer := filepath.Join(f.root, "newer.raw")
+	if err := os.WriteFile(newer, []byte("newer disk"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.a.Base = func(_ context.Context, _ *resource.VM, mustPull bool) (string, error) {
+		if !mustPull {
+			t.Error("a refresh settled for the host's copy of the image")
+		}
+		return newer, nil
+	}
+	c, err := config.Parse(eph, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	desired, existing := resource.FromConfig(c), f.existing()
+	for i := range desired {
+		if desired[i].Kind == resource.KindVM {
+			desired[i].ImageDigest = "sha256:new"
+		}
+	}
+	for i := range existing {
+		if existing[i].Kind == resource.KindVM {
+			existing[i].ImageDigest = "sha256:old"
+		}
+	}
+	actions := plan.Diff(desired, existing)
+	if len(actions) != 1 || actions[0].Op != plan.Refresh {
+		t.Fatalf("actions = %v", actions)
+	}
+	f.sd.calls = nil
+	if err := f.a.Apply(context.Background(), actions); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(f.sd.calls, ", "); got != "reload" {
+		t.Errorf("systemd calls = %s; want only a reload", got)
+	}
+	if read(t, f.vmFile("disk.raw")) != "base disk" || read(t, f.vmFile("disk.next")) != "newer disk" {
+		t.Error("the VM's own disk changed, or the new one is not waiting")
+	}
+	unit := read(t, filepath.Join(f.unitDir, "spawnah-lab-vm-web.service"))
+	if !strings.Contains(unit, "\nImageDigest=sha256:new\n") || !strings.Contains(unit, "\nBase=newer\n") {
+		t.Errorf("the unit does not record the new disk:\n%s", unit)
+	}
+	// The host now matches: the next plan has nothing to do.
+	if again := plan.Diff(desired, f.existing()); len(again) != 0 {
+		t.Errorf("planned again: %v", again)
+	}
+
+	// The VM is made to keep its disk before it ever changed over: the disk
+	// that was waiting becomes its disk at that update, since nothing would
+	// take it up afterwards and the unit already records it.
+	f.converge(spec)
+	if read(t, f.vmFile("disk.raw")) != "newer disk" {
+		t.Error("the waiting disk was not taken when the VM stopped being ephemeral")
+	}
+	if _, err := os.Stat(f.vmFile("disk.next")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a disk is still waiting for a VM that will never take it: %v", err)
+	}
+}
+
+// A refresh of a VM that is not running starts it, as the plan would have
+// had nothing else been due.
+func TestRefreshStartsAStoppedVM(t *testing.T) {
+	f := newFixture(t)
+	eph := strings.Replace(spec, "memory = \"4G\"", "memory = \"4G\"\nephemeral = true", 1)
+	f.converge(eph)
+	c, err := config.Parse(eph, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	desired, existing := resource.FromConfig(c), f.existing()
+	for i := range desired {
+		if desired[i].Kind == resource.KindVM {
+			desired[i].ImageDigest = "sha256:new"
+			existing[i].ImageDigest = "sha256:old"
+			existing[i].Active = false
+		}
+	}
+	actions := plan.Diff(desired, existing)
+	if len(actions) != 1 || actions[0].Op != plan.Refresh {
+		t.Fatalf("actions = %v", actions)
+	}
+	f.sd.calls = nil
+	if err := f.a.Apply(context.Background(), actions); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(f.sd.calls, ", "); got != "reload, enable spawnah-lab-vm-web.service, start spawnah-lab-vm-web.service" {
+		t.Errorf("systemd calls = %s", got)
+	}
+}

@@ -22,6 +22,7 @@ import (
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/console"
 	"github.com/defrostediceman/spawnah/internal/host"
+	"github.com/defrostediceman/spawnah/internal/image"
 	"github.com/defrostediceman/spawnah/internal/network"
 	"github.com/defrostediceman/spawnah/internal/resource"
 	"github.com/defrostediceman/spawnah/internal/unit"
@@ -229,6 +230,7 @@ func (c exitCode) Error() string { return fmt.Sprintf("exit status %d", int(c)) 
 func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 	socket := fs.String("socket", "", "unix socket to serve the console on")
 	state := fs.String("trouble", "", "the VM's note of trouble, for a VM with credential commands")
+	next := fs.String("next", "", "a disk to change over to, if it is there, before the VM is started")
 	await := fs.String("await", "", "file that tap-attach makes, without which the VM is not taken for settled")
 	stopping := fs.String("stopping", "", "file that vm-poweroff makes when the VM is told to stop")
 	runtime := fs.String("runtime", "", "where systemd-vmspawn makes its machine directory, instead of under /run")
@@ -267,6 +269,14 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 			return err
 		}
 		if err := os.Setenv("RUNTIME_DIRECTORY", *runtime); err != nil {
+			return err
+		}
+	}
+	if *next != "" {
+		if err := changeDisk(*next); err != nil {
+			if *state != "" {
+				noteTrouble(e, *state, func(t *trouble) { t.went(time.Now(), err.Error()) })
+			}
 			return err
 		}
 	}
@@ -455,4 +465,14 @@ func internalCredWait(e env, fs *flag.FlagSet, args []string) error {
 		}
 	}
 	return nil
+}
+
+// changeDisk makes the disk waiting at next, if there is one, the VM's disk.
+func changeDisk(next string) error {
+	dir := filepath.Dir(next)
+	if filepath.Base(next) != "disk.next" || !strings.HasPrefix(dir, resource.DataDir+"/") {
+		return fmt.Errorf("--next %s: not a VM's waiting disk under %s", next, resource.DataDir)
+	}
+	_, err := image.TakeNext(dir)
+	return err
 }
