@@ -145,7 +145,7 @@ WantedBy=multi-user.target
 %s`, r.Project, r.Name, deps,
 		strings.TrimPrefix(filepath.Dir(console.SocketPath(v.Machine)), "/run/"),
 		mac,
-		quoteArgs(append(append(run, "--"), VMSpawnArgs(v, dir)...)...),
+		quoteArgs(append(append(run, "--"), vmSpawnArgs(v, dir, resource.DataVolume(r.Project, r.Name))...)...),
 		attach,
 		quoteArgs(stop...),
 		restart,
@@ -178,9 +178,9 @@ ExecStart=
 ExecStart=-/usr/sbin/agetty --autologin root --noreset --noclear --keep-baud 115200,57600,38400,9600 - ${TERM}
 `
 
-// VMSpawnArgs is the systemd-vmspawn command line for a VM whose files live
-// in dir.
-func VMSpawnArgs(v *resource.VM, dir string) []string {
+// vmSpawnArgs is the systemd-vmspawn command line for a VM whose files live
+// in dir and whose data disk, if it has one, is the named volume.
+func vmSpawnArgs(v *resource.VM, dir, volume string) []string {
 	args := []string{
 		"/usr/bin/systemd-vmspawn",
 		"--machine=" + v.Machine,
@@ -192,6 +192,12 @@ func VMSpawnArgs(v *resource.VM, dir string) []string {
 	}
 	if v.Ephemeral {
 		args = append(args, "--ephemeral")
+	}
+	// Writable said outright: left to choose, vmspawn attaches a volume it
+	// cannot write read-only and says nothing, and the guest's writes are
+	// lost.
+	if v.Data > 0 && volume != "" {
+		args = append(args, "--bind-volume=fs:"+volume+"::read-only=no")
 	}
 	if v.Bridge != "" {
 		args = append(args, "--network-tap")

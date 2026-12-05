@@ -70,8 +70,11 @@ type VM struct {
 	SecureBoot bool   `toml:"secure_boot"`
 	// Ephemeral makes every start begin from the VM's disk as it stands: what
 	// the guest writes is thrown away when the VM stops.
-	Ephemeral bool   `toml:"ephemeral"`
-	Inject    Inject `toml:"inject"`
+	Ephemeral bool `toml:"ephemeral"`
+	// Data is the size of a second disk that outlives the first: it is kept
+	// when the VM's disk is rebuilt, and when the VM is ephemeral.
+	Data   Size   `toml:"data"`
+	Inject Inject `toml:"inject"`
 }
 
 type Inject struct {
@@ -261,6 +264,15 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 	}
 	if v.Disk < 4*GiB {
 		errs = append(errs, fmt.Errorf("disk %s: must be at least 4G", v.Disk))
+	}
+	switch {
+	case v.Data == 0:
+	case v.Data < 64*MiB:
+		errs = append(errs, fmt.Errorf("data %s: must be at least 64M", v.Data))
+	case v.Data > 1<<50:
+		errs = append(errs, fmt.Errorf("data %s: is more than a disk can be", v.Data))
+	case v.Data%512 != 0:
+		errs = append(errs, fmt.Errorf("data %d: must be a whole number of 512-byte sectors", uint64(v.Data)))
 	}
 	// systemd-vmspawn creates a single tap device per VM.
 	if len(v.Networks) > 1 {
