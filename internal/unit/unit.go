@@ -113,7 +113,9 @@ func vmService(r resource.Resource, o Options) string {
 	stop := []string{o.Bin, "internal", "vm-poweroff", "--machine", v.Machine, "--timeout", "90s", "--runtime", overlay}
 	restart := "on-failure"
 	if v.Ephemeral {
-		run = append(run, "--runtime", overlay)
+		// And a new disk that is waiting is changed over to before vmspawn
+		// is started: see `spawnah refresh`.
+		run = append(run, "--runtime", overlay, "--next", resource.NextDisk(r.Project, r.Name))
 		// A guest that powers itself off has finished with this root and is
 		// due a new one. `systemctl stop` still stops it.
 		restart = "always"

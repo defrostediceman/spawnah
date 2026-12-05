@@ -216,3 +216,40 @@ func TestPullPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestTakeNext(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("disk.raw", "old")
+	write("efi-vars", "vars")
+	if err := os.Mkdir(filepath.Join(dir, "tpm"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Nothing waiting: nothing changes.
+	if took, err := TakeNext(dir); took || err != nil {
+		t.Fatalf("took %v, %v", took, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "tpm")); err != nil {
+		t.Error("the TPM's state went with no disk to change to")
+	}
+	// A disk waiting: it becomes the disk, and what belonged to the old one
+	// goes.
+	write("disk.next", "new")
+	if took, err := TakeNext(dir); !took || err != nil {
+		t.Fatalf("took %v, %v", took, err)
+	}
+	data, _ := os.ReadFile(filepath.Join(dir, "disk.raw"))
+	if string(data) != "new" {
+		t.Errorf("disk.raw = %q", data)
+	}
+	for _, gone := range []string{"disk.next", "tpm", "efi-vars"} {
+		if _, err := os.Stat(filepath.Join(dir, gone)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s is still there: %v", gone, err)
+		}
+	}
+}

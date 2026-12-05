@@ -182,7 +182,7 @@ func TestStatus(t *testing.T) {
 
 func TestChangingCommandsNeedRoot(t *testing.T) {
 	f := newFixture(t)
-	for _, cmd := range []string{"up", "down", "destroy", "console"} {
+	for _, cmd := range []string{"up", "refresh", "down", "destroy", "console"} {
 		f.out.Reset()
 		args := []string{cmd, "-f", f.specPath}
 		if cmd == "console" {
@@ -820,4 +820,57 @@ func TestCredentialCommandsKeepNoteOfTrouble(t *testing.T) {
 		t.Errorf("a start with no note to keep did not wait (%s)", time.Since(began))
 	case <-time.After(2 * time.Second):
 	}
+}
+
+func TestChangeDisk(t *testing.T) {
+	// Only a VM's own waiting disk is ever changed over to.
+	stray := filepath.Join(t.TempDir(), "disk.next")
+	if err := os.WriteFile(stray, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := changeDisk(stray); err == nil || !strings.Contains(err.Error(), "not a VM's waiting disk") {
+		t.Errorf("a disk outside spawnah's data: %v", err)
+	}
+	if err := changeDisk(filepath.Join(resource.DataDir, "p", "vms", "v", "other")); err == nil {
+		t.Error("a file that is not disk.next was accepted")
+	}
+}
+
+// refresh does the refreshes of a plan and nothing else, as root, and fails
+// when it could not look an image up: that is all it is for.
+func TestRefreshCommand(t *testing.T) {
+	f := newFixture(t)
+	f.env.root = true
+	f.writeSpec(strings.Replace(spec, `networks = ["lan"]`, "networks = [\"lan\"]\nephemeral = true", 1) +
+		"\n[vm.keep]\nimage = \"quay.io/fedora/fedora-bootc:45\"\n")
+	now := "sha256:" + strings.Repeat("a", 64)
+	f.env.digest = func(context.Context, string, string) (string, error) { return now, nil }
+	f.install()
+	refresh := func(args ...string) (int, string) {
+		f.out.Reset()
+		return run(f.env, append([]string{"refresh", "-f", f.specPath}, args...)), f.out.String()
+	}
+	// Units that record no image yet are not checked, so nothing has moved.
+	if code, out := refresh("-y"); code != exitOK || !strings.Contains(out, "No ephemeral VM's image has moved.") {
+		t.Fatalf("nothing moved: code %d\n%s", code, out)
+	}
+	// A registry that cannot be asked is a failure, not "nothing moved".
+	f.env.digest = func(context.Context, string, string) (string, error) { return "", errors.New("no route") }
+	if code, out := refresh(); code != exitError || !strings.Contains(out, "could not be looked up") || strings.Contains(out, "No ephemeral VM's image has moved") {
+		t.Errorf("registry unreachable: code %d\n%s", code, out)
+	}
+	// Another command at work on the project: a timer's refresh stands aside.
+	f.env.lockDir = t.TempDir()
+	unlock, err := lockProject(f.env.lockDir, "lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, out := refresh(); code != exitOK || !strings.Contains(out, "Another spawnah command is changing project lab") {
+		t.Errorf("project busy: code %d\n%s", code, out)
+	}
+	f.out.Reset()
+	if code := run(f.env, []string{"down", "-f", f.specPath}); code != exitError || !strings.Contains(f.out.String(), "another spawnah command is changing project lab") {
+		t.Errorf("down while busy: code %d\n%s", code, f.out.String())
+	}
+	unlock()
 }
