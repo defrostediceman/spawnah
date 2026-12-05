@@ -460,8 +460,13 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 			}
 			// systemd forgets its outcomes when it reloads its units, which
 			// any `up` makes it do. A unit that is down still gets a pointer.
-			if len(said) == 0 && (st == "failed" || st == "activating") {
+			switch {
+			case len(said) > 0:
+			case st == "failed":
 				said = []string{fmt.Sprintf("%s is not up; see why with: journalctl -e -u %s", r.ID(), r.UnitName())}
+			case st == "activating":
+				// Most often a VM between two runs, or one still starting.
+				said = []string{fmt.Sprintf("%s is starting, or between a stop and its next start; if it stays so, see why with: journalctl -e -u %s", r.ID(), r.UnitName())}
 			}
 			notes = append(notes, said...)
 		}
