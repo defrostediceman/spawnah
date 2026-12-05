@@ -317,7 +317,7 @@ func checkCredentials(v *resource.VM) error {
 	for _, name := range sortedNames(v.Secrets) {
 		if info, err := os.Stat(v.Secrets[name]); err != nil || !info.Mode().IsRegular() {
 			return hint.Wrap(fmt.Errorf("secret %q: %s is not a file that is there", name, v.Secrets[name]),
-				"make it with: systemd-creds encrypt --name=%s - %s", name, v.Secrets[name])
+				"make it with: (umask 077; systemd-creds encrypt --name=%s --tpm2-pcrs= - %s)", name, v.Secrets[name])
 		}
 	}
 	// A command that is not there fails the VM's every start; said here, it
@@ -352,7 +352,7 @@ func (a *Applier) checkEncrypted(ctx context.Context, v *resource.VM) error {
 	for _, name := range sortedNames(files) {
 		if err := a.Decrypts(ctx, name, files[name]); err != nil {
 			return hint.Wrap(fmt.Errorf("%s does not decrypt as %q: %w", files[name], name, err),
-				"encrypt it on this host under that name: systemd-creds encrypt --name=%s - %s", name, files[name])
+				"encrypt it on this host under that name: (umask 077; systemd-creds encrypt --name=%s --tpm2-pcrs= - %s)", name, files[name])
 		}
 	}
 	return nil

@@ -247,7 +247,7 @@ func cmdSpec(e env, name string, args []string) int {
 			// Going on would pull with a file podman cannot read, and
 			// settle for whatever copy of an image the host has.
 			return e.fail(hint.Wrap(fmt.Errorf("auth_file %s could not be decrypted: %w", cfg.AuthFile, err),
-				"encrypt it again on this host: systemd-creds encrypt - %s", cfg.AuthFile))
+				"encrypt it again on this host: (umask 077; systemd-creds encrypt --tpm2-pcrs= - %s)", cfg.AuthFile))
 		}
 	}
 	if name == "console" {

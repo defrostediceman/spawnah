@@ -371,7 +371,7 @@ VM starting, and an encrypted one named otherwise is passed on as it is,
 encrypted.
 
 ```sh
-systemd-creds encrypt --name=gh.pat --tpm2-pcrs= - /etc/spawnah/gh-pat.cred   # the secret on standard input
+(umask 077; systemd-creds encrypt --name=gh.pat --tpm2-pcrs= - /etc/spawnah/gh-pat.cred)   # the secret on standard input
 ```
 
 `--name` has to be the name the file is used under in the spec: systemd
@@ -379,7 +379,9 @@ refuses a file encrypted for another name. With `--tpm2-pcrs=` the file is
 bound to the host's TPM and to nothing about what the host has booted, so an
 update of the host does not make it unreadable; left out, it is bound to
 Secure Boot's state as well. The file also needs the host's own key,
-`/var/lib/systemd/credential.secret`, to be read.
+`/var/lib/systemd/credential.secret`, to be read. `systemd-creds` writes
+the file for anyone to read, which matters on a host with no TPM, where that
+key is all that protects it: hence the `umask`.
 
 - **For a credential command**: `[vm.NAME.inject.secrets]` maps names to
   encrypted files. The command finds each as a file,
@@ -518,6 +520,9 @@ away with an ephemeral VM's root.
   particular name gets no address.
 - What `inject` passes in reaches the guest as systemd credentials, which
   anything running as root in the guest can read.
+- `systemd-vmspawn` gives every guest a key of its own for SSH over the
+  VM's vsock, so root on the host can log in to any guest whose image
+  listens there, whatever keys the spec injects.
 - `inject.hostname` only applies to an image with no hostname of its own: a
   static `/etc/hostname` in the image wins.
 - A NAT network's traffic is forwarded by the host, so the host's firewall must
