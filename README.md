@@ -92,6 +92,7 @@ reboot ten seconds after a panic instead.
 | `vm.NAME.inject.console_autologin` | `false` | See the console, above |
 | `vm.NAME.inject.reboot_on_panic` | `false` | See above |
 | `vm.NAME.inject.credential_commands` | none | A table of systemd credential names and the host commands that print their values, run before every start. See credentials, below |
+| `vm.NAME.inject.credential_env` | none | A table of environment variables for the VM's credential commands. See credentials, below |
 | `vm.NAME.inject.credentials` | none | A table of systemd credential names and the host files that hold their values. See credentials, below |
 
 ## Networks
@@ -255,7 +256,19 @@ every start, such as a token that works once:
   ephemeral VM's included.
 - A reboot inside the guest is not a start: the guest keeps the value it has.
 - The command runs with systemd's bare environment: no `HOME`, and a short
-  `PATH`. A tool that reads its login from your home needs telling where.
+  `PATH`. A tool that reads its login from your home needs telling where,
+  which `[vm.NAME.inject.credential_env]` is for: a table of variables given
+  to every credential command of the VM, and to nothing else.
+
+  ```toml
+  [vm.runner.inject.credential_env]
+  HOME          = "/var/lib/mint"
+  GH_CONFIG_DIR = "/etc/gh"
+  ```
+
+  A value is taken as written: `~` and `$PATH` in it stay as they are, and a
+  `PATH` set here replaces the command's. Do not put a token or a password
+  here. The values are in the VM's unit, which anyone on the host can read.
 - It also runs with a `/var/tmp` of its own: empty, in memory, a tenth of the
   host's RAM at most, and gone when the command ends. A command that pulls a
   container image, or keeps a cache there, wants another place for it.

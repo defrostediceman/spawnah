@@ -107,6 +107,8 @@ type VM struct {
 	// CredentialCommands maps a credential's name to the command whose
 	// output is its value, run before each start.
 	CredentialCommands map[string][]string `json:"credential_commands,omitempty"`
+	// CredentialEnv is added to those commands' environment.
+	CredentialEnv map[string]string `json:"credential_env,omitempty"`
 }
 
 // Install is how `bootc install` is asked to put the image on the disk.
@@ -228,6 +230,7 @@ func FromConfig(c *config.Config) []Resource {
 			Data:               uint64(v.Data),
 			Credentials:        v.Inject.Credentials,
 			CredentialCommands: v.Inject.CredentialCommands,
+			CredentialEnv:      v.Inject.CredentialEnv,
 		}
 		if in := v.Install; in.Filesystem != "" || in.Bootloader != "" || in.Composefs || len(in.KernelArgs) > 0 {
 			spec.Install = &Install{

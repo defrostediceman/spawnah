@@ -56,7 +56,7 @@ From the same operators, once their runners were on spawnah.
 | Item | State |
 |---|---|
 | Listing and pruning cached base disks | Built. `spawnah images` and `spawnah images prune`. Which disks are in use is read from the VMs' units |
-| Environment variables for a credential command | Accepted. A token minter needs `HOME` and the like, and a wrapper script for that alone is a trap |
+| Environment variables for a credential command | Built. `inject.credential_env`. A token minter needs `HOME` and the like, and a wrapper script for that alone is a trap |
 | `status` shows a VM's restart count and its last credential-command failure | Accepted. The first thing looked for when a runner stalls |
 | Longer project and VM names for a VM on a network | Later. The limit is the tap's name, which vmspawn derives from the machine's |
 | A serial number on the data disk | Later. vmspawn's `--bind-volume` gives none; a filesystem label works today |

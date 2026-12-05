@@ -141,6 +141,10 @@ type Inject struct {
 	// before every start of the VM. What it prints is the credential's value
 	// for that start: a token that may be used once, for instance.
 	CredentialCommands map[string][]string `toml:"credential_commands"`
+	// CredentialEnv is added to the environment of the VM's credential
+	// commands, which otherwise get systemd's bare one: where a tool's
+	// login is, for instance.
+	CredentialEnv map[string]string `toml:"credential_env"`
 }
 
 var (
@@ -149,6 +153,7 @@ var (
 	hostnameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	sshKeyRe   = regexp.MustCompile(`^(ssh-|ecdsa-|sk-)\S+ \S+`)
 	bridgeRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$`)
+	envRe      = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 	credRe     = regexp.MustCompile(`^[A-Za-z0-9_@][A-Za-z0-9._@-]{0,127}$`)
 )
 
@@ -403,6 +408,17 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 		if err != nil {
 			errs = append(errs, fmt.Errorf("inject.credential_commands: %w", err))
 		}
+	}
+	for _, name := range sortedKeys(v.Inject.CredentialEnv) {
+		switch value := v.Inject.CredentialEnv[name]; {
+		case !envRe.MatchString(name):
+			errs = append(errs, fmt.Errorf("inject.credential_env: %q: not a variable's name", name))
+		case strings.ContainsFunc(value, func(r rune) bool { return r < ' ' || r == 0x7f }):
+			errs = append(errs, fmt.Errorf("inject.credential_env: %q: the value contains a control character", name))
+		}
+	}
+	if len(v.Inject.CredentialEnv) > 0 && len(v.Inject.CredentialCommands) == 0 {
+		errs = append(errs, errors.New("inject.credential_env: the VM has no inject.credential_commands to give it to"))
 	}
 	return errs
 }
