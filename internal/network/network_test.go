@@ -384,3 +384,54 @@ func TestConfigValidate(t *testing.T) {
 		}
 	}
 }
+
+// A guest may send from the address the pool has down for it and the one
+// reserved for it, and a guest with neither from none.
+func TestGuardRules(t *testing.T) {
+	pool, err := NewPool(netip.MustParsePrefix("10.9.0.0/24"), filepath.Join(t.TempDir(), "leases.json"), t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const leased, fixed, both, fresh = "02:00:00:00:00:01", "02:00:00:00:00:02", "02:00:00:00:00:03", "02:00:00:00:00:04"
+	pool.reserved = func() (map[string]netip.Addr, error) {
+		return map[string]netip.Addr{fixed: netip.MustParseAddr("10.9.0.20"), both: netip.MustParseAddr("10.9.0.30")}, nil
+	}
+	g := &guard{bridge: "sp-test", pool: pool, logf: t.Logf, guests: func() ([]Guest, error) {
+		return []Guest{
+			{Port: "vt-d", MAC: fresh}, {Port: "vt-a", MAC: leased}, {Port: "vt-b", MAC: fixed}, {Port: "vt-c", MAC: both},
+			{Port: "vt-x", MAC: "not a mac"}, {Port: "", MAC: leased},
+		}, nil
+	}}
+	g.refresh()
+	// Before any client has asked for anything, a reservation already
+	// counts: a guest set up by hand with its reserved address is let
+	// through.
+	want := "vt-a " + leased + " []\nvt-b " + fixed + " [10.9.0.20]\nvt-c " + both + " [10.9.0.30]\nvt-d " + fresh + " []\n"
+	if got := describeGuard(g.rules()); got != want {
+		t.Errorf("before any lease:\n%s\nwant:\n%s", got, want)
+	}
+
+	ip, ok := pool.Offer(leased)
+	if !ok || !pool.Request(leased, ip, "") {
+		t.Fatal("no lease")
+	}
+	want = strings.Replace(want, "vt-a "+leased+" []", "vt-a "+leased+" [10.9.0.2]", 1)
+	if got := describeGuard(g.rules()); got != want {
+		t.Errorf("after a lease:\n%s\nwant:\n%s", got, want)
+	}
+
+	// A lease that was given up, or ran out, still counts until the address
+	// goes to another: a guest that never renews is not cut off, and nor is
+	// one whose lease was given up in its name.
+	pool.Release(leased, ip)
+	if got := describeGuard(g.rules()); got != want {
+		t.Errorf("after a release:\n%s\nwant:\n%s", got, want)
+	}
+
+	// A list that cannot be read leaves the last one in force.
+	g.guests = func() ([]Guest, error) { return nil, errors.New("units unreadable") }
+	g.refresh()
+	if describeGuard(g.rules()) != want {
+		t.Error("an unreadable list dropped the guests")
+	}
+}

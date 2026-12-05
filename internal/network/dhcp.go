@@ -29,6 +29,9 @@ type dhcpServer struct {
 	// full is dropped, and the client asks again: a guest flooding the
 	// server cannot make it queue work without limit.
 	busy chan struct{}
+	// granted, when set, is called once a client has been given an address
+	// and before it is told so.
+	granted func()
 }
 
 func newDHCPServer(pool *Pool, nat bool, logf func(string, ...any)) *dhcpServer {
@@ -158,6 +161,9 @@ func (s *dhcpServer) reply(req *dhcpv4.DHCPv4) *dhcpv4.DHCPv4 {
 			return s.build(req, dhcpv4.MessageTypeNak, netip.Addr{})
 		}
 		s.logf("dhcp: leased %s to %s %s", ip, mac, hostname)
+		if s.granted != nil {
+			s.granted()
+		}
 		return s.build(req, dhcpv4.MessageTypeAck, ip)
 
 	case dhcpv4.MessageTypeRelease:
