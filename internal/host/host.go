@@ -29,6 +29,9 @@ type Existing struct {
 	// ImageDigest is the image the VM's disk was built from, if the
 	// registry could be asked at the time.
 	ImageDigest string
+	// Base names the cached disk the VM's own was copied from. Empty for
+	// units written before it was recorded.
+	Base string
 	// Spec is the spec the unit was rendered from, as JSON. Empty for units
 	// written before it was recorded.
 	Spec     string
@@ -74,6 +77,23 @@ func Discover(unitDir, project string) ([]Existing, error) {
 	return out, nil
 }
 
+// DiscoverVMs returns every project's VMs on this host.
+func DiscoverVMs(unitDir string) ([]Existing, error) {
+	paths, err := filepath.Glob(filepath.Join(unitDir, "spawnah-*-"+string(resource.KindVM)+"-*.service"))
+	if err != nil {
+		return nil, err
+	}
+	var out []Existing
+	for _, p := range paths {
+		e, err := readUnit(p)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
 func readUnit(path string) (Existing, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -111,6 +131,8 @@ func readUnit(path string) (Existing, error) {
 			e.DiskHash = v
 		case "ImageDigest":
 			e.ImageDigest = v
+		case "Base":
+			e.Base = v
 		case "Spec":
 			e.Spec = v
 		}

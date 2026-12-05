@@ -60,6 +60,8 @@ Commands:
   destroy   Remove everything in the spec's project, disks included
   status    Show the spec's resources, their state and addresses
   console   Attach this terminal to a VM's console: spawnah console [-f FILE] VM
+  images    List the disks built from images and kept for making VMs;
+            "spawnah images prune" removes those no VM was made from
   check     Check that this host has what spawnah needs
   version   Print the version
 
@@ -81,8 +83,10 @@ type env struct {
 	stdout, stderr io.Writer
 	// unitDir is where spawnah's systemd units live.
 	unitDir string
-	systemd state
-	run     image.Runner
+	// cacheDir holds the base disks VMs' own are copied from.
+	cacheDir string
+	systemd  state
+	run      image.Runner
 	// bin is the path units use to call back into spawnah. checkBin, when
 	// set, says whether units may safely be pointed at it.
 	bin      string
@@ -128,6 +132,7 @@ func main() {
 	e := env{
 		stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr,
 		unitDir:  resource.UnitDir,
+		cacheDir: filepath.Join(resource.DataDir, "images"),
 		systemd:  systemctl{run: runCommand},
 		run:      runCommand,
 		bin:      bin,
@@ -148,6 +153,8 @@ func run(e env, args []string) int {
 		return cmdSpec(e, args[0], args[1:])
 	case "check":
 		return cmdCheck(e)
+	case "images":
+		return cmdImages(e, args[1:])
 	case "internal":
 		return cmdInternal(e, args[1:])
 	case "version", "--version":
@@ -274,7 +281,7 @@ func (e env) resolved(ctx context.Context, cfg *config.Config) []resource.Resour
 func (e env) applier(cfg *config.Config) *apply.Applier {
 	logf := func(format string, a ...any) { fmt.Fprintf(e.stdout, format+"\n", a...) }
 	builder := &image.Builder{
-		Run: e.run, CacheDir: filepath.Join(resource.DataDir, "images"),
+		Run: e.run, CacheDir: e.cacheDir,
 		AuthFile: cfg.AuthFile, Logf: logf,
 	}
 	return &apply.Applier{
@@ -333,6 +340,13 @@ func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error
 		return exitError, errNotConfirmed
 	}
 	fmt.Fprintln(e.stdout)
+	if e.cacheDir != "" {
+		unlock, err := image.Lock(e.cacheDir, false)
+		if err != nil {
+			return exitError, err
+		}
+		defer unlock()
+	}
 	if err := e.applier(cfg).Apply(ctx, actions); err != nil {
 		return exitError, err
 	}

@@ -63,6 +63,9 @@ func metadata(r resource.Resource) string {
 	if r.ImageDigest != "" {
 		fmt.Fprintf(&b, "ImageDigest=%s\n", r.ImageDigest)
 	}
+	if r.Base != "" {
+		fmt.Fprintf(&b, "Base=%s\n", r.Base)
+	}
 	fmt.Fprintf(&b, "Spec=%s\n", r.SpecJSON())
 	return b.String()
 }

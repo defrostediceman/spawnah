@@ -618,3 +618,48 @@ func TestReplaceForMovedImageMustPull(t *testing.T) {
 		t.Error("the replace would have settled for the host's copy of the image")
 	}
 }
+
+// The unit says which cached disk the VM's own was copied from, and goes on
+// saying it while that disk is kept.
+func TestUnitRecordsBaseDisk(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	unit := filepath.Join(f.unitDir, "spawnah-lab-vm-web.service")
+	want := func(when, base string) {
+		t.Helper()
+		if !strings.Contains(read(t, unit), "\nBase="+base+"\n") {
+			t.Errorf("%s: want Base=%s in:\n%s", when, base, read(t, unit))
+		}
+	}
+	want("create", "base")
+	f.converge(strings.Replace(spec, "memory = \"4G\"", "memory = \"2G\"", 1))
+	want("update", "base")
+
+	// From here the cache hands out another disk.
+	other := filepath.Join(f.root, "other.raw")
+	if err := os.WriteFile(other, []byte("other disk"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.a.Base = func(context.Context, *resource.VM, bool) (string, error) { return other, nil }
+
+	// A start that has to make the disk again records the one it used.
+	if err := os.RemoveAll(filepath.Dir(f.vmFile("disk.raw"))); err != nil {
+		t.Fatal(err)
+	}
+	c, err := config.Parse(strings.Replace(spec, "memory = \"4G\"", "memory = \"2G\"", 1), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	existing := f.existing()
+	for i := range existing {
+		existing[i].Active = existing[i].Kind != resource.KindVM
+	}
+	actions := plan.Diff(resource.FromConfig(c), existing)
+	if len(actions) != 1 || actions[0].Op != plan.Start {
+		t.Fatalf("actions = %v", actions)
+	}
+	if err := f.a.Apply(context.Background(), actions); err != nil {
+		t.Fatal(err)
+	}
+	want("start that rebuilt the disk", "other")
+}
