@@ -89,6 +89,9 @@ type VM struct {
 	ConsoleAutologin bool `json:"console_autologin,omitempty"`
 	RebootOnPanic    bool `json:"reboot_on_panic,omitempty"`
 	Ephemeral        bool `json:"ephemeral,omitempty"`
+	// Install is nil when the image is installed the default way, so that
+	// VMs made before the options existed keep their hashes.
+	Install *Install `json:"install,omitempty"`
 	// Data is the size of the VM's data disk; zero for none.
 	Data uint64 `json:"data,omitempty"`
 	// Credentials maps a credential's name to the host file it is loaded
@@ -97,6 +100,14 @@ type VM struct {
 	// CredentialCommands maps a credential's name to the command whose
 	// output is its value, run before each start.
 	CredentialCommands map[string][]string `json:"credential_commands,omitempty"`
+}
+
+// Install is how `bootc install` is asked to put the image on the disk.
+type Install struct {
+	Filesystem string   `json:"filesystem,omitempty"`
+	Bootloader string   `json:"bootloader,omitempty"`
+	Composefs  bool     `json:"composefs,omitempty"`
+	KernelArgs []string `json:"kernel_args,omitempty"`
 }
 
 // ID is how a resource is addressed in plans, such as "vm.web".
@@ -211,6 +222,12 @@ func FromConfig(c *config.Config) []Resource {
 			Credentials:        v.Inject.Credentials,
 			CredentialCommands: v.Inject.CredentialCommands,
 		}
+		if in := v.Install; in.Filesystem != "" || in.Bootloader != "" || in.Composefs || len(in.KernelArgs) > 0 {
+			spec.Install = &Install{
+				Filesystem: in.Filesystem, Bootloader: in.Bootloader,
+				Composefs: in.Composefs, KernelArgs: in.KernelArgs,
+			}
+		}
 		if v.Bridge != "" {
 			spec.HostBridge = v.Bridge
 			spec.MAC = v.MAC
@@ -225,9 +242,10 @@ func FromConfig(c *config.Config) []Resource {
 			Project: c.Project, Kind: KindVM, Name: name,
 			Hash: hash(schema, spec),
 			DiskHash: hash(diskSchema, struct {
-				Image string
-				Disk  uint64
-			}{spec.Image, spec.Disk}),
+				Image   string
+				Disk    uint64
+				Install *Install `json:",omitempty"`
+			}{spec.Image, spec.Disk, spec.Install}),
 			VM: spec,
 		})
 	}

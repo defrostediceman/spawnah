@@ -173,3 +173,22 @@ func TestOverlaySocketFits(t *testing.T) {
 		t.Errorf("%d bytes: %s", len(path), path)
 	}
 }
+
+func TestInstallOptionsAndHashes(t *testing.T) {
+	plain := load(t, spec)[2]
+	// Hosts have these recorded in their units: a change here rebuilds
+	// every VM there is. Not to be updated to make a test pass.
+	if plain.DiskHash != "5a2cfe612d74ab4f" {
+		t.Fatalf("the disk hash of a VM installed the default way changed: %s", plain.DiskHash)
+	}
+	// The default said outright is the default: same VM, same disk.
+	same := load(t, spec+"\n[vm.web.install]\nfilesystem = \"xfs\"\n")[2]
+	if same.Hash != plain.Hash || same.DiskHash != plain.DiskHash || same.VM.Install != nil {
+		t.Errorf("xfs said outright changed the VM: %+v", same)
+	}
+	// Anything else is another disk.
+	other := load(t, spec+"\n[vm.web.install]\nkernel_args = [\"quiet\"]\n")[2]
+	if other.DiskHash == plain.DiskHash {
+		t.Error("a kernel argument did not change the disk's hash")
+	}
+}

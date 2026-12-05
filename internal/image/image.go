@@ -26,6 +26,22 @@ import (
 // no install configuration, so one has to be named.
 const Filesystem = "xfs"
 
+// Options are what `bootc install` is asked for beyond its defaults. The
+// zero value is the default install.
+type Options struct {
+	Filesystem string
+	Bootloader string
+	Composefs  bool
+	KernelArgs []string
+}
+
+func (o Options) filesystem() string {
+	if o.Filesystem != "" {
+		return o.Filesystem
+	}
+	return Filesystem
+}
+
 // Runner runs a host command and returns its standard output.
 type Runner func(ctx context.Context, name string, args ...string) ([]byte, error)
 
@@ -51,7 +67,7 @@ func (b *Builder) pullArgs(image string) []string {
 
 // Base pulls image and returns the path of its base disk at size bytes,
 // building the disk if it is not cached.
-func (b *Builder) Base(ctx context.Context, image string, size uint64) (string, error) {
+func (b *Builder) Base(ctx context.Context, image string, size uint64, opts Options) (string, error) {
 	b.Logf("pulling %s", image)
 	if b.AuthFile != "" {
 		if info, err := os.Stat(b.AuthFile); err != nil || !info.Mode().IsRegular() {
@@ -76,7 +92,7 @@ func (b *Builder) Base(ctx context.Context, image string, size uint64) (string, 
 		return "", fmt.Errorf("inspecting %s: unexpected digest %q", image, digest)
 	}
 
-	base := filepath.Join(b.CacheDir, cacheKey(digest, size)+".raw")
+	base := filepath.Join(b.CacheDir, cacheKey(digest, size, opts)+".raw")
 	if _, err := os.Stat(base); err == nil {
 		b.Logf("using cached disk for %s", digest)
 		return base, nil
@@ -98,7 +114,7 @@ func (b *Builder) Base(ctx context.Context, image string, size uint64) (string, 
 		return "", err
 	}
 	b.Logf("building a %d MiB disk from %s (this takes a few minutes)", size>>20, image)
-	if _, err := b.Run(ctx, "podman", installArgs(image, work)...); err != nil {
+	if _, err := b.Run(ctx, "podman", installArgs(image, work, opts)...); err != nil {
 		return "", fmt.Errorf("bootc install of %s: %w", image, err)
 	}
 	if err := os.Rename(disk, base); err != nil {
@@ -107,15 +123,21 @@ func (b *Builder) Base(ctx context.Context, image string, size uint64) (string, 
 	return base, nil
 }
 
-func cacheKey(digest string, size uint64) string {
-	sum := sha256.Sum256(fmt.Appendf(nil, "%s\n%d\n%s\n", digest, size, Filesystem))
+func cacheKey(digest string, size uint64, opts Options) string {
+	key := fmt.Appendf(nil, "%s\n%d\n%s\n", digest, size, opts.filesystem())
+	// Only what differs from the default is added, so disks cached before
+	// the options existed are still found.
+	if opts.Bootloader != "" || opts.Composefs || len(opts.KernelArgs) > 0 {
+		key = fmt.Appendf(key, "%s\n%t\n%q\n", opts.Bootloader, opts.Composefs, opts.KernelArgs)
+	}
+	sum := sha256.Sum256(key)
 	return hex.EncodeToString(sum[:])[:32]
 }
 
 // installArgs is the podman command that installs image onto the disk file
 // in work. bootc needs the host's devices and container storage to do it.
-func installArgs(image, work string) []string {
-	return []string{
+func installArgs(image, work string, opts Options) []string {
+	args := []string{
 		"run", "--rm", "--privileged", "--pid=host",
 		"--security-opt", "label=type:unconfined_t",
 		"-v", "/dev:/dev",
@@ -123,8 +145,18 @@ func installArgs(image, work string) []string {
 		"-v", work + ":/output",
 		image,
 		"bootc", "install", "to-disk", "--via-loopback", "--generic-image",
-		"--filesystem", Filesystem, "--wipe", "/output/disk.raw",
+		"--filesystem", opts.filesystem(), "--wipe",
 	}
+	if opts.Bootloader != "" {
+		args = append(args, "--bootloader", opts.Bootloader)
+	}
+	if opts.Composefs {
+		args = append(args, "--composefs-backend")
+	}
+	for _, arg := range opts.KernelArgs {
+		args = append(args, "--karg="+arg)
+	}
+	return append(args, "/output/disk.raw")
 }
 
 func createSparse(path string, size uint64) error {
