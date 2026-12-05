@@ -438,3 +438,10 @@ just test-e2e            # needs sudo: a real bridge, firewall table and DHCP ex
 just install             # build and install to /usr/local/bin (or `just install <dir>`)
 just --list
 ```
+
+Go, the modules and the Go tools are moved to their newest once a week by a
+workflow that runs `just deps-bump-go`, then every check a PR gets, and opens
+a PR with the result. The repository has to allow GitHub Actions to create
+pull requests for that last step. A PR opened that way shows no checks of its
+own, since GitHub starts none for it: they ran in the workflow, before it was
+opened. Closing and reopening it runs them on the PR itself.
