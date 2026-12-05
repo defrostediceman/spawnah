@@ -73,6 +73,9 @@ type Network struct {
 	Mode    string       `json:"mode"`
 	Subnet  netip.Prefix `json:"subnet"`
 	Gateway netip.Addr   `json:"gateway"`
+	// IsolateGuests is omitted when off so that networks made before the
+	// setting existed keep their hash, and are not restarted for it.
+	IsolateGuests bool `json:"isolate_guests,omitempty"`
 }
 
 type VM struct {
@@ -216,6 +219,8 @@ func FromConfig(c *config.Config) []Resource {
 			Mode:    n.Mode,
 			Subnet:  n.Prefix,
 			Gateway: n.Prefix.Addr().Next(),
+
+			IsolateGuests: n.IsolateGuests,
 		}
 		out = append(out, Resource{
 			Project: c.Project, Kind: KindNetwork, Name: name,

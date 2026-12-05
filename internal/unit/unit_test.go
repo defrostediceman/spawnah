@@ -313,3 +313,16 @@ t = ["/usr/local/bin/mint"]
 		}
 	}
 }
+
+// Only a network that asks for it has its guests kept apart, so no other
+// network's unit changes.
+func TestIsolateGuestsUnit(t *testing.T) {
+	c, err := config.Parse("project = \"lab\"\n[network.lan]\nsubnet = \"10.50.0.0/24\"\nisolate_guests = true\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAll(t, "guests kept apart", Render(resource.FromConfig(c)[0], opts(t)).Content, " --network lan --isolate-guests\n", `"isolate_guests":true`)
+	if plain := Render(resources(t)["network.lan"], opts(t)).Content; strings.Contains(plain, "isolate") {
+		t.Errorf("a network that did not ask has it:\n%s", plain)
+	}
+}

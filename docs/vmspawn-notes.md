@@ -65,6 +65,7 @@ Checked by hand on Fedora 45, systemd 262.1, bootc 1.17.1, with `quay.io/fedora/
 - In those rules `meta protocol` is the protocol after the kernel has taken an outer VLAN tag off, so a rule to drop tagged frames has to read the type from the frame itself (`ether type`), for both 802.1Q and 802.1ad.
 - Frames to the link-local group addresses (`01:80:c2:00:00:0x`) do not pass the prerouting hook, yet the bridge learns the sender's port from them. `no_linklocal_learn` on the bridge stops that.
 - A DHCP message names its client in a field of its own (`chaddr`, 36 bytes into the UDP header), which nothing ties to the frame's source MAC: a release in another client's name is otherwise accepted.
+- Frames between two ports of a bridge pass the bridge family's forward hook, the host's own traffic does not: a rule there that drops tap to tap (`iifname "vt-*" oifname "vt-*"`) keeps guests apart and leaves each its way to the host. Guests could still reach each other through the host's routing, out of the bridge they came in by, which a rule in the network's `inet` table has to stop.
 
 ## Image digests
 

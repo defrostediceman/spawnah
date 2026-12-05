@@ -70,6 +70,7 @@ func internalNetd(e env, fs *flag.FlagSet, args []string) error {
 	subnet := fs.String("subnet", "", "IPv4 subnet in CIDR form")
 	mode := fs.String("mode", config.ModeNAT, "nat or isolated")
 	leases := fs.String("leases", "", "DHCP lease file")
+	apart := fs.Bool("isolate-guests", false, "keep the VMs on the network from reaching each other")
 	units := fs.String("units", "", "directory of the project's units, for reserved addresses")
 	project := fs.String("project", "", "project the network belongs to")
 	name := fs.String("network", "", "the network's name in its project")
@@ -93,7 +94,9 @@ func internalNetd(e env, fs *flag.FlagSet, args []string) error {
 		LeaseFile: *leases,
 		Reserved:  func() (map[string]netip.Addr, error) { return reservedAddresses(*units, *project, *name) },
 		Guests:    func() ([]network.Guest, error) { return guests(*units, *project, *name) },
-		Logf:      func(format string, a ...any) { fmt.Fprintf(e.stderr, format+"\n", a...) },
+
+		IsolateGuests: *apart,
+		Logf:          func(format string, a ...any) { fmt.Fprintf(e.stderr, format+"\n", a...) },
 	})
 }
 
