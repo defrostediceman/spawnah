@@ -7,6 +7,7 @@ package apply
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -47,6 +48,9 @@ type Applier struct {
 	NetDown func(bridge string) error
 	// IsBridge reports an error unless the host has a bridge of that name.
 	IsBridge func(name string) error
+	// SafeProgram, if set, reports an error unless only root can change the
+	// program at path: a credential command is run as root at every start.
+	SafeProgram func(path string) error
 	// Decrypts, if set, reports an error unless the file decrypts as the
 	// credential of that name.
 	Decrypts func(ctx context.Context, name, path string) error
@@ -79,8 +83,15 @@ func (a *Applier) Apply(ctx context.Context, actions []plan.Action) error {
 		if err := a.checkEncrypted(ctx, act.Desired.VM); err != nil {
 			return fmt.Errorf("%s: %w", act.ID(), err)
 		}
-		if err := a.checkData(*act.Desired); err != nil {
+		if err := a.checkData(act); err != nil {
 			return fmt.Errorf("%s: %w", act.ID(), err)
+		}
+		if a.SafeProgram != nil {
+			for _, name := range sortedNames(act.Desired.VM.CredentialCommands) {
+				if err := a.SafeProgram(act.Desired.VM.CredentialCommands[name][0]); err != nil {
+					return fmt.Errorf("%s: credential %q: %w", act.ID(), name, err)
+				}
+			}
 		}
 		if b := act.Desired.VM.HostBridge; b != "" {
 			if err := a.IsBridge(b); err != nil {
@@ -467,13 +478,24 @@ func (a *Applier) prepareData(r resource.Resource) error {
 // checkData looks at what is where the VM's data disk goes. Something that
 // is not a plain file is not spawnah's to write through, and a smaller disk
 // than there is would cut off whatever the guest keeps at its end.
-func (a *Applier) checkData(r resource.Resource) error {
+func (a *Applier) checkData(act plan.Action) error {
+	r := *act.Desired
 	if r.VM.Data == 0 {
 		return nil
 	}
 	path := a.path(resource.DataPath(r.Project, r.Name))
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
+		// A VM that had a data disk and has none now has not lost it to
+		// spawnah, which only removes one with its VM. More likely the
+		// filesystem it is on is not mounted: making an empty disk in its
+		// place would have the guest format that and use it, and the real
+		// one found later would be the one in the way.
+		var had resource.VM
+		if act.Existing != nil && json.Unmarshal([]byte(act.Existing.Spec), &had) == nil && had.Data > 0 {
+			return hint.Wrap(fmt.Errorf("the data disk %s is not there, and the VM had one", path),
+				"if what holds it is not mounted, mount it; to give the VM a new, empty disk instead: truncate -s %d %s", r.VM.Data, path)
+		}
 		return nil
 	}
 	if err != nil {

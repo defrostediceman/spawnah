@@ -186,6 +186,9 @@ image  = "quay.io/fedora/fedora-bootc:45"
 bridge = "br0"
 ```
 
+- The bridge can be one another tool made and serves, such as a libvirt
+  network's: the VM then gets its address from that tool, by the MAC the
+  spec gives it or spawnah derives for it.
 - spawnah attaches the VM to the bridge and does nothing else to it: no
   addresses, no firewall rules, and it never removes it. Whatever serves that
   network gives the VM its address.
@@ -319,8 +322,11 @@ every start, such as a token that works once:
 "runner.token" = ["/usr/local/bin/mint-runner-token", "--repo", "example/app"]
 ```
 
-- The command is a list of words, the first the program's full path. It runs
-  on the host as root, with no shell, before every start of the VM: at `up`,
+- The command is a list of words, the first the program's full path. The
+  program, and every directory above it, must be root's own and writable by
+  nobody else: `up` refuses one that another user could change, since it is
+  run as root. It runs on the host as root, with no shell, before every
+  start of the VM: at `up`,
   at boot, and when an ephemeral VM's guest powers off and is started again.
 - What it prints is the value, less one newline at the end. It has 30 seconds.
   If it fails, prints nothing or runs out of time, the VM does not start and
@@ -511,6 +517,10 @@ away with an ephemeral VM's root.
 - Taking `data` out of the spec detaches the disk and keeps it. Putting it back
   attaches the same disk.
 - Deleting the VM, or `destroy`, deletes the disk.
+- A VM that had a data disk and is found without one is not given a new one:
+  `up` stops and says so. The usual cause is that what holds
+  `/var/lib/storage` is not mounted, and an empty disk made in its place
+  would be formatted and used by the guest.
 - The disk is the file `/var/lib/storage/spawnah-PROJECT-NAME.volume`.
 
 ## Guest images

@@ -357,6 +357,18 @@ func (e env) applier(cfg *config.Config) *apply.Applier {
 		},
 		NetDown:  network.Down,
 		IsBridge: network.IsBridge,
+		SafeProgram: func(path string) error {
+			if e.checkBin == nil {
+				return nil
+			}
+			err := e.checkBin(path)
+			if err == nil {
+				return nil
+			}
+			// The same test as for spawnah's own binary, with the advice
+			// that fits a program of the operator's.
+			return hint.New(err.Error(), "make the program and every directory above it root's own, and writable by nobody else")
+		},
 		Decrypts: func(ctx context.Context, name, path string) error {
 			_, err := e.run(ctx, "systemd-creds", "decrypt", "--no-ask-password", "--name="+name, path, "/dev/null")
 			return err
