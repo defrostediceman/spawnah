@@ -31,7 +31,10 @@ type Config struct {
 	// held to the VM's own MAC and address; without it nothing is, as for a
 	// network whose ports are not VMs' taps. It is asked once a second.
 	Guests func() ([]Guest, error)
-	Logf   func(format string, args ...any)
+	// IsolateGuests keeps the VMs on the network from reaching each other.
+	// It needs Guests.
+	IsolateGuests bool
+	Logf          func(format string, args ...any)
 }
 
 func (c Config) validate() error {
@@ -70,12 +73,19 @@ func Run(ctx context.Context, c Config) error {
 			return fmt.Errorf("enabling IPv4 forwarding: %w", err)
 		}
 	}
-	if err := applyFirewall(c.Bridge, c.Subnet, c.NAT); err != nil {
+	if err := applyFirewall(c.Bridge, c.Subnet, c.NAT, c.IsolateGuests); err != nil {
 		return err
 	}
-	g := &guard{bridge: c.Bridge, pool: pool, guests: c.Guests, logf: c.Logf}
+	g := &guard{bridge: c.Bridge, pool: pool, guests: c.Guests, apart: c.IsolateGuests, logf: c.Logf}
 	g.refresh()
 	g.sync(true)
+	// The guard is a protection a network may have to do without, on a
+	// kernel that cannot take its rules. Keeping guests apart is something
+	// the spec asked for by name: a network that cannot do it does not come
+	// up as if it had.
+	if c.IsolateGuests && !g.working() {
+		return fmt.Errorf("network %s: the rules that keep its guests apart could not be installed", c.Bridge)
+	}
 	dhcp := newDHCPServer(pool, c.NAT, c.Logf)
 	dhcp.granted = func() { g.sync(false) }
 	srv, stopped, err := dhcp.serve(c.Bridge)
@@ -93,7 +103,7 @@ func Run(ctx context.Context, c Config) error {
 	watch, watched := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(watched)
-		keepFirewall(watch, c.Bridge, c.Subnet, c.NAT, c.Logf, func() { g.refresh(); g.sync(true) })
+		keepFirewall(watch, c.Bridge, c.Subnet, c.NAT, c.IsolateGuests, c.Logf, func() { g.refresh(); g.sync(true) })
 	}()
 	stopWatch := func() { close(watch); <-watched }
 

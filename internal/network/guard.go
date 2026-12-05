@@ -32,8 +32,14 @@ type Guest struct {
 	MAC  string
 }
 
-// guardChain is the one chain of a network's guard table.
-const guardChain = "guests"
+// guardChain holds each guest to its own addresses; apartChain, on networks
+// that ask for it, keeps guests from each other.
+const (
+	guardChain = "guests"
+	apartChain = "apart"
+	// tapPrefix begins the name of every VM's tap.
+	tapPrefix = "vt-"
+)
 
 // guard keeps a network's guard table in step with the VMs on it and their
 // addresses.
@@ -43,7 +49,9 @@ type guard struct {
 	// guests lists the VMs on the network, or is nil for a network whose
 	// VMs are not known, which is then not guarded.
 	guests func() ([]Guest, error)
-	logf   func(string, ...any)
+	// apart keeps the guests from reaching each other.
+	apart bool
+	logf  func(string, ...any)
 
 	mu sync.Mutex
 	// last is the list guests last gave, kept for when it cannot be asked.
@@ -96,10 +104,10 @@ func (g *guard) sync(check bool) {
 	want := describeGuard(rules)
 	// On the DHCP server's way to an answer only what is wanted is looked
 	// at: whether the kernel still has it is the once-a-second loop's to see.
-	if want == g.applied && (!check || guardIntact(g.bridge, len(rules))) {
+	if want == g.applied && (!check || guardIntact(g.bridge, len(rules), g.apart)) {
 		return
 	}
-	if err := applyGuard(g.bridge, rules); err != nil {
+	if err := applyGuard(g.bridge, rules, g.apart); err != nil {
 		if g.applied != "failed" {
 			g.logf("guard of network %s: %v", g.bridge, err)
 		}
@@ -107,6 +115,14 @@ func (g *guard) sync(check bool) {
 		return
 	}
 	g.applied = want
+}
+
+// working reports whether the kernel has the guard's rules, as far as the
+// last attempt to put them there went.
+func (g *guard) working() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.guests != nil && g.applied != "failed"
 }
 
 // rules works out each guest's rule. Callers hold g.mu.
@@ -168,7 +184,12 @@ var (
 //
 // A guest with no address yet may only use 0.0.0.0. A port that belongs to
 // no known guest is not touched.
-func applyGuard(bridge string, rules []guardRule) error {
+//
+// With apart, a second chain drops every frame the bridge would pass from
+// one VM's tap to another's. The host is not a port of its own bridge, so
+// guests still reach it, and through it the outside; what they lose is each
+// other, broadcasts included.
+func applyGuard(bridge string, rules []guardRule, apart bool) error {
 	c, err := nftables.New()
 	if err != nil {
 		return err
@@ -238,6 +259,24 @@ func applyGuard(bridge string, rules []guardRule) error {
 		// client's MAC is at its byte 28.
 		add(udp, field(transport, 2, 2, expr.CmpOpEq, portBOOTPS), field(transport, 36, 6, expr.CmpOpNeq, r.mac), drop)
 	}
+	if apart {
+		between := c.AddChain(&nftables.Chain{
+			Name: apartChain, Table: t, Type: nftables.ChainTypeFilter,
+			Hooknum: nftables.ChainHookForward, Priority: nftables.ChainPriorityFilter,
+		})
+		// vmspawn names every VM's tap "vt-" and the machine's name. The
+		// bridge is named too: taps of other networks' VMs are on other
+		// bridges, and none of this one's business.
+		tap := func(key expr.MetaKey) []expr.Any {
+			return []expr.Any{
+				&expr.Meta{Key: key, Register: 1},
+				&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte(tapPrefix)},
+			}
+		}
+		c.AddRule(&nftables.Rule{Table: t, Chain: between, Exprs: rule(
+			matchIf(expr.MetaKeyBRIIIFNAME, expr.CmpOpEq, bridge),
+			tap(expr.MetaKeyIIFNAME), tap(expr.MetaKeyOIFNAME), drop)})
+	}
 	if err := c.Flush(); err != nil {
 		return fmt.Errorf("nftables bridge table %s: %w", t.Name, err)
 	}
@@ -247,7 +286,7 @@ func applyGuard(bridge string, rules []guardRule) error {
 // guardIntact reports whether the guard table still has its chain, on its
 // hook, with the rules of that many guests. What removes rules removes them
 // whole, as with the network's own table.
-func guardIntact(bridge string, guests int) bool {
+func guardIntact(bridge string, guests int, apart bool) bool {
 	c, err := nftables.New()
 	if err != nil {
 		return false
@@ -256,18 +295,32 @@ func guardIntact(bridge string, guests int) bool {
 	if err != nil {
 		return false
 	}
+	want := map[string]struct {
+		hook  nftables.ChainHook
+		rules int
+	}{guardChain: {*nftables.ChainHookPrerouting, guests * rulesPerGuest}}
+	if apart {
+		want[apartChain] = struct {
+			hook  nftables.ChainHook
+			rules int
+		}{*nftables.ChainHookForward, 1}
+	}
+	found := 0
 	for _, ch := range chains {
-		if ch.Table.Name != tableName(bridge) || ch.Name != guardChain {
+		w, ours := want[ch.Name]
+		if ch.Table.Name != tableName(bridge) || !ours {
 			continue
 		}
-		if ch.Hooknum == nil || *ch.Hooknum != *nftables.ChainHookPrerouting ||
-			ch.Priority == nil || *ch.Priority != *nftables.ChainPriorityFilter {
+		if ch.Hooknum == nil || *ch.Hooknum != w.hook || ch.Priority == nil || *ch.Priority != *nftables.ChainPriorityFilter {
 			return false
 		}
 		rules, err := c.GetRules(ch.Table, ch)
-		return err == nil && len(rules) == guests*rulesPerGuest
+		if err != nil || len(rules) != w.rules {
+			return false
+		}
+		found++
 	}
-	return false
+	return found == len(want)
 }
 
 func removeGuard(bridge string) error {
