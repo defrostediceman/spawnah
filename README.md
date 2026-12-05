@@ -38,7 +38,10 @@ error. Everything but `plan`, `status` and `check` needs root. `up` and
 `destroy` ask before anything that loses data (replacing or deleting a VM's
 disk) unless given `-y`, and change nothing if the question goes unanswered.
 `up` refuses a spec that defines no resources while the project has some on
-the host: removing everything is what `destroy` is for.
+the host: removing everything is what `destroy` is for. A VM that cannot be
+made or started does not keep `up` from the VMs after it: they are done, the
+failures are named at the end and `up` exits 1. A network that fails stops
+`up` there, since its VMs need it.
 
 `status` shows each resource's state, how many times systemd has restarted it
 since it was last started by `up` or by hand, and its address. For an

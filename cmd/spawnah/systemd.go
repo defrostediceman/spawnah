@@ -80,7 +80,15 @@ func (s systemctl) Restart(ctx context.Context, unit string) error {
 	_, _ = s.run(ctx, "systemctl", "reset-failed", unit)
 	return s.do(ctx, "restart", unit)
 }
-func (s systemctl) Stop(ctx context.Context, unit string) error { return s.do(ctx, "stop", unit) }
+
+// Stop also clears a failed state: a unit stopped while it was starting, or
+// one systemd had given up, is otherwise left listed as failed, and stays
+// listed after its file has been removed.
+func (s systemctl) Stop(ctx context.Context, unit string) error {
+	err := s.do(ctx, "stop", unit)
+	_, _ = s.run(ctx, "systemctl", "reset-failed", unit)
+	return err
+}
 
 func (s systemctl) State(ctx context.Context, unit string) string {
 	// is-active exits non-zero for anything but "active" and still prints the state.

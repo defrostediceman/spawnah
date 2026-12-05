@@ -712,3 +712,31 @@ func TestApplyClearsNoteOfTrouble(t *testing.T) {
 	}
 	gone("a down")
 }
+
+// One VM that cannot be started does not keep the others from being made.
+func TestApplyGoesOnPastAVMThatFails(t *testing.T) {
+	f := newFixture(t)
+	three := spec + "\n[vm.aaa]\nimage = \"quay.io/example/os:1\"\n\n[vm.zzz]\nimage = \"quay.io/example/os:1\"\n"
+	c, err := config.Parse(three, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.sd.failOn = "restart spawnah-lab-vm-aaa"
+	err = f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), nil))
+	if err == nil || !strings.Contains(err.Error(), "vm.aaa: systemd said no") {
+		t.Fatalf("err = %v", err)
+	}
+	for _, name := range []string{"web", "zzz"} {
+		if _, err := os.Stat(filepath.Join(f.unitDir, "spawnah-lab-vm-"+name+".service")); err != nil {
+			t.Errorf("vm.%s was not made after vm.aaa failed: %v", name, err)
+		}
+	}
+
+	// Two that fail are both named.
+	f = newFixture(t)
+	f.sd.failOn = "restart spawnah-lab-vm-"
+	err = f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), nil))
+	if err == nil || !strings.Contains(err.Error(), "3 of the plan's actions failed (vm.aaa, vm.web, vm.zzz)") {
+		t.Fatalf("err = %v", err)
+	}
+}
