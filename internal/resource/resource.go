@@ -17,13 +17,16 @@ import (
 	"github.com/defrostediceman/spawnah/internal/config"
 )
 
-// schema is mixed into every resource's Hash; bump it when the way a spec is
-// realised on the host changes, so existing resources show up as needing an
-// update. diskSchema is mixed into DiskHash only, and bumping it makes every
-// VM's disk be rebuilt, losing its data: do that only when existing disks
-// cannot be used any more.
+// netSchema and vmSchema are mixed into every network's and every VM's Hash;
+// bump one when the way that kind's spec is realised on the host changes, so
+// existing resources show up as needing an update. They are apart because a
+// network that is updated restarts every VM on it: a change to VM units alone
+// must not cost that. diskSchema is mixed into DiskHash only, and bumping it
+// makes every VM's disk be rebuilt, losing its data: do that only when
+// existing disks cannot be used any more.
 const (
-	schema     = "2"
+	netSchema  = "2"
+	vmSchema   = "3"
 	diskSchema = "1"
 )
 
@@ -199,7 +202,7 @@ func FromConfig(c *config.Config) []Resource {
 		}
 		out = append(out, Resource{
 			Project: c.Project, Kind: KindNetwork, Name: name,
-			Hash: hash(schema, spec), Network: spec,
+			Hash: hash(netSchema, spec), Network: spec,
 		})
 	}
 	for _, name := range sortedKeys(c.VMs) {
@@ -240,7 +243,7 @@ func FromConfig(c *config.Config) []Resource {
 		}
 		out = append(out, Resource{
 			Project: c.Project, Kind: KindVM, Name: name,
-			Hash: hash(schema, spec),
+			Hash: hash(vmSchema, spec),
 			DiskHash: hash(diskSchema, struct {
 				Image   string
 				Disk    uint64

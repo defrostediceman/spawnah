@@ -17,6 +17,7 @@ Checked by hand on Fedora 45, systemd 262.1, bootc 1.17.1, with `quay.io/fedora/
 - `--load-credential=ssh.authorized_keys.root:<file>` gives working root SSH on fedora-bootc with no change to the disk.
 - `--load-credential=system.hostname:<file>` sets the hostname, but only if the file has no trailing newline; with one, systemd logs the hostname as invalid and ignores it.
 - vmspawn 262.1 copies the credentials of a VM into one directory under `/var/tmp`, mode 0700, and gives QEMU the path of each (`-smbios type=11,path=...`). The values are not on QEMU's command line, and the directory is removed when the VM stops.
+- The path `/var/tmp/vmspawn-smbios-XXXXXX` is fixed: `$TMPDIR` does not move it. A vmspawn that is killed leaves the directory, credentials and all. `TemporaryFileSystem=/var/tmp` on the unit gives vmspawn a `/var/tmp` of its own in memory; nothing reaches the host's, and nothing is left after a kill. The TPM, the tap, an ephemeral root and a `--bind-volume` all work inside it. systemd caps such a tmpfs at a tenth of RAM, and gives each `ExecStartPre=` command a fresh one of its own.
 
 ## Console
 
@@ -73,7 +74,7 @@ Both are built. Measured on systemd 262.1 with Fedora Cloud Base 45, CentOS Stre
 
 - `--ephemeral` puts a throwaway layer over `--image` and never writes the image: its content and modification time are unchanged after any run. Two VMs can run from one image file at once.
 - The layer is an unlinked file in vmspawn's runtime directory, which is `/run/systemd/vmspawn/<machine>` and so in memory: a guest that wrote 1 GiB took 1 GiB of a host with no swap. There is no flag for another place, but vmspawn takes `$RUNTIME_DIRECTORY` as the parent of that directory. spawnah sets it to `run` in the VM's own directory, and looks for the control socket there too.
-- The layer's space is returned when vmspawn exits, however it exits. A vmspawn that is killed leaves the rest of its runtime directory, and its copy of the credentials under `/var/tmp/vmspawn-smbios-*`. spawnah empties the runtime directory at the next start; the copy under `/var/tmp` stays.
+- The layer's space is returned when vmspawn exits, however it exits. A vmspawn that is killed leaves the rest of its runtime directory, which spawnah empties at the next start.
 - A guest that powers off makes vmspawn exit 0. A guest that reboots, or panics with `kernel.panic` set, restarts inside the same vmspawn and keeps the layer: only a new vmspawn gives a new root.
 - With `Restart=always` a guest that powers off 30 seconds after boot is restarted for ever; systemd's start limit (5 starts in 10 seconds) only catches a vmspawn that fails at once.
 - TPM state (`--tpm-state=`) and firmware variables (`--efi-nvram-state=`) persist across ephemeral boots.
