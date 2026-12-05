@@ -205,3 +205,106 @@ runner-podman:
     mkdir -p ~/.config/containers
     printf '[engine]\ncgroup_manager="cgroupfs"\nevents_logger="file"\n' > ~/.config/containers/containers.conf
     podman --version
+
+[group('deps')]
+deps-bump-go:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # moves to the newest Go (the golang image & go.mod's go line), the newest
+    # of every module & the newest Go tools; dependencies.yml runs it weekly
+    latest() { just go env GOTOOLCHAIN=auto go list -m -f '{{{{.Version}}' "$1@latest"; }
+    v=$(latest go)
+    [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "unexpected Go version '$v'" >&2; exit 1; }
+    ref="docker.io/library/golang:$v-trixie"
+    digest="sha256:$(skopeo inspect --raw "docker://$ref" | sha256sum | cut -d' ' -f1)"
+    pin() { # variable value
+        sed -i -E "s|^$1 := \".*\"$|$1 := \"$2\"|" justfile
+        grep -qxF "$1 := \"$2\"" justfile || { echo "failed to pin $1" >&2; exit 1; }
+    }
+    pin go_image "$ref@$digest"
+    just go go mod edit -go="$v"
+    just go go get -u ./...
+    just go go mod tidy
+    # one to a line: a lookup that fails must fail the recipe, and only the
+    # last of several on one line would
+    lint=$(latest github.com/golangci/golangci-lint/v2)
+    vuln=$(latest golang.org/x/vuln)
+    sem='^v[0-9]+\.[0-9]+\.[0-9]+$'
+    [[ "$lint" =~ $sem && "$vuln" =~ $sem ]] || { echo "unexpected tool versions '$lint' '$vuln'" >&2; exit 1; }
+    pin golangci_lint "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$lint"
+    pin govulncheck "golang.org/x/vuln/cmd/govulncheck@$vuln"
+    git diff --stat -- justfile go.mod go.sum
+
+[group('deps')]
+deps-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # fails unless the working tree differs from HEAD only by what deps-bump-go
+    # writes: the job that opens the PR holds a write token & must not commit
+    # anything else the bump job, which ran the new modules' code, handed it
+    export LC_ALL=C # every byte is a character: no line is skipped as invalid UTF-8
+    bad() { echo "::error::$1" >&2; exit 1; }
+    for f in justfile go.mod go.sum; do [[ -f "$f" && ! -L "$f" ]] || bad "$f is not a regular file"; done
+    ! git status --porcelain | grep -vE '^ M (justfile|go\.mod|go\.sum)$' || bad "more than justfile, go.mod & go.sum changed"
+    [[ -z "$(git diff --summary)" ]] || bad "a file mode or type changed"
+    [[ -z "$(git diff --numstat | grep '^-' || true)" ]] || bad "a file is no longer text"
+    v=$(sed -n 's/^go //p' go.mod)
+    [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || bad "unexpected go line '$v'"
+    for p in go_image golangci_lint govulncheck; do
+        [[ "$(grep -ac "^$p := " justfile)" == 1 ]] || bad "$p must be pinned exactly once"
+    done
+    grep -qxE "go_image := \"docker\.io/library/golang:${v//./\\.}-trixie@sha256:[0-9a-f]{64}\"" justfile \
+        || bad "go_image is not golang:$v-trixie pinned by digest"
+    # never backwards: the go line and the tool pins only move up
+    ver() { sed -nE "$2" | head -1; }
+    for e in 's/^go ([0-9.]+)$/\1/p go.mod' 's/^golangci_lint := ".*@v([0-9.]+)"$/\1/p justfile' 's/^govulncheck := ".*@v([0-9.]+)"$/\1/p justfile'; do
+        f=${e##* } x=${e% *}
+        was=$(git show "HEAD:$f" | ver - "$x") now=$(ver - "$x" < "$f")
+        [[ -n "$now" ]] || bad "$f: a pin no longer parses"
+        [[ "$(printf '%s\n' "$was" "$now" | sort -V | tail -1)" == "$now" ]] || bad "$f goes back from $was to $now"
+    done
+    only() { # file regex: every added or removed line must match
+        local out
+        out=$(git diff --text -U0 -- "$1" | tail -n +5 | grep -av '^@@ ' | grep -avE "^[-+]($2)\$" || true)
+        [[ -z "$out" ]] || bad "$1 changes more than deps-bump-go would: $out"
+    }
+    sem='v[0-9]+\.[0-9]+\.[0-9]+'
+    only justfile "go_image := \"docker\.io/library/golang:[0-9.]+-trixie@sha256:[0-9a-f]{64}\"|golangci_lint := \"github\.com/golangci/golangci-lint/v2/cmd/golangci-lint@$sem\"|govulncheck := \"golang\.org/x/vuln/cmd/govulncheck@$sem\""
+    mod='[A-Za-z0-9._~/-]+ v[0-9A-Za-z.+-]+'
+    only go.mod "|go [0-9]+\.[0-9]+\.[0-9]+|(require )?	?$mod( // indirect)?|require \(|\)"
+    only go.sum "$mod(/go\.mod)? h1:[A-Za-z0-9+/]+=*"
+    echo "only the deps-bump-go pins changed (go $v)"
+
+[group('deps')]
+[positional-arguments]
+open-deps-pr branch title +paths:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # commits PATHS to BRANCH and opens (or updates) its PR; never over a
+    # human's commit on that branch
+    branch=$1 title=$2; shift 2
+    if git diff --quiet -- "$@"; then echo "no changes in $*"; exit 0; fi
+    bot="41898282+github-actions[bot]@users.noreply.github.com"
+    git config user.name "github-actions[bot]"
+    git config user.email "$bot"
+    rc=0; git ls-remote --exit-code --heads origin "$branch" >/dev/null || rc=$?
+    if ((rc == 0)); then
+        git fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch"
+        # author and committer both: amending the bot's commit keeps the bot as author
+        who=$(git log --format='%ae%n%ce' "HEAD..origin/$branch")
+        if [[ -n "$who" ]] && grep -qvxF -- "$bot" <<<"$who"; then
+            echo "::warning::$branch has commits not by the bot; leaving it alone"; exit 0
+        fi
+    elif ((rc != 2)); then
+        echo "::error::could not list origin's $branch (git ls-remote exit $rc)"; exit 1
+    fi
+    git checkout -B "$branch"
+    git add -- "$@"
+    git commit -q -m "$title"
+    git push -q --force-with-lease origin "$branch"
+    if gh pr view "$branch" --json state -q .state 2>/dev/null | grep -qx OPEN; then
+        gh pr edit "$branch" -t "$title" >/dev/null
+        echo "updated the open PR for $branch"
+    else
+        gh pr create --head "$branch" -t "$title" -b ""
+    fi
