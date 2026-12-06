@@ -310,8 +310,10 @@ func TestFirmware(t *testing.T) {
 		}
 	}
 	for in, want := range map[string]string{
-		"firmware=\"seabios\"\n":                "want uefi or bios",
-		"firmware=\"bios\"\nsecure_boot=true\n": "has no Secure Boot",
+		"firmware=\"seabios\"\n":                                      "want uefi or bios",
+		"firmware=\"bios\"\nsecure_boot=true\n":                       "has no Secure Boot",
+		"firmware=\"bios\"\nsecure_boot_vars=\"x\"\n":                 "is not for a VM with firmware",
+		"firmware=\"bios\"\n[vm.a.install]\nbootloader=\"systemd\"\n": "boots under UEFI only",
 	} {
 		if _, err := Parse(spec(in), "."); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: err = %v; want %q", in, err, want)

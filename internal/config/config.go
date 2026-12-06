@@ -393,11 +393,16 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 		if v.SecureBoot {
 			errs = append(errs, errors.New(`firmware "bios": has no Secure Boot; take out secure_boot`))
 		}
+		if v.Install.Bootloader == "systemd" {
+			errs = append(errs, errors.New(`firmware "bios": cannot start install.bootloader "systemd", which boots under UEFI only`))
+		}
 	default:
 		errs = append(errs, fmt.Errorf("firmware %q: want uefi or bios", v.Firmware))
 	}
 	switch {
 	case v.SecureBootVars == "":
+	case v.Firmware == "bios":
+		errs = append(errs, errors.New(`secure_boot_vars: is not for a VM with firmware "bios", which has no Secure Boot`))
 	case !v.SecureBoot:
 		errs = append(errs, errors.New("secure_boot_vars: is for a VM with secure_boot = true"))
 	default:
