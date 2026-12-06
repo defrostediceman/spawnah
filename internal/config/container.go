@@ -15,23 +15,29 @@ import (
 	"strings"
 )
 
-// Container is a program run under systemd-nspawn from a root directory that
-// is already on the host, such as an OCI image unpacked when the host's own
-// image was built. spawnah neither fetches nor changes the directory.
+// Container is a program run under systemd-nspawn from an OCI image, as
+// podman would run it: the image's files under a layer that goes with the
+// container, so that nothing it writes outlasts it but what is in a bind.
 type Container struct {
-	// Root is the directory the container runs from. It is mounted
-	// read-only. Load makes the path absolute.
-	Root string `toml:"root"`
-	// Command is the program to run, as a path inside the container, and
-	// its arguments.
+	// Image is the image it runs, such as docker.io/library/caddy:2. `up`
+	// pulls it with podman and unpacks it.
+	Image string `toml:"image"`
+	// Entrypoint replaces the image's. Set, the image's command is dropped
+	// too, as podman's --entrypoint does.
+	Entrypoint []string `toml:"entrypoint"`
+	// Command replaces the image's command: the arguments after the
+	// entrypoint, or with none the program and its arguments.
 	Command []string `toml:"command"`
-	// Env is added to the program's environment.
+	// Env is added to the image's environment, a name in both taking this
+	// value.
 	Env map[string]string `toml:"env"`
-	// Workdir is the directory, inside the container, it starts in.
+	// Workdir is the directory, inside the container, it starts in, in place
+	// of the image's.
 	Workdir string `toml:"workdir"`
-	// User is the user, inside the container, it runs as. Unset is root,
-	// which is an unprivileged user on the host. nspawn looks it up with
-	// the container's own getent, so the image must have one.
+	// User is the user, inside the container, it runs as, in place of the
+	// image's. Unset in both is root, which is an unprivileged user on the
+	// host. nspawn looks any other up with the container's own getent, so
+	// the image must have one.
 	User string `toml:"user"`
 	// Binds are host paths mounted in the container, each
 	// "HOST:CONTAINER" or "HOST:CONTAINER:ro". A writable one is mounted so
@@ -150,32 +156,25 @@ func (ct *Container) validate(nets map[string]Network, baseDir string) []error {
 		}
 		ct.IP = ip
 	}
-	if ct.Root == "" {
-		errs = append(errs, errors.New("root is required: the directory the container runs from"))
-	} else {
-		root, err := expandHome(ct.Root)
-		if err == nil && !filepath.IsAbs(root) {
-			root = filepath.Join(baseDir, root)
-		}
-		if err == nil {
-			root, err = filepath.Abs(root)
-		}
-		switch {
-		case err != nil:
-			errs = append(errs, fmt.Errorf("root: %w", err))
-		case !plainPath(root) || root == "/":
-			errs = append(errs, fmt.Errorf("root %q: a directory other than /, in plain characters with no spaces, quotes or colons", root))
-		}
-		ct.Root = root
+	switch {
+	case ct.Image == "":
+		errs = append(errs, errors.New("image is required: the image it runs, such as docker.io/library/caddy:2"))
+	case strings.ContainsAny(ct.Image, " \t\n"):
+		errs = append(errs, fmt.Errorf("image %q: contains whitespace", ct.Image))
+	case strings.HasPrefix(ct.Image, "-"):
+		errs = append(errs, fmt.Errorf("image %q: is not an image reference", ct.Image))
 	}
-	if len(ct.Command) == 0 {
-		errs = append(errs, errors.New("command is required: the program to run and its arguments"))
-	} else if !path.IsAbs(ct.Command[0]) {
-		errs = append(errs, fmt.Errorf("command %q: the program is a full path inside the container", ct.Command[0]))
-	}
-	for _, arg := range ct.Command {
-		if !printable(arg) {
-			errs = append(errs, fmt.Errorf("command: %q has a control character", arg))
+	for _, l := range []struct {
+		key  string
+		args []string
+	}{{"entrypoint", ct.Entrypoint}, {"command", ct.Command}} {
+		if l.args != nil && len(l.args) == 0 && l.key == "entrypoint" {
+			errs = append(errs, errors.New("entrypoint: leave it out for the image's, or name a program"))
+		}
+		for i, arg := range l.args {
+			if !printable(arg) || i == 0 && arg == "" {
+				errs = append(errs, fmt.Errorf("%s: %q has a control character, or is an empty program", l.key, arg))
+			}
 		}
 	}
 	for _, name := range sortedKeys(ct.Env) {

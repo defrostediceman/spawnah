@@ -58,6 +58,23 @@ func opts(t *testing.T) Options {
 	return Options{Bin: "/usr/local/bin/spawnah", UnitDir: t.TempDir()}
 }
 
+// testTree is where the tests' containers run from.
+const testTree = "/var/lib/spawnah/images/trees/0123/rootfs"
+
+// render is Render, with a container's image taken to say nothing of how to
+// run it, as `up` would have settled it.
+func render(r resource.Resource, o Options) File {
+	if r.Kind == resource.KindContainer && r.Container.Run == nil {
+		ct := *r.Container
+		run, err := ct.Resolve(testTree, resource.ImageConfig{})
+		if err != nil {
+			panic(err)
+		}
+		ct.Run, r.Container = run, &ct
+	}
+	return Render(r, o)
+}
+
 func wantAll(t *testing.T, name, got string, wants ...string) {
 	t.Helper()
 	for _, w := range wants {
@@ -70,7 +87,7 @@ func wantAll(t *testing.T, name, got string, wants ...string) {
 func TestNetworkUnit(t *testing.T) {
 	rs, o := resources(t), opts(t)
 	lan := rs["network.lan"]
-	f := Render(lan, o)
+	f := render(lan, o)
 	if filepath.Base(f.Path) != "spawnah-lab-net-lan.service" || filepath.Dir(f.Path) != o.UnitDir {
 		t.Errorf("path = %s", f.Path)
 	}
@@ -82,13 +99,13 @@ func TestNetworkUnit(t *testing.T) {
 			" --units "+o.UnitDir+" --project lab --network lan\n",
 		"[X-Spawnah]\nProject=lab\nKind=net\nName=lan\nHash="+lan.Hash+"\n")
 
-	wantAll(t, "isolated", Render(rs["network.dmz"], o).Content, "--mode isolated")
+	wantAll(t, "isolated", render(rs["network.dmz"], o).Content, "--mode isolated")
 
 	routed := *rs["network.dmz"].Network
 	routed.Mode = config.ModeRouted
 	r := rs["network.dmz"]
 	r.Network = &routed
-	wantAll(t, "routed", Render(r, o).Content, "--mode routed")
+	wantAll(t, "routed", render(r, o).Content, "--mode routed")
 }
 
 func TestVMUnit(t *testing.T) {
@@ -96,7 +113,7 @@ func TestVMUnit(t *testing.T) {
 	web := rs["vm.web"]
 	dir := "/var/lib/spawnah/lab/vms/web"
 
-	wantAll(t, "service", Render(web, o).Content,
+	wantAll(t, "service", render(web, o).Content,
 		"Requires=spawnah-lab-net-lan.service\nAfter=spawnah-lab-net-lan.service",
 		"RuntimeDirectory=spawnah/lab-web\nRuntimeDirectoryMode=0700\nTemporaryFileSystem=/var/tmp:mode=0700\n",
 		"Environment=SYSTEMD_VMSPAWN_NETWORK_MAC="+web.VM.MAC+"\n",
@@ -111,7 +128,7 @@ func TestVMUnit(t *testing.T) {
 		"KillMode=mixed",
 		"DiskHash="+web.DiskHash+"\n")
 
-	solo := Render(rs["vm.solo"], o).Content
+	solo := render(rs["vm.solo"], o).Content
 	for _, absent := range []string{"--network-tap", "Requires=", "--load-credential", "tap-attach"} {
 		if strings.Contains(solo, absent) {
 			t.Errorf("vm without a network or inject has %q:\n%s", absent, solo)
@@ -132,7 +149,7 @@ func TestSecureBootUnit(t *testing.T) {
 			t.Fatal(err)
 		}
 		r := resource.FromConfig(c)[0]
-		return r, Render(r, opts(t)).Content
+		return r, render(r, opts(t)).Content
 	}
 	dir := "/var/lib/spawnah/lab/vms/a"
 	vendor, content := render("secure_boot = true\n")
@@ -177,13 +194,13 @@ func TestDependsOnUnit(t *testing.T) {
 	if got := strings.Join(order, " "); got != "network.lan vm.zz vm.db vm.app" {
 		t.Errorf("order = %s", got)
 	}
-	content := Render(rs[3], opts(t)).Content
+	content := render(rs[3], opts(t)).Content
 	wantAll(t, "app", content,
 		"Requires=spawnah-lab-net-lan.service\nAfter=spawnah-lab-net-lan.service\nAfter=spawnah-lab-vm-db.service\nAfter=spawnah-lab-vm-zz.service\n\n[Service]")
 	if strings.Contains(content, "Wants=") || strings.Contains(content, "Requires=spawnah-lab-vm") {
 		t.Errorf("a VM is started or stopped with the ones it is ordered after:\n%s", content)
 	}
-	if strings.Contains(Render(rs[1], opts(t)).Content, "After=") {
+	if strings.Contains(render(rs[1], opts(t)).Content, "After=") {
 		t.Error("a VM that depends on nothing is ordered after something")
 	}
 }
@@ -206,7 +223,7 @@ func TestBIOSUnit(t *testing.T) {
 	if bios.Hash == uefi.Hash || bios.DiskHash != uefi.DiskHash {
 		t.Errorf("bios: hash %s (uefi %s), disk %s (uefi %s)", bios.Hash, uefi.Hash, bios.DiskHash, uefi.DiskHash)
 	}
-	content := Render(bios, opts(t)).Content
+	content := render(bios, opts(t)).Content
 	wantAll(t, "bios", content, "--tpm=no --firmware=bios")
 	for _, absent := range []string{"--secure-boot", "--efi-nvram"} {
 		if strings.Contains(content, absent) {
@@ -236,7 +253,7 @@ func TestSeveralCardsUnit(t *testing.T) {
 	if len(san.Tap) > 15 || len(br.Tap) > 15 || san.Tap == br.Tap {
 		t.Errorf("taps %q and %q", san.Tap, br.Tap)
 	}
-	content := Render(r, opts(t)).Content
+	content := render(r, opts(t)).Content
 	wantAll(t, "several cards", content,
 		"Requires=spawnah-lab-net-lan.service\nAfter=spawnah-lab-net-lan.service\nRequires=spawnah-lab-net-san.service\nAfter=spawnah-lab-net-san.service\nAfter=network-online.target\nWants=network-online.target\n",
 		"Environment=SYSTEMD_VMSPAWN_NETWORK_MAC="+r.VM.MAC+"\n",
@@ -247,7 +264,7 @@ func TestSeveralCardsUnit(t *testing.T) {
 			"ExecStartPost=/usr/local/bin/spawnah internal tap-attach --tap vt-lab-a --bridge "+r.VM.Bridge+" --timeout 30s\n")
 	// A VM whose starts are slowed hears of every attach that fails, and is
 	// told it is attached once all of them are.
-	slowed := Render(parse("networks = [\"lan\", \"san\"]\nbridge = \"br0\"\nephemeral = true\nhealthy_status = \"ok\"\n"), opts(t)).Content
+	slowed := render(parse("networks = [\"lan\", \"san\"]\nbridge = \"br0\"\nephemeral = true\nhealthy_status = \"ok\"\n"), opts(t)).Content
 	note := "--trouble " + resource.TroubleFile("lab", "a")
 	wantAll(t, "slowed", slowed,
 		"--bridge "+san.Bridge+" --timeout 30s "+note+"\n",
@@ -257,7 +274,7 @@ func TestSeveralCardsUnit(t *testing.T) {
 		t.Errorf("more than one attach says the VM is attached:\n%s", slowed)
 	}
 	// A VM with one card is what it was before a VM could have more.
-	if strings.Contains(Render(one, opts(t)).Content, "QEMU_EXTRA") || strings.Contains(one.SpecJSON(), "nics") {
+	if strings.Contains(render(one, opts(t)).Content, "QEMU_EXTRA") || strings.Contains(one.SpecJSON(), "nics") {
 		t.Error("a VM with one card has something of several")
 	}
 }
@@ -268,7 +285,7 @@ func TestContainerUnit(t *testing.T) {
 image = "os:1"
 depends_on = ["mqtt"]
 [container.mqtt]
-root = "/srv/roots/mqtt"
+image = "docker.io/library/eclipse-mosquitto:2"
 command = ["/usr/sbin/mosquitto", "-c", "/etc/m.conf"]
 binds = ["/etc/m.conf:/etc/m.conf:ro", "/var/lib/mqtt:/data"]
 env = { GREETING = "hello world" }
@@ -290,7 +307,7 @@ plain = "/etc/spawnah/plain"
 	if len(rs) != 2 || rs[0].ID() != "container.mqtt" || rs[1].ID() != "vm.web" {
 		t.Fatalf("resources = %v, %v", rs[0].ID(), rs[1].ID())
 	}
-	f := Render(rs[0], opts(t))
+	f := render(rs[0], opts(t))
 	if !strings.HasSuffix(f.Path, "/spawnah-lab-ct-mqtt.service") {
 		t.Errorf("path = %s", f.Path)
 	}
@@ -299,15 +316,15 @@ plain = "/etc/spawnah/plain"
 		"Type=notify\nDelegate=yes\nKillMode=mixed\n",
 		"LoadCredentialEncrypted=token:/etc/spawnah/token.cred\n",
 		"MemoryMax=268435456\nCPUQuota=50%\n",
-		"ExecStart=/usr/bin/systemd-nspawn --quiet --keep-unit --machine=lab-mqtt --directory=/srv/roots/mqtt --read-only "+
-			"--private-users=pick --private-users-ownership=map --as-pid2 --kill-signal=SIGRTMIN+3 --overlay=+/etc::/etc --resolv-conf=copy-host "+
+		"ExecStart=/usr/bin/systemd-nspawn --quiet --keep-unit --machine=lab-mqtt --directory="+testTree+" --volatile=overlay "+
+			"--private-users=pick --private-users-ownership=map --as-pid2 --kill-signal=SIGRTMIN+3 --resolv-conf=copy-host "+
 			"--uid=mqtt --chdir=/data \"--setenv=GREETING=hello world\" --bind-ro=/etc/m.conf:/etc/m.conf --bind=/var/lib/mqtt:/data:idmap "+
 			"--capability=CAP_NET_RAW,CAP_NET_ADMIN --load-credential=plain:/etc/spawnah/plain --load-credential=token:%d/token "+
 			"-- /usr/sbin/mosquitto -c /etc/m.conf\n",
 		"Restart=on-failure\nRestartSec=1\nRestartSteps=10\nRestartMaxDelaySec=300\n",
 		"Kind=ct\nName=mqtt\n")
 	// A VM that depends on a container is ordered after its unit.
-	wantAll(t, "vm", Render(rs[1], opts(t)).Content, "After=spawnah-lab-ct-mqtt.service\n")
+	wantAll(t, "vm", render(rs[1], opts(t)).Content, "After=spawnah-lab-ct-mqtt.service\n")
 	// A name that changes kind is a change to what depends on it.
 	c2, err := config.Parse("project = \"lab\"\n[vm.web]\nimage = \"os:1\"\ndepends_on = [\"mqtt\"]\n[vm.mqtt]\nimage = \"os:1\"\n", t.TempDir())
 	if err != nil {
@@ -327,7 +344,7 @@ subnet = "10.9.0.0/24"
 [network.san]
 subnet = "10.8.0.0/24"
 [container.web]
-root = "/srv/web"
+image = "x"
 command = ["/bin/httpd"]
 networks = ["lan", "san"]
 ip = "10.9.0.50"
@@ -347,14 +364,14 @@ ip = "10.9.0.50"
 	links := "--netns spawnah-lab-web --link kind=network,tap=" + lan.Tap + ",bridge=" + lan.Bridge + ",mac=" + lan.MAC +
 		",ip=10.9.0.50 --link kind=network,tap=" + san.Tap + ",bridge=" + san.Bridge + ",mac=" + san.MAC
 	o := opts(t)
-	wantAll(t, "container", Render(ct, o).Content,
+	wantAll(t, "container", render(ct, o).Content,
 		"Requires=spawnah-lab-net-lan.service\nAfter=spawnah-lab-net-lan.service\n",
 		"Requires=spawnah-lab-net-san.service\nAfter=spawnah-lab-net-san.service\n",
 		"ExecStartPre="+o.Bin+" internal ct-net-up "+links+"\n",
-		"--overlay=+/etc::/etc --network-namespace-path=/run/netns/spawnah-lab-web --resolv-conf=copy-uplink -- /bin/httpd\n",
+		"--kill-signal=SIGRTMIN+3 --network-namespace-path=/run/netns/spawnah-lab-web --resolv-conf=copy-uplink --chdir=/ -- /bin/httpd\n",
 		"ExecStopPost="+o.Bin+" internal ct-net-down --netns spawnah-lab-web\n")
 	// One on a NIC of the host's, beside the spec's network.
-	c2, err := config.Parse("project = \"lab\"\n[network.lan]\nsubnet = \"10.9.0.0/24\"\n[container.web]\nroot = \"/srv/web\"\n"+
+	c2, err := config.Parse("project = \"lab\"\n[network.lan]\nsubnet = \"10.9.0.0/24\"\n[container.web]\nimage = \"x\"\n"+
 		"command = [\"/bin/httpd\"]\nnetworks = [\"lan\"]\nmacvlan = \"eno1\"\naddress = \"192.168.1.50/24\"\ngateway = \"192.168.1.1\"\n", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -364,12 +381,12 @@ ip = "10.9.0.50"
 	if hl == nil || hl.Kind != "macvlan" || hl.MAC == "" || hl.Tap != "" {
 		t.Fatalf("host link = %+v", hl)
 	}
-	wantAll(t, "container on a macvlan", Render(rs2[len(rs2)-1], o).Content,
+	wantAll(t, "container on a macvlan", render(rs2[len(rs2)-1], o).Content,
 		" --link kind=macvlan,parent=eno1,mac="+hl.MAC+",address=192.168.1.50/24,gateway=192.168.1.1\n")
 	// One on no network of its own is left as it was.
-	if c, err := config.Parse("project = \"lab\"\n[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\n", t.TempDir()); err != nil {
+	if c, err := config.Parse("project = \"lab\"\n[container.a]\nimage = \"x\"\ncommand = [\"/bin/x\"]\n", t.TempDir()); err != nil {
 		t.Fatal(err)
-	} else if got := Render(resource.FromConfig(c)[0], o).Content; strings.Contains(got, "ct-net-up") || strings.Contains(got, "network-namespace") {
+	} else if got := render(resource.FromConfig(c)[0], o).Content; strings.Contains(got, "ct-net-up") || strings.Contains(got, "network-namespace") {
 		t.Errorf("container on the host's network:\n%s", got)
 	}
 }
@@ -378,7 +395,7 @@ ip = "10.9.0.50"
 func TestMetadataRoundTrip(t *testing.T) {
 	rs, o := resources(t), opts(t)
 	for _, r := range rs {
-		f := Render(r, o)
+		f := render(r, o)
 		if err := os.WriteFile(f.Path, []byte(f.Content), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -433,7 +450,7 @@ image = "x"
 		t.Fatal(err)
 	}
 	r := resource.FromConfig(c)[0]
-	content := Render(r, opts(t)).Content
+	content := render(r, opts(t)).Content
 	first := "--load-credential=app.key:" + filepath.Join(dir, "a")
 	second := `"--load-credential=runner.token:` + filepath.Join(dir, "b token") + `"`
 	i, j := strings.Index(content, first), strings.Index(content, second)
@@ -461,7 +478,7 @@ func TestEphemeralVMUnit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	content := Render(resource.FromConfig(c)[0], opts(t)).Content
+	content := render(resource.FromConfig(c)[0], opts(t)).Content
 	overlay := "/var/lib/spawnah/lab/vms/job/run"
 	wantAll(t, "ephemeral", content,
 		"vm-run --socket /run/spawnah/lab-job/console --runtime "+overlay+" --next /var/lib/spawnah/lab/vms/job/disk.next -- /usr/bin/systemd-vmspawn",
@@ -476,19 +493,19 @@ func TestEphemeralVMUnit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantAll(t, "max_uptime", Render(resource.FromConfig(c)[0], opts(t)).Content, "Restart=always\nRuntimeMaxSec=25200\n")
+	wantAll(t, "max_uptime", render(resource.FromConfig(c)[0], opts(t)).Content, "Restart=always\nRuntimeMaxSec=25200\n")
 
 	c, err = config.Parse("project = \"lab\"\n[vm.job]\nimage = \"x\"\nephemeral = true\nhealthy_status = \"runner registered\"\n", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantAll(t, "healthy_status", Render(resource.FromConfig(c)[0], opts(t)).Content,
+	wantAll(t, "healthy_status", render(resource.FromConfig(c)[0], opts(t)).Content,
 		"ExecStartPre=/usr/local/bin/spawnah internal cred-wait --state /var/lib/spawnah/lab/vms/job/trouble.json\n",
 		` --next /var/lib/spawnah/lab/vms/job/disk.next --healthy "runner registered" --trouble /var/lib/spawnah/lab/vms/job/trouble.json --stopping /run/spawnah/lab-job/stopping -- `,
 		" --mark /run/spawnah/lab-job/stopping\n",
 		"Restart=always\nRestartSec=5\nTimeoutStartSec=400\n")
 
-	plain := Render(resources(t)["vm.solo"], opts(t)).Content
+	plain := render(resources(t)["vm.solo"], opts(t)).Content
 	for _, absent := range []string{"--ephemeral", "console --runtime", "Restart=always"} {
 		if strings.Contains(plain, absent) {
 			t.Errorf("a VM that is not ephemeral has %q:\n%s", absent, plain)
@@ -502,8 +519,8 @@ func TestDataDiskUnit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantAll(t, "data", Render(resource.FromConfig(c)[0], opts(t)).Content, " --bind-volume=fs:spawnah-lab-job::read-only=no ")
-	if plain := Render(resources(t)["vm.solo"], opts(t)).Content; strings.Contains(plain, "--bind-volume") {
+	wantAll(t, "data", render(resource.FromConfig(c)[0], opts(t)).Content, " --bind-volume=fs:spawnah-lab-job::read-only=no ")
+	if plain := render(resources(t)["vm.solo"], opts(t)).Content; strings.Contains(plain, "--bind-volume") {
 		t.Errorf("a VM with no data disk has one:\n%s", plain)
 	}
 }
@@ -522,7 +539,7 @@ GH_CONFIG_DIR = "/etc/gh"
 	if err != nil {
 		t.Fatal(err)
 	}
-	content := Render(resource.FromConfig(c)[0], opts(t)).Content
+	content := render(resource.FromConfig(c)[0], opts(t)).Content
 	wantAll(t, "command", content,
 		`ExecStartPre=/usr/local/bin/spawnah internal cred-run --env GH_CONFIG_DIR=/etc/gh --env "HOME=/var/lib/mint home" --state /var/lib/spawnah/lab/vms/job/trouble.json --name runner.token --out /run/spawnah/lab-job/cred-runner.token -- /usr/local/bin/mint --scope "a b" 50%%`+"\n",
 		`ExecStartPre=/usr/local/bin/spawnah internal cred-run --env GH_CONFIG_DIR=/etc/gh --env "HOME=/var/lib/mint home" --state /var/lib/spawnah/lab/vms/job/trouble.json --name z.other --out /run/spawnah/lab-job/cred-z.other -- /usr/local/bin/other`+"\n",
@@ -546,7 +563,7 @@ func TestHostBridgeUnit(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := resource.FromConfig(c)[0]
-	content := Render(r, opts(t)).Content
+	content := render(r, opts(t)).Content
 	wantAll(t, "host bridge", content,
 		"After=network-online.target\nWants=network-online.target\n",
 		"Environment=SYSTEMD_VMSPAWN_NETWORK_MAC="+r.VM.MAC+"\n",
@@ -580,12 +597,12 @@ t = ["/usr/local/bin/mint"]
 			job = r
 		}
 	}
-	content := Render(job, opts(t)).Content
+	content := render(job, opts(t)).Content
 	note := "/var/lib/spawnah/lab/vms/job/trouble.json"
 	wantAll(t, "networked", content,
 		"--trouble "+note+" --stopping /run/spawnah/lab-job/stopping --await /run/spawnah/lab-job/attached -- /usr/bin/systemd-vmspawn",
 		"--timeout 30s --trouble "+note+" --done /run/spawnah/lab-job/attached\n")
-	plain := Render(resources(t)["vm.web"], opts(t)).Content
+	plain := render(resources(t)["vm.web"], opts(t)).Content
 	for _, absent := range []string{"--trouble", "--await", "--done", "--mark", "--stopping", "cred-wait", "TimeoutStartSec"} {
 		if strings.Contains(plain, absent) {
 			t.Errorf("a VM with no credential command has %q:\n%s", absent, plain)
@@ -600,8 +617,8 @@ func TestIsolateGuestsUnit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantAll(t, "guests kept apart", Render(resource.FromConfig(c)[0], opts(t)).Content, " --network lan --isolate-guests\n", `"isolate_guests":true`)
-	if plain := Render(resources(t)["network.lan"], opts(t)).Content; strings.Contains(plain, "isolate") {
+	wantAll(t, "guests kept apart", render(resource.FromConfig(c)[0], opts(t)).Content, " --network lan --isolate-guests\n", `"isolate_guests":true`)
+	if plain := render(resources(t)["network.lan"], opts(t)).Content; strings.Contains(plain, "isolate") {
 		t.Errorf("a network that did not ask has it:\n%s", plain)
 	}
 }
@@ -613,10 +630,10 @@ func TestLogConsoleUnit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantAll(t, "console kept", Render(resource.FromConfig(c)[0], opts(t)).Content,
+	wantAll(t, "console kept", render(resource.FromConfig(c)[0], opts(t)).Content,
 		"vm-run --socket /run/spawnah/lab-job/console --runtime /var/lib/spawnah/lab/vms/job/run --next /var/lib/spawnah/lab/vms/job/disk.next --log-console -- ",
 		"Restart=always\nLogRateLimitIntervalSec=0\n")
-	if plain := Render(resources(t)["vm.solo"], opts(t)).Content; strings.Contains(plain, "log-console") || strings.Contains(plain, "LogRateLimit") {
+	if plain := render(resources(t)["vm.solo"], opts(t)).Content; strings.Contains(plain, "log-console") || strings.Contains(plain, "LogRateLimit") {
 		t.Errorf("a VM that did not ask has it:\n%s", plain)
 	}
 }
@@ -640,7 +657,7 @@ image = "x"
 	if err != nil {
 		t.Fatal(err)
 	}
-	content := Render(resource.FromConfig(c)[0], opts(t)).Content
+	content := render(resource.FromConfig(c)[0], opts(t)).Content
 	wantAll(t, "encrypted", content,
 		"LoadCredentialEncrypted=gh.pat:/etc/spawnah/gh-pat.cred\nLoadCredentialEncrypted=app.key:/etc/spawnah/app-key.cred\n",
 		" --load-credential=app.key:%d/app.key --load-credential=app.plain:/etc/spawnah/plain ")
@@ -658,7 +675,7 @@ func TestRestartPolicy(t *testing.T) {
 			t.Fatal(err)
 		}
 		r := resource.FromConfig(c)[0]
-		wantAll(t, in, Render(r, opts(t)).Content, want)
+		wantAll(t, in, render(r, opts(t)).Content, want)
 		if (in == "" || strings.Contains(in, "on-failure")) && strings.Contains(r.SpecJSON(), "restart") {
 			t.Errorf("%q: the default is part of what the VM is", in)
 		}
@@ -683,14 +700,14 @@ func TestContainerNetworkDetails(t *testing.T) {
 		}
 		return resource.FromConfig(c)
 	}
-	ct := "[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\n"
+	ct := "[container.a]\nimage = \"x\"\ncommand = [\"/bin/x\"]\n"
 	none := parse(ct)
 	iso := parse(ct + "networks = [\"iso\"]\n")
 	both := parse(ct + "networks = [\"iso\", \"out\"]\n")
 	o := opts(t)
 	// A container on isolated networks only gets no DNS servers.
-	wantAll(t, "isolated", Render(iso[2], o).Content, "--resolv-conf=off")
-	wantAll(t, "with a way out", Render(both[2], o).Content, "--resolv-conf=copy-uplink")
+	wantAll(t, "isolated", render(iso[2], o).Content, "--resolv-conf=off")
+	wantAll(t, "with a way out", render(both[2], o).Content, "--resolv-conf=copy-uplink")
 	// A network is restarted for its first container, and only it.
 	if none[0].Hash == iso[0].Hash || none[1].Hash != iso[1].Hash || none[1].Hash == both[1].Hash {
 		t.Error("network hashes do not follow the containers on them")

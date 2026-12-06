@@ -99,7 +99,7 @@ func TestBaseRejectsOddDigest(t *testing.T) {
 		return []byte("<none>\n"), nil
 	}
 	b := &Builder{Run: run, CacheDir: t.TempDir(), Logf: t.Logf}
-	if _, err := b.Base(context.Background(), "x", 1<<20, Options{}, false); err == nil || !strings.Contains(err.Error(), "unexpected digest") {
+	if _, err := b.Base(context.Background(), "x", 1<<20, Options{}, false); err == nil || !strings.Contains(err.Error(), "unexpected answer") {
 		t.Errorf("err = %v", err)
 	}
 }

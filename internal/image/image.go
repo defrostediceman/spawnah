@@ -95,28 +95,9 @@ func (b *Builder) pullArgs(image string, mustPull bool) []string {
 // building the disk if it is not cached. mustPull says the registry has been
 // asked about the image and the pull has to reach it too.
 func (b *Builder) Base(ctx context.Context, image string, size uint64, opts Options, mustPull bool) (string, error) {
-	b.Logf("pulling %s", image)
-	if b.AuthFile != "" {
-		if info, err := os.Stat(b.AuthFile); err != nil || !info.Mode().IsRegular() {
-			return "", hint.Wrap(fmt.Errorf("auth_file %s is not a file that is there", b.authName()),
-				"write one with: sudo podman login --authfile %s REGISTRY", b.authName())
-		}
-	}
-	if _, err := b.Run(ctx, "podman", b.pullArgs(image, mustPull)...); err != nil {
-		err = fmt.Errorf("pulling %s: %w", image, err)
-		if b.AuthFile != "" {
-			return "", hint.Wrap(err, "check the image name, and that %s has a login for its registry", b.authName())
-		}
-		return "", hint.Wrap(err, "check the image name, and that root can pull it: sudo podman pull %s; "+
-			"auth_file in the spec names a login file for a private image", image)
-	}
-	out, err := b.Run(ctx, "podman", "image", "inspect", "--format", "{{.Digest}}", "--", image)
+	digest, _, err := b.pull(ctx, image, mustPull, "{{.Digest}}")
 	if err != nil {
-		return "", fmt.Errorf("inspecting %s: %w", image, err)
-	}
-	digest := strings.TrimSpace(string(out))
-	if !strings.HasPrefix(digest, "sha256:") {
-		return "", fmt.Errorf("inspecting %s: unexpected digest %q", image, digest)
+		return "", err
 	}
 
 	base := filepath.Join(b.CacheDir, cacheKey(digest, size, opts)+".raw")
@@ -161,6 +142,20 @@ func (b *Builder) Base(ctx context.Context, image string, size uint64, opts Opti
 		return "", err
 	}
 	return base, nil
+}
+
+func hintAuthFile(name string) error {
+	return hint.Wrap(fmt.Errorf("auth_file %s is not a file that is there", name),
+		"write one with: sudo podman login --authfile %s REGISTRY", name)
+}
+
+func (b *Builder) pullFailed(image string, err error) error {
+	err = fmt.Errorf("pulling %s: %w", image, err)
+	if b.AuthFile != "" {
+		return hint.Wrap(err, "check the image name, and that %s has a login for its registry", b.authName())
+	}
+	return hint.Wrap(err, "check the image name, and that root can pull it: sudo podman pull %s; "+
+		"auth_file in the spec names a login file for a private image", image)
 }
 
 // Cached is one base disk in the cache.
@@ -265,11 +260,14 @@ func Lock(cacheDir string, exclusive bool) (unlock func(), err error) {
 }
 
 // Leftovers removes what builds that were killed left in the cache: their
-// work directories, each of which can hold a whole disk, and notes whose
-// disk never arrived. Call it holding the cache alone, when no build can be
+// work directories, each of which can hold a whole disk, notes whose disk
+// never arrived, and the like for unpacked images. Call it holding the cache alone, when no build can be
 // running. It returns how many things it removed.
 func Leftovers(cacheDir string) (int, error) {
-	n := 0
+	n, err := treeLeftovers(cacheDir)
+	if err != nil {
+		return n, err
+	}
 	work, err := filepath.Glob(filepath.Join(cacheDir, ".build-*"))
 	if err != nil {
 		return 0, err
