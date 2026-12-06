@@ -25,8 +25,8 @@ func (p *fakeUnpack) run(_ context.Context, name string, args ...string) ([]byte
 	call := name + " " + strings.Join(args, " ")
 	p.calls = append(p.calls, call)
 	switch {
-	case strings.Contains(call, "{{.Digest}}"):
-		return []byte(p.digest + "\n"), nil
+	case strings.Contains(call, "{{.Digest}} {{.Id}}"):
+		return []byte(p.digest + " 1d" + p.digest[7:] + "\n"), nil
 	case strings.Contains(call, "{{json .Config}}"):
 		return []byte(`{"Env":["PATH=/bin"],"Cmd":["caddy","run"],"WorkingDir":"/srv","ExposedPorts":{"80/tcp":{}}}`), nil
 	case strings.HasPrefix(call, "podman create"):
@@ -61,7 +61,8 @@ func TestTreeUnpacksOnceAndCaches(t *testing.T) {
 		t.Errorf("the archive was kept: %v", err)
 	}
 	want := []string{"podman pull --quiet -- docker.io/library/caddy:2", "{{.Digest}}", "{{json .Config}}",
-		"podman create --quiet -- docker.io/library/caddy:2", "podman export --output", "tar --extract", "--xattrs", "podman rm --force -- c0ffee"}
+		"podman create --quiet --image-volume=ignore --entrypoint=/spawnah-never-run -- 1daaaa", "podman export --output", "tar --extract", "--xattrs",
+		"podman rm --force --volumes -- c0ffee"}
 	all := strings.Join(p.calls, "\n")
 	for _, w := range want {
 		if !strings.Contains(all, w) {
@@ -89,6 +90,17 @@ func TestTreeUnpacksOnceAndCaches(t *testing.T) {
 	if err != nil || other.Name == tree.Name {
 		t.Errorf("other = %+v, %v", other, err)
 	}
+	// One whose note cannot be read, or whose removal was cut short, is
+	// unpacked again over what is left of it.
+	p.digest = "sha256:" + strings.Repeat("a", 64)
+	if err := os.WriteFile(filepath.Join(cache, TreeDir, tree.Name, "image.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n = len(p.calls)
+	redone, err := b.Tree(context.Background(), "docker.io/library/caddy:2", false)
+	if err != nil || redone.Name != tree.Name || !strings.Contains(strings.Join(p.calls[n:], "\n"), "tar --extract") {
+		t.Errorf("redone = %+v, %v; calls %q", redone, err, p.calls[n:])
+	}
 	if err := RemoveTree(cache, tree.Name); err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +120,7 @@ func TestTreeFailedUnpackLeavesNothing(t *testing.T) {
 	if err != nil || len(entries) != 0 {
 		t.Errorf("after a failed unpack: %v, %v", entries, err)
 	}
-	if !strings.Contains(strings.Join(p.calls, "\n"), "podman rm --force -- c0ffee") {
+	if !strings.Contains(strings.Join(p.calls, "\n"), "podman rm --force --volumes -- c0ffee") {
 		t.Errorf("the container was not removed: %q", p.calls)
 	}
 }

@@ -262,14 +262,20 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 	// cost is one more replace after such a move; recording podman's answer
 	// would replace for ever behind a mirror.
 	//
-	// A container's image is pulled and unpacked afresh for every change, so
-	// what the plan saw is what it now runs.
+	// A container's image is pulled again for every change, and it records
+	// what the registry said, likewise: behind a mirror that lags that is
+	// not what it runs until the mirror catches up, at its next change. If
+	// the registry could not be asked, what was on record is kept while it
+	// runs the same image as before.
 	if act.Existing != nil && act.Op == plan.Update && r.Kind == resource.KindVM {
 		r.ImageDigest = act.Existing.ImageDigest
 	}
 	if r.Kind == resource.KindContainer {
 		if err := a.prepareContainer(ctx, &r, r.ImageDigest != ""); err != nil {
 			return err
+		}
+		if r.ImageDigest == "" && act.Existing != nil && act.Existing.Base == r.Base {
+			r.ImageDigest = act.Existing.ImageDigest
 		}
 	}
 	if r.Kind == resource.KindVM && !r.VM.Ephemeral {
@@ -325,8 +331,8 @@ func (a *Applier) treeThere(name string) bool {
 	if name == "" {
 		return false
 	}
-	_, err := os.Stat(a.path(filepath.Join(a.TreeDir, name, "image.json")))
-	return err == nil
+	note, err := os.ReadFile(a.path(filepath.Join(a.TreeDir, name, "image.json")))
+	return err == nil && json.Valid(note)
 }
 
 // refresh puts a disk of the image as it now is beside an ephemeral VM's own,

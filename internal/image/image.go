@@ -95,7 +95,7 @@ func (b *Builder) pullArgs(image string, mustPull bool) []string {
 // building the disk if it is not cached. mustPull says the registry has been
 // asked about the image and the pull has to reach it too.
 func (b *Builder) Base(ctx context.Context, image string, size uint64, opts Options, mustPull bool) (string, error) {
-	digest, err := b.pull(ctx, image, mustPull)
+	digest, _, err := b.pull(ctx, image, mustPull, "{{.Digest}}")
 	if err != nil {
 		return "", err
 	}

@@ -20,10 +20,12 @@ const ctSchema = "4"
 // Container is a program run under systemd-nspawn from an OCI image. See
 // config.Container for each setting.
 type Container struct {
-	Machine      string            `json:"machine"`
-	Image        string            `json:"image"`
-	Entrypoint   []string          `json:"entrypoint,omitempty"`
-	Command      []string          `json:"command,omitempty"`
+	Machine string `json:"machine"`
+	Image   string `json:"image"`
+	// Unset and empty differ: an empty command drops the image's. Either
+	// is null when unset.
+	Entrypoint   []string          `json:"entrypoint"`
+	Command      []string          `json:"command"`
 	Env          map[string]string `json:"env,omitempty"`
 	Workdir      string            `json:"workdir,omitempty"`
 	User         string            `json:"user,omitempty"`

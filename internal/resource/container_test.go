@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/defrostediceman/spawnah/internal/config"
 )
 
 func TestResolve(t *testing.T) {
@@ -53,5 +55,19 @@ func TestResolve(t *testing.T) {
 	}
 	if _, err := (&Container{}).Resolve("/t", ImageConfig{Cmd: []string{"x"}, WorkingDir: "/a\nb"}); err == nil {
 		t.Error("a line break from the image is taken")
+	}
+}
+
+// An empty command drops the image's, and so is a change from none.
+func TestEmptyCommandIsAChange(t *testing.T) {
+	hashOf := func(extra string) string {
+		c, err := config.Parse("project = \"lab\"\n[container.a]\nimage = \"x\"\n"+extra, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return FromConfig(c)[0].Hash
+	}
+	if hashOf("") == hashOf("command = []\n") {
+		t.Error("an empty command hashes as none")
 	}
 }

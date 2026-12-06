@@ -368,7 +368,7 @@ ip = "10.9.0.50"
 		"Requires=spawnah-lab-net-lan.service\nAfter=spawnah-lab-net-lan.service\n",
 		"Requires=spawnah-lab-net-san.service\nAfter=spawnah-lab-net-san.service\n",
 		"ExecStartPre="+o.Bin+" internal ct-net-up "+links+"\n",
-		"--kill-signal=SIGRTMIN+3 --network-namespace-path=/run/netns/spawnah-lab-web --resolv-conf=copy-uplink -- /bin/httpd\n",
+		"--kill-signal=SIGRTMIN+3 --network-namespace-path=/run/netns/spawnah-lab-web --resolv-conf=copy-uplink --chdir=/ -- /bin/httpd\n",
 		"ExecStopPost="+o.Bin+" internal ct-net-down --netns spawnah-lab-web\n")
 	// One on a NIC of the host's, beside the spec's network.
 	c2, err := config.Parse("project = \"lab\"\n[network.lan]\nsubnet = \"10.9.0.0/24\"\n[container.web]\nimage = \"x\"\n"+

@@ -79,9 +79,13 @@ func containerService(r resource.Resource, o Options) string {
 	if run.User != "" && run.User != "root" {
 		args = append(args, "--uid="+run.User)
 	}
-	if run.Dir != "" {
-		args = append(args, "--chdir="+run.Dir)
+	// As podman: / where nothing says otherwise. nspawn would start a user
+	// other than root in its home directory.
+	dir := run.Dir
+	if dir == "" {
+		dir = "/"
 	}
+	args = append(args, "--chdir="+dir)
 	for _, name := range sortedNames(run.Env) {
 		args = append(args, "--setenv="+name+"="+run.Env[name])
 	}

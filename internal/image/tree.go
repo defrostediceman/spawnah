@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/defrostediceman/spawnah/internal/resource"
 )
 
@@ -51,21 +53,21 @@ func treeName(digest string) string {
 // Tree pulls image and returns its tree, unpacking it if it is not
 // unpacked already. mustPull is as for Base.
 func (b *Builder) Tree(ctx context.Context, image string, mustPull bool) (Tree, error) {
-	digest, err := b.pull(ctx, image, mustPull)
+	// The image is used by its ID from here on: the tag could be moved by
+	// someone else between one podman command and the next.
+	digest, id, err := b.pull(ctx, image, mustPull, "{{.Digest}} {{.Id}}")
 	if err != nil {
 		return Tree{}, err
 	}
 	t := Tree{Name: treeName(digest), Image: image, Digest: digest}
 	dir := filepath.Join(b.CacheDir, TreeDir, t.Name)
-	if note, err := os.ReadFile(filepath.Join(dir, "image.json")); err == nil {
-		if err := json.Unmarshal(note, &t); err != nil {
-			return Tree{}, fmt.Errorf("%s: %w", dir, err)
-		}
+	if found, ok := readTree(dir); ok {
+		found.Name = t.Name
 		b.Logf("using unpacked %s", digest)
-		return t, nil
+		return found, nil
 	}
 
-	out, err := b.Run(ctx, "podman", "image", "inspect", "--format", "{{json .Config}}", "--", image)
+	out, err := b.Run(ctx, "podman", "image", "inspect", "--format", "{{json .Config}}", "--", id)
 	if err != nil {
 		return Tree{}, fmt.Errorf("inspecting %s: %w", image, err)
 	}
@@ -84,7 +86,7 @@ func (b *Builder) Tree(ctx context.Context, image string, mustPull bool) (Tree, 
 	}
 	defer os.RemoveAll(work)
 	b.Logf("unpacking %s", image)
-	if err := b.unpack(ctx, image, work); err != nil {
+	if err := b.unpack(ctx, image, id, work); err != nil {
 		return Tree{}, err
 	}
 	note, err := json.Marshal(t)
@@ -94,27 +96,71 @@ func (b *Builder) Tree(ctx context.Context, image string, mustPull bool) (Tree, 
 	if err := os.WriteFile(filepath.Join(work, "image.json"), note, 0o600); err != nil {
 		return Tree{}, err
 	}
+	// On disk before it is in place: a tree that a crash had left with half
+	// its files would be run as it is.
+	if err := syncDir(work); err != nil {
+		return Tree{}, err
+	}
+	// What is in the way is no tree: one whose note cannot be read, or whose
+	// removal was cut short. It is no container's either, since a tree is
+	// only removed under the cache's exclusive lock and `up` holds it shared.
+	if _, err := os.Lstat(dir); err == nil {
+		if err := os.RemoveAll(dir); err != nil {
+			return Tree{}, err
+		}
+	}
 	// The tree's own directory is root's alone, as MkdirTemp made it and as
 	// the cache is; its files keep the modes the image gives them.
 	if err := os.Rename(work, dir); err != nil {
+		// Another `up` unpacking the same image got there first.
+		if found, ok := readTree(dir); ok {
+			found.Name = t.Name
+			return found, nil
+		}
 		return Tree{}, err
 	}
 	return t, nil
+}
+
+// readTree reads the tree in dir, if there is a whole one there.
+func readTree(dir string) (Tree, bool) {
+	note, err := os.ReadFile(filepath.Join(dir, "image.json"))
+	if err != nil {
+		return Tree{}, false
+	}
+	var t Tree
+	if json.Unmarshal(note, &t) != nil || t.Digest == "" {
+		return Tree{}, false
+	}
+	return t, true
+}
+
+// syncDir writes everything of the filesystem dir is on to disk.
+func syncDir(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return unix.Syncfs(int(f.Fd())) //nolint:gosec // a descriptor fits an int
 }
 
 // unpack writes the files of image to work/rootfs, by way of a container
 // that is never started: podman exports its files as one archive, with the
 // owners, modes and extended attributes, file capabilities among them, that
 // the image gives them.
-func (b *Builder) unpack(ctx context.Context, image, work string) error {
-	out, err := b.Run(ctx, "podman", "create", "--quiet", "--", image)
+//
+// The container is given a program, which it never runs, since podman
+// refuses to create one from an image that names none, and no volumes.
+func (b *Builder) unpack(ctx context.Context, image, imageID, work string) error {
+	out, err := b.Run(ctx, "podman", "create", "--quiet", "--image-volume=ignore", "--entrypoint=/spawnah-never-run", "--", imageID)
 	if err != nil {
 		return fmt.Errorf("unpacking %s: %w", image, err)
 	}
 	id := strings.TrimSpace(string(out))
 	defer func() {
 		// Its own context: the container is removed even after a cancel.
-		_, _ = b.Run(context.WithoutCancel(ctx), "podman", "rm", "--force", "--", id)
+		_, _ = b.Run(context.WithoutCancel(ctx), "podman", "rm", "--force", "--volumes", "--", id)
 	}()
 	archive := filepath.Join(work, "image.tar")
 	if _, err := b.Run(ctx, "podman", "export", "--output", archive, "--", id); err != nil {
@@ -132,26 +178,27 @@ func (b *Builder) unpack(ctx context.Context, image, work string) error {
 	return os.Remove(archive)
 }
 
-// pull pulls image and returns the digest of what podman then has for it.
-func (b *Builder) pull(ctx context.Context, image string, mustPull bool) (string, error) {
+// pull pulls image and returns the digest of what podman then has for it,
+// and with format "{{.Digest}} {{.Id}}" its ID too.
+func (b *Builder) pull(ctx context.Context, image string, mustPull bool, format string) (digest, id string, err error) {
 	b.Logf("pulling %s", image)
 	if b.AuthFile != "" {
 		if info, err := os.Stat(b.AuthFile); err != nil || !info.Mode().IsRegular() {
-			return "", hintAuthFile(b.authName())
+			return "", "", hintAuthFile(b.authName())
 		}
 	}
 	if _, err := b.Run(ctx, "podman", b.pullArgs(image, mustPull)...); err != nil {
-		return "", b.pullFailed(image, err)
+		return "", "", b.pullFailed(image, err)
 	}
-	out, err := b.Run(ctx, "podman", "image", "inspect", "--format", "{{.Digest}}", "--", image)
+	out, err := b.Run(ctx, "podman", "image", "inspect", "--format", format, "--", image)
 	if err != nil {
-		return "", fmt.Errorf("inspecting %s: %w", image, err)
+		return "", "", fmt.Errorf("inspecting %s: %w", image, err)
 	}
-	digest := strings.TrimSpace(string(out))
-	if !strings.HasPrefix(digest, "sha256:") {
-		return "", fmt.Errorf("inspecting %s: unexpected digest %q", image, digest)
+	digest, id, _ = strings.Cut(strings.TrimSpace(string(out)), " ")
+	if !strings.HasPrefix(digest, "sha256:") || format != "{{.Digest}}" && id == "" {
+		return "", "", fmt.Errorf("inspecting %s: unexpected answer %q", image, out)
 	}
-	return digest, nil
+	return digest, id, nil
 }
 
 // Trees returns the unpacked images, oldest first. Only directories with a

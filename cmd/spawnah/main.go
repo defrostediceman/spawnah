@@ -501,7 +501,10 @@ func lookUp(ctx context.Context, image, authFile string) (string, error) {
 // plan can tell a tag that has moved. An image that cannot be looked up is
 // said so and planned as if it had not moved: `up` works without a network,
 // and a registry's bad day must not stop a plan.
-func (e env) resolved(ctx context.Context, cfg *config.Config) (desired []resource.Resource, unchecked int) {
+//
+// Only the images of the kinds named are looked up: `refresh` acts on VMs
+// alone, and a container's registry being down is nothing for it to report.
+func (e env) resolved(ctx context.Context, cfg *config.Config, kinds ...resource.Kind) (desired []resource.Resource, unchecked int) {
 	desired = resource.FromConfig(cfg)
 	if e.digest == nil {
 		return desired, 0
@@ -516,10 +519,11 @@ func (e env) resolved(ctx context.Context, cfg *config.Config) (desired []resour
 		// "localhost/" is where podman keeps images built on this host:
 		// there is no registry behind it to ask.
 		var image string
-		switch desired[i].Kind {
-		case resource.KindVM:
+		switch {
+		case !slices.Contains(kinds, desired[i].Kind):
+		case desired[i].Kind == resource.KindVM:
 			image = desired[i].VM.Image
-		case resource.KindContainer:
+		case desired[i].Kind == resource.KindContainer:
 			image = desired[i].Container.Image
 		}
 		if image == "" || strings.Contains(image, "@sha256:") || strings.HasPrefix(image, "localhost/") {
@@ -603,7 +607,7 @@ func cmdPlan(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 	if err != nil {
 		return exitError, err
 	}
-	desired, unchecked := e.resolved(ctx, cfg)
+	desired, unchecked := e.resolved(ctx, cfg, resource.KindVM, resource.KindContainer)
 	actions, held, err := e.diff(cfg, desired, existing)
 	if err != nil {
 		return exitError, err
@@ -749,7 +753,7 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 	if err != nil {
 		return exitError, err
 	}
-	desired, unchecked := e.resolved(ctx, cfg)
+	desired, unchecked := e.resolved(ctx, cfg, resource.KindVM)
 	all, _, err := e.diff(cfg, desired, existing)
 	if err != nil {
 		return exitError, err
@@ -799,7 +803,7 @@ func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error
 	if err != nil {
 		return exitError, err
 	}
-	desired, unchecked := e.resolved(ctx, cfg)
+	desired, unchecked := e.resolved(ctx, cfg, resource.KindVM, resource.KindContainer)
 	// A spec with nothing in it is far more often a wrong or half-written
 	// file than a wish to remove everything, and destroy exists for that.
 	if len(desired) == 0 && len(existing) > 0 {

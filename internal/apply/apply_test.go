@@ -1257,6 +1257,18 @@ func TestContainer(t *testing.T) {
 		!strings.Contains(string(content), "ImageDigest=sha256:2\n") || !f.mustPull {
 		t.Errorf("not moved to the new image (must pull %t):\n%s", f.mustPull, content)
 	}
+	// A change made while the registry cannot be asked keeps the digest on
+	// record, the image being the same.
+	offline, err := config.Parse(ct+"env = { A = \"1\" }\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(offline), f.existing())); err != nil {
+		t.Fatal(err)
+	}
+	if content, _ := os.ReadFile(unitFile); !strings.Contains(string(content), "ImageDigest=sha256:2\n") || !strings.Contains(string(content), "--setenv=A=1") {
+		t.Errorf("digest lost offline:\n%s", content)
+	}
 	// One whose unpacked image has gone while it was stopped gets it back.
 	if err := os.RemoveAll(filepath.Join(f.root, "trees", "tree2")); err != nil {
 		t.Fatal(err)
