@@ -45,6 +45,9 @@ type Config struct {
 	AuthFile string             `toml:"auth_file"`
 	Networks map[string]Network `toml:"network"`
 	VMs      map[string]VM      `toml:"vm"`
+	// Containers run under systemd-nspawn, from a root directory that is
+	// already there.
+	Containers map[string]Container `toml:"container"`
 }
 
 type Network struct {
@@ -320,13 +323,40 @@ func Parse(data, baseDir string) (*Config, error) {
 		c.VMs[name] = v
 	}
 	errs = append(errs, addressClashes(c.VMs)...)
-	errs = append(errs, dependencyErrors(c.VMs)...)
+	for _, name := range sortedKeys(c.Containers) {
+		ct := c.Containers[name]
+		if !nameRe.MatchString(name) || strings.HasSuffix(name, "-") {
+			errs = append(errs, fmt.Errorf("container.%s: name "+nameRule+", and not ending in \"-\"", name))
+		}
+		if _, ok := c.VMs[name]; ok {
+			errs = append(errs, fmt.Errorf("container.%s: vm.%s has the name: a VM and a container are told apart by name, as machines", name, name))
+		}
+		for _, err := range ct.validate(baseDir) {
+			errs = append(errs, fmt.Errorf("container.%s: %w", name, err))
+		}
+		c.Containers[name] = ct
+	}
+	deps, kinds := map[string][]string{}, map[string]string{}
+	for name, v := range c.VMs {
+		deps[name], kinds[name] = v.DependsOn, "vm"
+	}
+	for name, ct := range c.Containers {
+		if _, ok := kinds[name]; !ok {
+			deps[name], kinds[name] = ct.DependsOn, "container"
+		}
+	}
+	errs = append(errs, dependencyErrors(deps, kinds)...)
 	// The order the names are given in means nothing, so it is not part of
 	// what the VM is.
 	for name, v := range c.VMs {
 		v.DependsOn = slices.Clone(v.DependsOn)
 		sort.Strings(v.DependsOn)
 		c.VMs[name] = v
+	}
+	for name, ct := range c.Containers {
+		ct.DependsOn = slices.Clone(ct.DependsOn)
+		sort.Strings(ct.DependsOn)
+		c.Containers[name] = ct
 	}
 
 	if err := errors.Join(errs...); err != nil {
@@ -335,23 +365,24 @@ func Parse(data, baseDir string) (*Config, error) {
 	return &c, nil
 }
 
-// dependencyErrors says what is wrong with the VMs' depends_on: a name that
-// is no VM of the spec, one given twice, a VM that names itself, and VMs
-// that wait for each other, which would never start.
-func dependencyErrors(vms map[string]VM) []error {
+// dependencyErrors says what is wrong with the depends_on of the VMs and
+// containers, each name's list in deps and its kind in kinds: a name that is
+// none of the spec's, one given twice, one that names itself, and ones that
+// wait for each other, which would never start.
+func dependencyErrors(deps map[string][]string, kinds map[string]string) []error {
 	var errs []error
 	sound := true
-	for _, name := range sortedKeys(vms) {
+	for _, name := range sortedKeys(deps) {
 		seen := map[string]bool{}
-		for _, dep := range vms[name].DependsOn {
-			_, known := vms[dep]
+		for _, dep := range deps[name] {
+			_, known := deps[dep]
 			switch {
 			case dep == name:
-				errs = append(errs, fmt.Errorf("vm.%s: depends_on names the VM itself", name))
+				errs = append(errs, fmt.Errorf("%s.%s: depends_on names itself", kinds[name], name))
 			case !known:
-				errs = append(errs, fmt.Errorf("vm.%s: depends_on %q: the spec has no VM of that name", name, dep))
+				errs = append(errs, fmt.Errorf("%s.%s: depends_on %q: the spec has no VM or container of that name", kinds[name], name, dep))
 			case seen[dep]:
-				errs = append(errs, fmt.Errorf("vm.%s: depends_on names %q twice", name, dep))
+				errs = append(errs, fmt.Errorf("%s.%s: depends_on names %q twice", kinds[name], name, dep))
 			default:
 				seen[dep] = true
 				continue
@@ -374,7 +405,7 @@ func dependencyErrors(vms map[string]VM) []error {
 			return nil
 		}
 		state[name] = 1
-		for _, dep := range vms[name].DependsOn {
+		for _, dep := range deps[name] {
 			if err := follow(dep, path); err != nil {
 				return err
 			}
@@ -382,7 +413,7 @@ func dependencyErrors(vms map[string]VM) []error {
 		state[name] = 2
 		return nil
 	}
-	for _, name := range sortedKeys(vms) {
+	for _, name := range sortedKeys(deps) {
 		if err := follow(name, nil); err != nil {
 			return append(errs, err)
 		}
@@ -493,14 +524,7 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 		strings.TrimSpace(v.HealthyStatus) != v.HealthyStatus:
 		errs = append(errs, fmt.Errorf("healthy_status %q: must be at most 64 printable ASCII characters, with no space at either end", v.HealthyStatus))
 	}
-	for key, value := range v.Labels {
-		if !labelKeyRe.MatchString(key) {
-			errs = append(errs, fmt.Errorf("labels: %q: a key starts with a letter and has only a-z, 0-9, \"_\", \".\" and \"-\", at most 63 characters", key))
-		}
-		if !labelValueRe.MatchString(value) {
-			errs = append(errs, fmt.Errorf("labels.%s = %q: a value is 1 to 63 of a-z, A-Z, 0-9, \"_\", \".\" and \"-\"", key, value))
-		}
-	}
+	errs = append(errs, labelErrors(v.Labels)...)
 	switch v.Restart {
 	case "":
 	case "on-failure":
@@ -759,14 +783,30 @@ func (v *VM) Starts() bool { return v.Autostart == nil || *v.Autostart }
 
 // Matches reports whether the VM has every one of the labels, each given
 // as key=value.
-func (v *VM) Matches(selector []string) bool {
+func (v *VM) Matches(selector []string) bool { return matches(v.Labels, selector) }
+
+func matches(labels map[string]string, selector []string) bool {
 	for _, s := range selector {
 		key, value, _ := strings.Cut(s, "=")
-		if got, ok := v.Labels[key]; !ok || got != value {
+		if got, ok := labels[key]; !ok || got != value {
 			return false
 		}
 	}
 	return true
+}
+
+// labelErrors says what is wrong with a VM's or a container's labels.
+func labelErrors(labels map[string]string) []error {
+	var errs []error
+	for _, key := range sortedKeys(labels) {
+		if !labelKeyRe.MatchString(key) {
+			errs = append(errs, fmt.Errorf("labels: %q: a key starts with a letter and has only a-z, 0-9, \"_\", \".\" and \"-\", at most 63 characters", key))
+		}
+		if !labelValueRe.MatchString(labels[key]) {
+			errs = append(errs, fmt.Errorf("labels.%s = %q: a value is 1 to 63 of a-z, A-Z, 0-9, \"_\", \".\" and \"-\"", key, labels[key]))
+		}
+	}
+	return errs
 }
 
 // connected reports whether the VM has a network card.

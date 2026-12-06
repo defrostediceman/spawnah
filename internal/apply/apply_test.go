@@ -1181,3 +1181,49 @@ func TestDiskFromAFile(t *testing.T) {
 		t.Fatalf("a spec naming a file that is not there parsed: %+v", c)
 	}
 }
+
+func TestContainer(t *testing.T) {
+	f := newFixture(t)
+	root := t.TempDir()
+	ct := "project = \"lab\"\n[container.mqtt]\nroot = \"" + root + "\"\ncommand = [\"/bin/x\"]\n"
+	f.converge(ct)
+	if got := strings.Join(f.sd.calls, ", "); got != "reload, enable spawnah-lab-ct-mqtt.service, restart spawnah-lab-ct-mqtt.service" {
+		t.Errorf("systemd calls: %s", got)
+	}
+	if f.builds != 0 {
+		t.Error("a container built a disk")
+	}
+	if len(f.converge(ct)) != 0 {
+		t.Error("applying twice is not a no-op")
+	}
+	// Removed: only its unit goes, and no network is taken down for it.
+	f.converge("project = \"lab\"\n")
+	if got := strings.Join(f.sd.calls, ", "); got != "stop spawnah-lab-ct-mqtt.service, disable spawnah-lab-ct-mqtt.service, reload" {
+		t.Errorf("systemd calls: %s", got)
+	}
+	if len(f.downs) != 0 {
+		t.Errorf("networks taken down: %v", f.downs)
+	}
+	if _, err := os.Stat(root); err != nil {
+		t.Error("the root went with the container")
+	}
+	// What it needs is looked for before anything is done.
+	for _, tc := range []struct{ extra, want string }{
+		{"", "root " + root + "/none is not a directory"},
+		{"binds = [\"/no/such:/x\"]\n", "binds: /no/such is not there"},
+		{"user = \"mqtt\"\n", "the root has no getent"},
+	} {
+		spec := ct + tc.extra
+		if tc.extra == "" {
+			spec = strings.Replace(ct, root, root+"/none", 1)
+		}
+		c, err := config.Parse(spec, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q: err = %v; want %q", tc.extra, err, tc.want)
+		}
+	}
+}
