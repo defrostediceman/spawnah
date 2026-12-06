@@ -66,6 +66,7 @@ From the same operators, once their runners were on spawnah.
 | A credential encrypted to the guest's own TPM | Later. So that the host passes on ciphertext only that guest can read, for long-lived secrets of a VM that keeps its TPM |
 | The VMs on a network kept from each other | Built. `network.NAME.isolate_guests`. The guests' own firewalls were the only thing between a runner and the agent |
 | A longest time for an ephemeral VM to run from one start | Built. `vm.NAME.max_uptime`: the host stops the VM and it starts again with a new root. A runner stuck before it finished booting showed as running, and nothing inside it could tell |
+| A unit changed by hand, or disabled, shows in the plan | Built. Each unit records a sum of what spawnah wrote, and `up` puts it back |
 | A VM's console kept on the host | Built. `vm.NAME.log_console` copies it to the journal under the VM's unit, so a boot that failed can be read after the VM has cycled |
 
 ### Later

@@ -99,6 +99,13 @@ func (s systemctl) State(ctx context.Context, unit string) string {
 	return "unknown"
 }
 
+// Disabled is only what systemd calls "disabled": anything else, not being
+// able to ask included, is not a unit someone turned off.
+func (s systemctl) Disabled(ctx context.Context, unit string) bool {
+	out, _ := s.run(ctx, "systemctl", "is-enabled", unit)
+	return strings.TrimSpace(string(out)) == "disabled"
+}
+
 // credFailure is a credential command whose last run did not succeed.
 type credFailure struct {
 	// index is the command's place among the unit's credential commands,

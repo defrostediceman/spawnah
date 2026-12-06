@@ -99,8 +99,12 @@ func Diff(desired []resource.Resource, existing []host.Existing) []Action {
 				Changes: append([]string{"image (" + d.VM.Image + " has moved)"}, changes(d.SpecJSON(), e.Spec)...)}
 			if d.VM.Ephemeral && e.Hash == d.Hash {
 				a.Op = Refresh
+				// A refresh writes the unit again without a restart.
+				if e.Edited {
+					a.Changes = append(a.Changes, "unit file (changed by hand; as spawnah wrote it again from the VM's next start)")
+				}
 			}
-		case d.Kind == resource.KindVM && d.VM != nil && d.VM.Ephemeral && d.ImageDigest != "" && e.ImageDigest == "" && e.Hash == d.Hash && e.Active:
+		case d.Kind == resource.KindVM && d.VM != nil && d.VM.Ephemeral && d.ImageDigest != "" && e.ImageDigest == "" && e.Hash == d.Hash && e.Active && !e.Edited:
 			// A disk built while the image could not be looked up has
 			// nothing on record to tell a moved tag by. An ephemeral VM
 			// keeps nothing on its disk, so it is given one of the image as
@@ -111,7 +115,11 @@ func Diff(desired []resource.Resource, existing []host.Existing) []Action {
 				Changes: []string{"image (what its disk was built from is not on record)"}}
 		case e.Hash != d.Hash:
 			a = Action{Op: Update, Desired: d, Existing: e, Changes: changes(d.SpecJSON(), e.Spec)}
-		case !e.Active:
+		case e.Edited:
+			// The spec is the same and the unit is not what was written
+			// from it: it is written again.
+			a = Action{Op: Update, Desired: d, Existing: e, Changes: []string{"unit file (changed by hand since spawnah wrote it)"}}
+		case !e.Active || e.Disabled:
 			a = Action{Op: Start, Desired: d, Existing: e}
 		default:
 			continue
@@ -203,6 +211,9 @@ func describe(a Action) string {
 		}
 		return "replace: " + why + " (disk rebuilt, DATA ON IT IS LOST)"
 	case Start:
+		if a.Existing != nil && a.Existing.Active {
+			return "enable (running, but kept from starting at boot)"
+		}
 		return "start (stopped)"
 	case Refresh:
 		return "refresh: " + why + " (a new disk from its next start; nothing is stopped)"
