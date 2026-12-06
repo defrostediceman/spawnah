@@ -20,7 +20,8 @@ spawnah up      -f examples/lab.toml   # make the host match the spec
 spawnah refresh -f examples/lab.toml   # only: new disks for ephemeral VMs whose image has moved
 spawnah status  -f examples/lab.toml   # state and addresses
 spawnah console -f examples/lab.toml web   # the VM's console
-spawnah exec    -f spawnah.toml caddy      # a shell in a container; or a command after its name
+spawnah ps      -f spawnah.toml            # what is up; "ps caddy": the processes in a container
+spawnah exec    -f spawnah.toml -it caddy  # a shell in a container; or a command after its name
 spawnah check                          # does this host have what spawnah needs?
 spawnah images                         # the disks kept for making VMs; "images prune" and "images rm" remove them
 spawnah down    -f examples/lab.toml   # stop everything, keep disks
@@ -790,7 +791,14 @@ memory   = "256M"
   container can read what you type after it ends. It is not confined as the
   program is: nspawn's limits on capabilities and system calls are not
   applied to it, only the container's namespaces and its user mapping, so
-  root in the container is still not root on the host.
+  root in the container is still not root on the host. As with podman,
+  `-t` gives it a terminal even when spawnah is not on one, and `-i` pipes
+  even when it is; `-it` is the same as neither, on a terminal.
+- `spawnah ps` lists the VMs and containers that are up. `sudo spawnah ps
+  NAME` lists the processes in a container, as `podman top` does: their PID
+  and user as the container numbers them, processor time, memory and
+  command line, read from the host's `/proc`, so an image needs no `ps` of
+  its own. `--json` prints them for a program.
 - `destroy` leaves its binds as they are, and removes the unpacked image
   once no container runs from it. Changing a setting restarts it.
 - A VM and a container may not have the same name: both are machines.

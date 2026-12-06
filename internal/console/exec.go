@@ -22,8 +22,9 @@ import (
 // one in raw mode and the bytes copied between them, so that Ctrl-C and the
 // like reach it and only it, and its size follows this one's. Otherwise it
 // gets pipes. It returns argv's exit status, 128 and the signal's number for
-// one killed by a signal, as a shell does.
-func Run(argv, environ []string, in, out *os.File) (int, error) {
+// one killed by a signal, as a shell does. mode can have it get one or the
+// other whatever in is.
+func Run(argv, environ []string, in, out *os.File, mode Mode) (int, error) {
 	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec // the caller's command
 	cmd.Env = environ
 	// Once it has ended, the copying to and from it is given this long to
@@ -32,9 +33,13 @@ func Run(argv, environ []string, in, out *os.File) (int, error) {
 	cmd.WaitDelay = 500 * time.Millisecond
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 
-	restore, tty := makeRaw(in)
-	defer restore()
-	if !tty {
+	tty := false
+	if mode != Pipes {
+		var restore func()
+		restore, tty = makeRaw(in)
+		defer restore()
+	}
+	if !tty && mode != Terminal {
 		// Wrapped, so that os/exec makes pipes and does not pass the files.
 		cmd.Stdout = struct{ io.Writer }{out}
 		cmd.Stderr = struct{ io.Writer }{os.Stderr}
@@ -96,6 +101,18 @@ func Run(argv, environ []string, in, out *os.File) (int, error) {
 	}
 	return code, err
 }
+
+// Mode is how Run connects what it runs: as podman exec's -t and -i do.
+type Mode int
+
+const (
+	// Auto is a pseudo-terminal when in is a terminal, and pipes when not.
+	Auto Mode = iota
+	// Terminal is a pseudo-terminal, whatever in is: podman exec -t.
+	Terminal
+	// Pipes are pipes, whatever in is: podman exec -i.
+	Pipes
+)
 
 func status(err error) (int, error) {
 	var exit *exec.ExitError

@@ -65,8 +65,10 @@ Commands:
   status    Show the spec's resources, their state and addresses
   console   Attach this terminal to a VM's console:
             spawnah console [-f FILE] [--escape '^A'] VM
+  ps        Show the VMs and containers that are up; with a container's
+            name, the processes running in it: spawnah ps [CONTAINER]
   exec      Run a command, or a shell, in a running container:
-            spawnah exec [-f FILE] [-u USER] CONTAINER [COMMAND [ARG...]]
+            spawnah exec [-f FILE] [-u USER] [-it] CONTAINER [COMMAND [ARG...]]
   images    List the disks built from images and kept for making VMs;
             "spawnah images prune" removes those no VM was made from,
             "spawnah images rm DISK..." the ones named
@@ -75,7 +77,7 @@ Commands:
 
 Flags:
   -f FILE   Spec file (default "spawnah.toml")
-  --json    plan, status: print JSON, for a program to read
+  --json    plan, status, ps: print JSON, for a program to read
   --replace VM
             plan, up: build the VM's disk again from its image, losing
             what is on it; may be given more than once
@@ -132,9 +134,14 @@ type env struct {
 	root   bool
 	// proc is where the processes are, /proc outside tests.
 	proc string
+	// cgroup is where the control groups are, /sys/fs/cgroup outside tests.
+	cgroup string
 	// interact runs a command for the one at this terminal, in the
-	// environment given, and returns its exit status.
-	interact func(args, environ []string) (int, error)
+	// environment given and connected as mode says, and returns its exit
+	// status.
+	interact func(args, environ []string, mode console.Mode) (int, error)
+	// running has status show only the VMs and containers that are up: ps.
+	running bool
 	// verbose adds a failed command's own output to the error.
 	verbose bool
 }
@@ -182,6 +189,7 @@ func main() {
 		digest:   lookUp,
 		root:     os.Geteuid() == 0,
 		proc:     "/proc",
+		cgroup:   "/sys/fs/cgroup",
 		interact: interactive,
 	}
 	os.Exit(run(e, os.Args[1:]))
@@ -193,7 +201,7 @@ func run(e env, args []string) int {
 		return exitError
 	}
 	switch args[0] {
-	case "plan", "up", "refresh", "down", "destroy", "status", "console", "exec":
+	case "plan", "up", "refresh", "down", "destroy", "status", "ps", "console", "exec":
 		return cmdSpec(e, args[0], args[1:])
 	case "check":
 		return cmdCheck(e)
@@ -223,7 +231,7 @@ func cmdSpec(e env, name string, args []string) int {
 		// for up serves for it.
 		yes = fs.Bool("y", false, "do not ask before destroying data")
 	}
-	if name == "plan" || name == "status" {
+	if name == "plan" || name == "status" || name == "ps" {
 		fs.BoolVar(&e.json, "json", false, "print JSON, for a program to read")
 	}
 	if name != "console" && name != "exec" {
@@ -237,8 +245,12 @@ func cmdSpec(e env, name string, args []string) int {
 		escape = fs.String("escape", "^]", "the key that detaches, as ^A or ^]")
 	}
 	user := new(string)
+	pipes, terminal := new(bool), new(bool)
 	if name == "exec" {
 		user = fs.String("u", "", "who to run as in the container: root, or a user number; default the program's user")
+		terminal = fs.Bool("t", false, "a terminal, even when this is not one")
+		pipes = fs.Bool("i", false, "pipes, even on a terminal, unless -t is given too")
+		args = podmanFlags(args)
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -254,10 +266,14 @@ func cmdSpec(e env, name string, args []string) int {
 		if fs.NArg() == 0 {
 			return e.fail(hint.New("exec takes a container name", execUsage))
 		}
+	} else if name == "ps" {
+		if fs.NArg() > 1 {
+			return e.fail(hint.New(fmt.Sprintf("ps: unexpected argument %q", fs.Arg(1)), psUsage))
+		}
 	} else if fs.NArg() > 0 {
 		return e.fail(hint.New(fmt.Sprintf("%s: unexpected argument %q", name, fs.Arg(0)), "flags go before any other argument"))
 	}
-	if name != "plan" && name != "status" && !e.root {
+	if name != "plan" && name != "status" && (name != "ps" || fs.NArg() == 1) && !e.root {
 		return e.fail(hint.New(name+" must be run as root", "run it with sudo"))
 	}
 
@@ -306,12 +322,25 @@ func cmdSpec(e env, name string, args []string) int {
 		}
 		return exitOK
 	}
+	if name == "ps" {
+		if err := cmdPs(ctx, e, cfg, fs.Arg(0)); err != nil {
+			return e.fail(err)
+		}
+		return exitOK
+	}
 	if name == "exec" {
 		argv := fs.Args()[1:]
 		if len(argv) > 0 && argv[0] == "--" {
 			argv = argv[1:]
 		}
-		code, err := cmdExec(ctx, e, cfg, fs.Arg(0), *user, argv)
+		mode := console.Auto
+		switch {
+		case *terminal:
+			mode = console.Terminal
+		case *pipes:
+			mode = console.Pipes
+		}
+		code, err := cmdExec(ctx, e, cfg, fs.Arg(0), *user, argv, mode)
 		if err != nil {
 			return e.fail(err)
 		}
@@ -955,7 +984,7 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 		}
 	}
 	for _, r := range resource.FromConfig(cfg) {
-		if !e.picked(cfg, r.Kind, r.Name) {
+		if !e.picked(cfg, r.Kind, r.Name) || e.running && r.Kind == resource.KindNetwork {
 			continue
 		}
 		st := "absent"
@@ -1009,6 +1038,9 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 				said = []string{fmt.Sprintf("%s is starting, or between a stop and its next start; if it stays so, see why with: journalctl -e -u %s", r.ID(), r.UnitName())}
 			}
 			row.Notes = said
+		}
+		if e.running && st != "active" {
+			continue
 		}
 		row.State = st
 		switch {

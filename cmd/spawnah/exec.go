@@ -24,7 +24,7 @@ import (
 	"github.com/defrostediceman/spawnah/internal/resource"
 )
 
-const execUsage = "usage: spawnah exec [-f FILE] [-u USER] CONTAINER [COMMAND [ARG...]]"
+const execUsage = "usage: spawnah exec [-f FILE] [-u USER] [-it] CONTAINER [COMMAND [ARG...]]"
 
 // execUserRe is what -u takes: root, or a user and group number inside the
 // container. A name would have to be looked up in the container's files.
@@ -38,7 +38,7 @@ var termRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
 // holds and a stop ends it too, as the user its program runs as, in its
 // program's directory and with its program's environment. With no command
 // it runs a shell. It returns the command's own exit status.
-func cmdExec(ctx context.Context, e env, cfg *config.Config, name, user string, argv []string) (int, error) {
+func cmdExec(ctx context.Context, e env, cfg *config.Config, name, user string, argv []string, mode console.Mode) (int, error) {
 	if _, ok := cfg.Containers[name]; !ok {
 		return exitError, hint.New(fmt.Sprintf("no container %q in the spec", name), "the spec's containers are: %s", containerNames(cfg))
 	}
@@ -86,22 +86,18 @@ func cmdExec(ctx context.Context, e env, cfg *config.Config, name, user string, 
 		return exitError, hint.New(fmt.Sprintf("%s's program changed while exec was starting", machine), "run it again")
 	}
 	return e.interact(append(append([]string{"nsenter"}, args...), append([]string{"--"}, argv...)...),
-		[]string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"})
+		[]string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"}, mode)
 }
 
 // containerProgram is the process ID, on the host, of a running container's
 // program: the one child of nspawn's init, which is the machine's leader.
 func (e env) containerProgram(ctx context.Context, project, name string) (string, error) {
-	machine := resource.MachineName(project, name)
-	notRunning := hint.New(fmt.Sprintf("%s is not running", machine), "start it with: spawnah up; see why it stopped with: spawnah status")
-	out, err := e.run(ctx, "machinectl", "show", machine, "--property=Leader", "--value")
-	// Numbers, and nothing else, before they go into a path.
-	n, perr := strconv.Atoi(strings.TrimSpace(string(out)))
-	if err != nil || perr != nil || n <= 0 {
-		return "", notRunning
+	notRunning := containerNotRunning(project, name)
+	leader, err := e.containerLeader(ctx, project, name)
+	if err != nil {
+		return "", err
 	}
-	leader := strconv.Itoa(n)
-	children, err := os.ReadFile(filepath.Join(e.proc, leader, "task", leader, "children"))
+	children, err := os.ReadFile(filepath.Join(e.proc, strconv.Itoa(leader), "task", strconv.Itoa(leader), "children")) //nolint:gosec // numbers only
 	if err != nil {
 		return "", notRunning
 	}
@@ -110,35 +106,93 @@ func (e env) containerProgram(ctx context.Context, project, name string) (string
 		// Between the program's end and the unit's: being restarted.
 		return "", notRunning
 	}
-	n, err = strconv.Atoi(string(fields[0]))
+	n, err := strconv.Atoi(string(fields[0]))
 	if err != nil || n <= 0 {
 		return "", notRunning
 	}
-	pid := strconv.Itoa(n)
 	// And it is still that child, in the container's unit.
-	status, err := os.ReadFile(filepath.Join(e.proc, pid, "status"))
-	if err != nil || !bytes.Contains(append([]byte("\n"), status...), []byte("\nPPid:\t"+leader+"\n")) {
+	status, err := os.ReadFile(filepath.Join(e.proc, strconv.Itoa(n), "status"))
+	if err != nil || !bytes.Contains(append([]byte("\n"), status...), []byte("\nPPid:\t"+strconv.Itoa(leader)+"\n")) {
 		return "", notRunning
 	}
-	cgroup, err := os.ReadFile(filepath.Join(e.proc, pid, "cgroup"))
-	if err != nil || !bytes.Contains(cgroup, []byte("/"+resource.UnitName(project, resource.KindContainer, name)+"/")) &&
-		!bytes.HasSuffix(bytes.TrimSpace(cgroup), []byte("/"+resource.UnitName(project, resource.KindContainer, name))) {
+	if _, ok := e.unitCgroup(n, project, name); !ok {
 		return "", notRunning
 	}
-	return pid, nil
+	return strconv.Itoa(n), nil
+}
+
+// containerLeader is the process ID, on the host, of a running container's
+// init, nspawn's, which is PID 1 in it.
+func (e env) containerLeader(ctx context.Context, project, name string) (int, error) {
+	out, err := e.run(ctx, "machinectl", "show", resource.MachineName(project, name), "--property=Leader", "--value")
+	// Numbers, and nothing else, before they go into a path.
+	n, perr := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil || perr != nil || n <= 0 {
+		return 0, containerNotRunning(project, name)
+	}
+	return n, nil
+}
+
+func containerNotRunning(project, name string) error {
+	return hint.New(fmt.Sprintf("%s is not running", resource.MachineName(project, name)),
+		"start it with: spawnah up; see why it stopped with: spawnah status")
+}
+
+// unitCgroup is the control group of process pid, as its path under the
+// cgroup root, if it is one of the container's unit's.
+func (e env) unitCgroup(pid int, project, name string) (string, bool) {
+	cgroup, err := os.ReadFile(filepath.Join(e.proc, strconv.Itoa(pid), "cgroup")) //nolint:gosec // a number
+	if err != nil {
+		return "", false
+	}
+	unitName := "/" + resource.UnitName(project, resource.KindContainer, name)
+	for _, line := range strings.Split(string(cgroup), "\n") {
+		path, ok := strings.CutPrefix(line, "0::")
+		if ok && path == filepath.Clean(path) && strings.HasPrefix(path, "/") &&
+			(strings.Contains(path, unitName+"/") || strings.HasSuffix(path, unitName)) {
+			return path, true
+		}
+	}
+	return "", false
 }
 
 // interactive runs a command for the one at this terminal, without handing
 // it the terminal: see console.Run. No core is dumped: nsenter passes on a
 // crash of what it ran by crashing too, and it has the container's
 // environment in its memory.
-func interactive(argv, environ []string) (int, error) {
+func interactive(argv, environ []string, mode console.Mode) (int, error) {
 	_ = unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{})
-	code, err := console.Run(argv, environ, os.Stdin, os.Stdout)
+	code, err := console.Run(argv, environ, os.Stdin, os.Stdout, mode)
 	if errors.Is(err, exec.ErrNotFound) {
 		return exitError, hint.Wrap(err, "nsenter comes with util-linux")
 	}
 	return code, err
+}
+
+// podmanFlags splits podman's -it and -ti into -i -t, which the flag
+// package takes one at a time, before the container's name only: what comes
+// after is the command's.
+func podmanFlags(args []string) []string {
+	out := make([]string, 0, len(args)+1)
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-it" || a == "-ti":
+			out = append(out, "-i", "-t")
+			continue
+		case a == "-f" || a == "-u":
+			out = append(out, a)
+			if i+1 < len(args) {
+				i++
+				out = append(out, args[i])
+			}
+			continue
+		case a == "--" || !strings.HasPrefix(a, "-"):
+			return append(out, args[i:]...)
+		}
+		out = append(out, a)
+	}
+	return out
 }
 
 func containerNames(cfg *config.Config) string {

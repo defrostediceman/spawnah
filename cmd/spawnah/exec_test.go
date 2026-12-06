@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/defrostediceman/spawnah/internal/console"
 )
 
 func TestExec(t *testing.T) {
@@ -40,8 +42,9 @@ func TestExec(t *testing.T) {
 	write("102/status", "Name:\tcaddy\nPPid:\t100\nUid:\t0\n")
 	write("102/cgroup", "0::/system.slice/spawnah-lab-ct-web.service/payload\n")
 	var gotArgs, gotEnv []string
-	f.env.interact = func(args, environ []string) (int, error) {
-		gotArgs, gotEnv = args, environ
+	var gotMode console.Mode
+	f.env.interact = func(args, environ []string, mode console.Mode) (int, error) {
+		gotArgs, gotEnv, gotMode = args, environ, mode
 		return 3, nil
 	}
 	exec := func(args ...string) (int, string) {
@@ -77,8 +80,27 @@ func TestExec(t *testing.T) {
 		t.Errorf("args = %s", got)
 	}
 	exec("-u", "1000", "web", "id", "-u")
-	if got := strings.Join(gotArgs, " "); !strings.HasSuffix(got, "--setuid=1000 --setgid=1000 -- id -u") {
-		t.Errorf("args = %s", got)
+	if got := strings.Join(gotArgs, " "); !strings.HasSuffix(got, "--setuid=1000 --setgid=1000 -- id -u") || gotMode != console.Auto {
+		t.Errorf("args = %s, mode %d", got, gotMode)
+	}
+	// podman's -it, -i and -t; after the name, they are the command's.
+	for _, c := range []struct {
+		args []string
+		mode console.Mode
+		tail string
+	}{
+		{[]string{"-it", "web", "sh"}, console.Terminal, "-- sh"},
+		{[]string{"-ti", "-u", "root", "web"}, console.Terminal, "--setgid=0 -- /bin/sh -c TERM=xterm exec /bin/sh"},
+		{[]string{"-i", "web", "cat"}, console.Pipes, "-- cat"},
+		{[]string{"-t", "web", "top"}, console.Terminal, "-- top"},
+		{[]string{"-i", "-t", "web"}, console.Terminal, "-- /bin/sh -c TERM=xterm exec /bin/sh"},
+		{[]string{"web", "ls", "-it"}, console.Auto, "-- ls -it"},
+		{[]string{"-u", "1000", "web", "--", "grep", "-ti", "x"}, console.Auto, "-- grep -ti x"},
+	} {
+		exec(c.args...)
+		if got := strings.Join(gotArgs, " "); !strings.HasSuffix(got, c.tail) || gotMode != c.mode {
+			t.Errorf("%q: args = %s, mode %d", c.args, got, gotMode)
+		}
 	}
 
 	for _, c := range []struct {
