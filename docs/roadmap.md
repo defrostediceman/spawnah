@@ -73,6 +73,7 @@ From the same operators, once their runners were on spawnah.
 | Forwarding without masquerade | Built. `network.NAME.mode = "routed"`: guests keep their own addresses and the outside reaches them |
 | BIOS guests | Built. `vm.NAME.firmware = "bios"`. A fedora-bootc 45 disk boots with it, with its credentials and its TPM |
 | A start order between VMs | Built. `vm.NAME.depends_on` orders the VMs' units |
+| Several network cards per VM | Built. Up to four of the spec's networks and a host bridge. vmspawn makes the first card; the others are asked of QEMU through `SYSTEMD_VMSPAWN_QEMU_EXTRA` |
 | A VM's console kept on the host | Built. `vm.NAME.log_console` copies it to the journal under the VM's unit, so a boot that failed can be read after the VM has cycled |
 
 ### Later
@@ -81,7 +82,6 @@ In scope, not needed yet.
 
 | Item | Note |
 |---|---|
-| Several networks per VM | vmspawn makes one tap per VM today |
 | DHCP classless static routes | A VM has one network card, and a network with a way out already gives it a default route through the host, so there is nothing yet for such a route to add |
 | Reattaching a VM when the host's bridge is made again | Binding the VM's unit to the bridge's device unit would restart it; untested |
 | A limit on how much an ephemeral VM may write | Its throwaway layer grows with the guest's writes, up to the disk's size |

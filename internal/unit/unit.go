@@ -146,17 +146,40 @@ func vmService(r resource.Resource, o Options) string {
 	if v.MAC != "" {
 		mac = "Environment=SYSTEMD_VMSPAWN_NETWORK_MAC=" + v.MAC + "\n"
 	}
-	if v.Network != "" {
-		netUnit := resource.UnitName(r.Project, resource.KindNetwork, v.Network)
-		deps = fmt.Sprintf("Requires=%s\nAfter=%s\n", netUnit, netUnit)
+	// Every card but the first is one QEMU is asked for outright, with a tap
+	// of a name spawnah chose: vmspawn makes one card and no more.
+	var extra []string
+	hostBridge := v.HostBridge != ""
+	for _, name := range append([]string{v.Network}, nicNetworks(v.NICs)...) {
+		if name == "" {
+			continue
+		}
+		netUnit := resource.UnitName(r.Project, resource.KindNetwork, name)
+		deps += fmt.Sprintf("Requires=%s\nAfter=%s\n", netUnit, netUnit)
+	}
+	for i, n := range v.NICs {
+		id := fmt.Sprintf("nic%d", i+1)
+		extra = append(extra, "-netdev", "tap,id="+id+",ifname="+n.Tap+",script=no,downscript=no",
+			"-device", "virtio-net-pci,netdev="+id+",mac="+n.MAC)
+		to := n.Bridge
+		if n.HostBridge != "" {
+			to, hostBridge = n.HostBridge, true
+		}
+		attach += "ExecStartPost=" + quoteArgs(o.Bin, "internal", "tap-attach",
+			"--tap", n.Tap, "--bridge", to, "--timeout", "30s") + "\n"
+	}
+	if len(extra) > 0 {
+		mac += "Environment=\"SYSTEMD_VMSPAWN_QEMU_EXTRA=" + strings.Join(extra, " ") + "\"\n"
 	}
 	bridge := v.Bridge
 	if v.HostBridge != "" {
+		bridge = v.HostBridge
+	}
+	if hostBridge {
 		// The bridge is the host's to make, whatever makes it. This waits
 		// for the host's network to have been set up, and the attach waits
 		// a while longer for a bridge that something makes later still.
-		deps = "After=network-online.target\nWants=network-online.target\n"
-		bridge = v.HostBridge
+		deps += "After=network-online.target\nWants=network-online.target\n"
 	}
 	// Order only: a VM that is stopped by hand is not started again because
 	// another that names it is, and one that fails does not keep the rest
@@ -166,8 +189,10 @@ func vmService(r resource.Resource, o Options) string {
 	for _, dep := range v.DependsOn {
 		deps += "After=" + resource.UnitName(r.Project, resource.KindVM, dep) + "\n"
 	}
+	// The first card's last: for a VM whose starts are slowed it is the one
+	// that says the VM is attached.
 	if bridge != "" {
-		attach = "ExecStartPost=" + quoteArgs(o.Bin, "internal", "tap-attach",
+		attach += "ExecStartPost=" + quoteArgs(o.Bin, "internal", "tap-attach",
 			"--tap", TapName(v.Machine), "--bridge", bridge, "--timeout", "30s") + "\n"
 	}
 
@@ -263,6 +288,17 @@ WantedBy=multi-user.target
 		quoteArgs(stop...),
 		restart,
 		metadata(r))
+}
+
+// nicNetworks are the spec's networks the cards are on.
+func nicNetworks(nics []resource.NIC) []string {
+	var out []string
+	for _, n := range nics {
+		if n.Network != "" {
+			out = append(out, n.Network)
+		}
+	}
+	return out
 }
 
 // TapName is the interface systemd-vmspawn creates for --network-tap.

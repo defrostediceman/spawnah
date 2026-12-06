@@ -37,6 +37,10 @@ Checked by hand on Fedora 45, systemd 262.1, bootc 1.17.1, with `quay.io/fedora/
 
 - With `RuntimeDirectory=` on its unit, vmspawn takes `$RUNTIME_DIRECTORY` as the parent of its own runtime directory and puts its control socket in `<machine>/control` under it instead of under `/run/systemd/vmspawn`. spawnah clears the variable before starting vmspawn, so the socket stays where the power-off expects it, except for an ephemeral VM (below).
 
+## Several network cards
+
+- vmspawn makes one tap for `--network-tap`. `SYSTEMD_VMSPAWN_QEMU_EXTRA` is split like a shell command line and added to QEMU's: `-netdev tap,id=N,ifname=TAP,script=no,downscript=no -device virtio-net-pci,netdev=N,mac=MAC` gives a further card whose tap QEMU makes, down and with no master, and removes when it exits. A fedora-bootc 45 guest brings each card up with DHCP; it names the extra cards `enp0sN` and vmspawn's `enp2s0`.
+
 ## Secure Boot
 
 - `--secure-boot=yes` alone only selects firmware capable of Secure Boot. With no keys enrolled the guest boots in setup mode (`Secure Boot: disabled (setup)`), enforcing nothing.

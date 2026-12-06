@@ -152,11 +152,11 @@ run VMs.
 | `vm.NAME.cpus` | `1` | |
 | `vm.NAME.memory` | `2G` | At least 256M |
 | `vm.NAME.disk` | `10G` | At least 4G |
-| `vm.NAME.bridge` | none | A bridge the host already has, instead of `networks`. See networks, below |
-| `vm.NAME.networks` | none | At most one network from the spec |
+| `vm.NAME.bridge` | none | A bridge the host already has. See networks, below |
+| `vm.NAME.networks` | none | Up to four networks from the spec, a network card on each. See several network cards, below |
 | `vm.NAME.depends_on` | none | VMs of the spec whose units start before this one's, at boot and at `up`, and stop after it when the host shuts down. It orders the units only: it does not wait for a guest to be ready, or start a VM that was stopped by hand. A VM waits while one it names is still starting, which for one whose starts are slowed can be minutes, and starts whether or not that one then fails. Changing the list restarts the VM |
-| `vm.NAME.mac` | derived from the names | The network card's MAC address. The same on every start either way |
-| `vm.NAME.ip` | from the pool | An address on the VM's network that is kept for it. Not with `bridge` |
+| `vm.NAME.mac` | derived from the names | The first network card's MAC address. The same on every start either way |
+| `vm.NAME.ip` | from the pool | An address on the VM's first network that is kept for it. Not for a VM whose only card is on `bridge` |
 | `vm.NAME.log_console` | `false` | Keep what the VM prints on its console in the host's journal. See the console, above |
 | `vm.NAME.tpm` | `false` | A virtual TPM whose state is kept with the disk |
 | `vm.NAME.firmware` | `uefi` | `uefi` or `bios`. A BIOS has no Secure Boot. Changing it restarts the VM on the disk it has, so the image must boot either way: a stock fedora-bootc disk does |
@@ -241,6 +241,31 @@ bridge = "br0"
 - The VM's MAC address is the same on every start, so an address can be
   reserved for it where that network's addresses come from. `status` shows
   it, and `mac` sets it. Left to spawnah it differs from host to host.
+
+### Several network cards
+
+A VM has a network card on each network in `networks`, in the order given,
+and one more on `bridge` if it names one:
+
+```toml
+[vm.db]
+image    = "quay.io/fedora/fedora-bootc:45"
+networks = ["lan", "storage"]
+bridge   = "br0"
+ip       = "10.50.0.20"   # on lan, the first
+```
+
+- `mac` and `ip` are the first card's. Each other card has a MAC address
+  derived from the names, the same on every start, and takes an address
+  from its network's pool. `status` shows the first card's address.
+- The guest names its cards by where they sit on its bus, not by the order
+  above: tell them apart by MAC address.
+- Each network with a way out gives the guest a default route, so a VM on
+  two `nat` networks has two. Make the second network `isolated` when it is
+  only for reaching other VMs.
+- Adding or taking away a card restarts the VM. The first card is made by
+  `systemd-vmspawn` and the others are asked of QEMU directly, which is why
+  the first is the only one whose address can be set.
 
 ## Images
 

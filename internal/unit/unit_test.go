@@ -215,6 +215,42 @@ func TestBIOSUnit(t *testing.T) {
 	}
 }
 
+func TestSeveralCardsUnit(t *testing.T) {
+	base := "project = \"lab\"\n[network.lan]\nsubnet = \"10.9.0.0/24\"\n[network.san]\nsubnet = \"10.8.0.0/24\"\n"
+	parse := func(vm string) resource.Resource {
+		t.Helper()
+		c, err := config.Parse(base+"[vm.a]\nimage = \"os:1\"\n"+vm, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		rs := resource.FromConfig(c)
+		return rs[len(rs)-1]
+	}
+	one := parse("networks = [\"lan\"]\n")
+	r := parse("networks = [\"lan\", \"san\"]\nbridge = \"br0\"\n")
+	// The first card is what it was with one.
+	if r.VM.Network != "lan" || r.VM.MAC != one.VM.MAC || r.VM.HostBridge != "" || len(r.VM.NICs) != 2 {
+		t.Fatalf("vm = %+v", r.VM)
+	}
+	san, br := r.VM.NICs[0], r.VM.NICs[1]
+	if len(san.Tap) > 15 || len(br.Tap) > 15 || san.Tap == br.Tap {
+		t.Errorf("taps %q and %q", san.Tap, br.Tap)
+	}
+	content := Render(r, opts(t)).Content
+	wantAll(t, "several cards", content,
+		"Requires=spawnah-lab-net-lan.service\nAfter=spawnah-lab-net-lan.service\nRequires=spawnah-lab-net-san.service\nAfter=spawnah-lab-net-san.service\nAfter=network-online.target\nWants=network-online.target\n",
+		"Environment=SYSTEMD_VMSPAWN_NETWORK_MAC="+r.VM.MAC+"\n",
+		"Environment=\"SYSTEMD_VMSPAWN_QEMU_EXTRA=-netdev tap,id=nic1,ifname="+san.Tap+",script=no,downscript=no -device virtio-net-pci,netdev=nic1,mac="+san.MAC+
+			" -netdev tap,id=nic2,ifname="+br.Tap+",script=no,downscript=no -device virtio-net-pci,netdev=nic2,mac="+br.MAC+"\"\n",
+		"ExecStartPost=/usr/local/bin/spawnah internal tap-attach --tap "+san.Tap+" --bridge "+san.Bridge+" --timeout 30s\n"+
+			"ExecStartPost=/usr/local/bin/spawnah internal tap-attach --tap "+br.Tap+" --bridge br0 --timeout 30s\n"+
+			"ExecStartPost=/usr/local/bin/spawnah internal tap-attach --tap vt-lab-a --bridge "+r.VM.Bridge+" --timeout 30s\n")
+	// A VM with one card is what it was before a VM could have more.
+	if strings.Contains(Render(one, opts(t)).Content, "QEMU_EXTRA") || strings.Contains(one.SpecJSON(), "nics") {
+		t.Error("a VM with one card has something of several")
+	}
+}
+
 // Every unit must be readable back by discovery.
 func TestMetadataRoundTrip(t *testing.T) {
 	rs, o := resources(t), opts(t)
