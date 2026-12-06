@@ -21,10 +21,13 @@ var ErrNotRunning = errors.New("no console: the VM is not running")
 // client's own choosing, for a terminal that keeps the usual one to itself.
 func ParseKey(s string) (byte, error) {
 	if len(s) == 2 && s[0] == '^' {
-		c := s[1] &^ 0x20 // ^a is ^A
+		c := s[1]
+		if c >= 'a' && c <= 'z' {
+			c -= 0x20 // ^a is ^A
+		}
 		switch {
-		case c == 'M', c == 'J', c == '[':
-			return 0, fmt.Errorf("%s is a key the guest needs: Enter or Escape", s)
+		case c == 'M', c == 'J', c == '[', c == 'I', c == 'H':
+			return 0, fmt.Errorf("%s is a key the guest needs: Enter, Escape, Tab or Backspace", s)
 		case c >= 'A' && c <= '_':
 			return c & 0x1f, nil
 		}

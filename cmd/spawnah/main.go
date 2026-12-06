@@ -64,7 +64,7 @@ Commands:
   destroy   Remove everything in the spec's project, disks included
   status    Show the spec's resources, their state and addresses
   console   Attach this terminal to a VM's console:
-            spawnah console [-f FILE] [--escape ^A] VM
+            spawnah console [-f FILE] [--escape '^A'] VM
   images    List the disks built from images and kept for making VMs;
             "spawnah images prune" removes those no VM was made from,
             "spawnah images rm DISK..." the ones named
@@ -210,7 +210,7 @@ func cmdSpec(e env, name string, args []string) int {
 	}
 	if name == "console" {
 		if fs.NArg() != 1 {
-			return e.fail(hint.New("console takes one VM name", "usage: spawnah console [-f FILE] [--escape ^A] VM"))
+			return e.fail(hint.New("console takes one VM name", "usage: spawnah console [-f FILE] [--escape '^A'] VM"))
 		}
 	} else if fs.NArg() > 0 {
 		return e.fail(hint.New(fmt.Sprintf("%s: unexpected argument %q", name, fs.Arg(0)), "flags go before any other argument"))

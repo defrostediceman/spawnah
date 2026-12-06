@@ -226,7 +226,7 @@ func TestParseKey(t *testing.T) {
 			t.Errorf("ParseKey(%q) = %#x, %v; want %#x", in, got, err, want)
 		}
 	}
-	for _, in := range []string{"", "A", "^", "^AB", "^M", "^j", "^[", "^1", "^@"} {
+	for _, in := range []string{"", "A", "^", "^AB", "^M", "^j", "^[", "^i", "^H", "^1", "^@", "^}", "^~"} {
 		if got, err := ParseKey(in); err == nil {
 			t.Errorf("ParseKey(%q) = %#x; want an error", in, got)
 		}
