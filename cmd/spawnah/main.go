@@ -65,6 +65,8 @@ Commands:
   status    Show the spec's resources, their state and addresses
   console   Attach this terminal to a VM's console:
             spawnah console [-f FILE] [--escape '^A'] VM
+  exec      Run a command, or a shell, in a running container:
+            spawnah exec [-f FILE] [-u USER] CONTAINER [COMMAND [ARG...]]
   images    List the disks built from images and kept for making VMs;
             "spawnah images prune" removes those no VM was made from,
             "spawnah images rm DISK..." the ones named
@@ -128,6 +130,11 @@ type env struct {
 	// now.
 	digest func(ctx context.Context, image, authFile string) (string, error)
 	root   bool
+	// proc is where the processes are, /proc outside tests.
+	proc string
+	// interact runs a command for the one at this terminal, in the
+	// environment given, and returns its exit status.
+	interact func(args, environ []string) (int, error)
 	// verbose adds a failed command's own output to the error.
 	verbose bool
 }
@@ -174,6 +181,8 @@ func main() {
 		checkBin: rootOwned,
 		digest:   lookUp,
 		root:     os.Geteuid() == 0,
+		proc:     "/proc",
+		interact: interactive,
 	}
 	os.Exit(run(e, os.Args[1:]))
 }
@@ -184,7 +193,7 @@ func run(e env, args []string) int {
 		return exitError
 	}
 	switch args[0] {
-	case "plan", "up", "refresh", "down", "destroy", "status", "console":
+	case "plan", "up", "refresh", "down", "destroy", "status", "console", "exec":
 		return cmdSpec(e, args[0], args[1:])
 	case "check":
 		return cmdCheck(e)
@@ -217,7 +226,7 @@ func cmdSpec(e env, name string, args []string) int {
 	if name == "plan" || name == "status" {
 		fs.BoolVar(&e.json, "json", false, "print JSON, for a program to read")
 	}
-	if name != "console" {
+	if name != "console" && name != "exec" {
 		fs.Var((*names)(&e.selector), "l", "only the VMs with this label, as key=value; may be given more than once")
 	}
 	if name == "plan" || name == "up" {
@@ -226,6 +235,10 @@ func cmdSpec(e env, name string, args []string) int {
 	escape := new(string)
 	if name == "console" {
 		escape = fs.String("escape", "^]", "the key that detaches, as ^A or ^]")
+	}
+	user := new(string)
+	if name == "exec" {
+		user = fs.String("u", "", "who to run as in the container: root, or a user number; default the program's user")
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -236,6 +249,10 @@ func cmdSpec(e env, name string, args []string) int {
 	if name == "console" {
 		if fs.NArg() != 1 {
 			return e.fail(hint.New("console takes one VM name", "usage: spawnah console [-f FILE] [--escape '^A'] VM"))
+		}
+	} else if name == "exec" {
+		if fs.NArg() == 0 {
+			return e.fail(hint.New("exec takes a container name", execUsage))
 		}
 	} else if fs.NArg() > 0 {
 		return e.fail(hint.New(fmt.Sprintf("%s: unexpected argument %q", name, fs.Arg(0)), "flags go before any other argument"))
@@ -288,6 +305,17 @@ func cmdSpec(e env, name string, args []string) int {
 			return e.fail(err)
 		}
 		return exitOK
+	}
+	if name == "exec" {
+		argv := fs.Args()[1:]
+		if len(argv) > 0 && argv[0] == "--" {
+			argv = argv[1:]
+		}
+		code, err := cmdExec(ctx, e, cfg, fs.Arg(0), *user, argv)
+		if err != nil {
+			return e.fail(err)
+		}
+		return code
 	}
 	// One command at a time changes a project. Two would each act on a plan
 	// the other has since made untrue: a refresh that took minutes to build
