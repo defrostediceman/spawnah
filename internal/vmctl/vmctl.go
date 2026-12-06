@@ -87,9 +87,19 @@ func PowerOff(ctx context.Context, machine string, runtimeDirs ...string) error 
 	if err := call(ctx, socket, "io.systemd.MachineInstance.PowerOff"); err != nil {
 		return err
 	}
+	// A guest still in its firmware or early in its boot has nothing yet
+	// that hears the request, and does not hear it later: it is asked
+	// again until it goes.
+	again := time.Now().Add(Again)
 	for {
 		if _, err := os.Stat(socket); errors.Is(err, os.ErrNotExist) {
 			return nil
+		}
+		if time.Now().After(again) {
+			// The socket goes with the VM, so a call that fails is most
+			// often one made as it went.
+			_ = call(ctx, socket, "io.systemd.MachineInstance.PowerOff")
+			again = time.Now().Add(Again)
 		}
 		select {
 		case <-ctx.Done():
@@ -98,3 +108,6 @@ func PowerOff(ctx context.Context, machine string, runtimeDirs ...string) error 
 		}
 	}
 }
+
+// Again is how long PowerOff waits before asking a guest again.
+var Again = 5 * time.Second
