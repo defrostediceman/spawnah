@@ -87,7 +87,7 @@ func TestAttachSeesScrollbackAndTypes(t *testing.T) {
 	defer typist.Close()
 	out := &syncBuffer{}
 	attached := make(chan error, 1)
-	go func() { attached <- Attach(socket, in, out) }()
+	go func() { attached <- Attach(socket, in, out, Detach) }()
 
 	waitFor(t, out, "booted") // printed before this client attached
 	if _, err := typist.Write([]byte("hello\n")); err != nil {
@@ -112,7 +112,7 @@ func TestAttachSeesScrollbackAndTypes(t *testing.T) {
 	again := &syncBuffer{}
 	in2, typist2, _ := os.Pipe()
 	defer typist2.Close()
-	go func() { _ = Attach(socket, in2, again) }()
+	go func() { _ = Attach(socket, in2, again, Detach) }()
 	waitFor(t, again, "got:hello")
 	if strings.Contains(again.String(), "tial") {
 		t.Errorf("input after the detach key reached the VM:\n%s", again.String())
@@ -142,7 +142,7 @@ func TestExitCodeAndClientNotice(t *testing.T) {
 	defer typist.Close()
 	out := &syncBuffer{}
 	attached := make(chan error, 1)
-	go func() { attached <- Attach(socket, in, out) }()
+	go func() { attached <- Attach(socket, in, out, Detach) }()
 	time.Sleep(200 * time.Millisecond)
 	if _, err := typist.Write([]byte("go\n")); err != nil {
 		t.Fatal(err)
@@ -184,8 +184,54 @@ func TestCancelTerminatesCommand(t *testing.T) {
 }
 
 func TestAttachNotRunning(t *testing.T) {
-	err := Attach(filepath.Join(t.TempDir(), "console"), os.Stdin, io.Discard)
+	err := Attach(filepath.Join(t.TempDir(), "console"), os.Stdin, io.Discard, Detach)
 	if err == nil || !strings.Contains(err.Error(), "not running") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+// A client that chose its own detach key leaves with that one, and the
+// usual key neither ends its session nor reaches the VM.
+func TestAttachWithAnotherDetachKey(t *testing.T) {
+	socket, _, _ := serve(t, "stty -echo; while read line; do echo \"got:$line\"; done")
+	in, typist, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer typist.Close()
+	out := &syncBuffer{}
+	attached := make(chan error, 1)
+	go func() { attached <- Attach(socket, in, out, 0x01) }()
+
+	if _, err := typist.Write([]byte("a\x1db\n")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, out, "got:ab")
+	if _, err := typist.Write([]byte("\x01")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-attached:
+		if err != nil {
+			t.Errorf("Attach: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the chosen detach key did not end the session")
+	}
+}
+
+func TestParseKey(t *testing.T) {
+	for in, want := range map[string]byte{"^]": 0x1d, "^A": 0x01, "^a": 0x01, "^_": 0x1f} {
+		if got, err := ParseKey(in); err != nil || got != want {
+			t.Errorf("ParseKey(%q) = %#x, %v; want %#x", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "A", "^", "^AB", "^M", "^j", "^[", "^1", "^@"} {
+		if got, err := ParseKey(in); err == nil {
+			t.Errorf("ParseKey(%q) = %#x; want an error", in, got)
+		}
+	}
+	if keyName(0x1d) != "Ctrl-]" || keyName(0x01) != "Ctrl-A" {
+		t.Errorf("keyName: %s, %s", keyName(0x1d), keyName(0x01))
 	}
 }

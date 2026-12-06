@@ -63,7 +63,8 @@ Commands:
   down      Stop everything in the spec's project, keeping disks
   destroy   Remove everything in the spec's project, disks included
   status    Show the spec's resources, their state and addresses
-  console   Attach this terminal to a VM's console: spawnah console [-f FILE] VM
+  console   Attach this terminal to a VM's console:
+            spawnah console [-f FILE] [--escape ^A] VM
   images    List the disks built from images and kept for making VMs;
             "spawnah images prune" removes those no VM was made from,
             "spawnah images rm DISK..." the ones named
@@ -197,6 +198,10 @@ func cmdSpec(e env, name string, args []string) int {
 		// for up serves for it.
 		yes = fs.Bool("y", false, "do not ask before destroying data")
 	}
+	escape := new(string)
+	if name == "console" {
+		escape = fs.String("escape", "^]", "the key that detaches, as ^A or ^]")
+	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return exitOK
@@ -205,7 +210,7 @@ func cmdSpec(e env, name string, args []string) int {
 	}
 	if name == "console" {
 		if fs.NArg() != 1 {
-			return e.fail(hint.New("console takes one VM name", "usage: spawnah console [-f FILE] VM"))
+			return e.fail(hint.New("console takes one VM name", "usage: spawnah console [-f FILE] [--escape ^A] VM"))
 		}
 	} else if fs.NArg() > 0 {
 		return e.fail(hint.New(fmt.Sprintf("%s: unexpected argument %q", name, fs.Arg(0)), "flags go before any other argument"))
@@ -251,7 +256,7 @@ func cmdSpec(e env, name string, args []string) int {
 		}
 	}
 	if name == "console" {
-		if err := cmdConsole(e, cfg, fs.Arg(0)); err != nil {
+		if err := cmdConsole(e, cfg, fs.Arg(0), *escape); err != nil {
 			return e.fail(err)
 		}
 		return exitOK
@@ -721,7 +726,11 @@ func specError(file string, err error) error {
 }
 
 // cmdConsole attaches the terminal to a VM's console until it is detached.
-func cmdConsole(e env, cfg *config.Config, vm string) error {
+func cmdConsole(e env, cfg *config.Config, vm, escape string) error {
+	detach, err := console.ParseKey(escape)
+	if err != nil {
+		return hint.Wrap(fmt.Errorf("--escape: %w", err), "the default is ^]; inside screen or tmux, pick a key they do not use")
+	}
 	if _, ok := cfg.VMs[vm]; !ok {
 		return hint.New(fmt.Sprintf("no VM %q in the spec", vm), "the spec's VMs are: %s", strings.Join(vmNames(cfg), ", "))
 	}
@@ -729,7 +738,7 @@ func cmdConsole(e env, cfg *config.Config, vm string) error {
 	if !ok {
 		return hint.New("console needs a terminal or a file as its input", "run it from a terminal")
 	}
-	err := console.Attach(console.SocketPath(resource.MachineName(cfg.Project, vm)), in, e.stdout)
+	err = console.Attach(console.SocketPath(resource.MachineName(cfg.Project, vm)), in, e.stdout, detach)
 	if errors.Is(err, console.ErrNotRunning) {
 		return hint.Wrap(err, "start it with: spawnah up")
 	}
