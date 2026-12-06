@@ -640,14 +640,27 @@ var errNotConfirmed = hint.New("nothing was changed: this plan destroys data and
 
 // confirm asks before a plan that destroys data, unless -y was given.
 func confirm(e env, actions []plan.Action, yes bool) bool {
-	destructive := false
+	var losing []string
 	for _, a := range actions {
-		destructive = destructive || a.Destructive()
+		if a.Destructive() {
+			losing = append(losing, a.ID())
+		}
 	}
-	if !destructive || yes {
+	if len(losing) == 0 {
 		return true
 	}
-	fmt.Fprint(e.stdout, "\nThis destroys data. Type \"yes\" to continue: ")
+	// How many, and which, is said either way: a spec that lost most of its
+	// VMs to a bad edit makes a plan that looks like any other.
+	what := fmt.Sprintf("the disks of %d VMs", len(losing))
+	if len(losing) == 1 {
+		what = "the disk of 1 VM"
+	}
+	what += " (" + strings.Join(losing, ", ") + ")"
+	if yes {
+		fmt.Fprintf(e.stdout, "\nThis destroys %s, and -y was given.\n", what)
+		return true
+	}
+	fmt.Fprintf(e.stdout, "\nThis destroys %s. Type \"yes\" to continue: ", what)
 	line, _ := bufio.NewReader(e.stdin).ReadString('\n')
 	return strings.TrimSpace(line) == "yes"
 }
