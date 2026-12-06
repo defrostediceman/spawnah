@@ -78,6 +78,7 @@ From the same operators, once their runners were on spawnah.
 | When a VM is started again | Built. `vm.NAME.restart`: `on-failure`, `always` or `never` |
 | A VM from a disk built elsewhere | Built. `vm.NAME.disk_from` copies a raw or qcow2 file to be the VM's disk, for VMs moved from libvirt |
 | Containers under `systemd-nspawn` | Built, first cut. `container.NAME` runs one program from a root directory already on the host, on the host's network, with binds mapped and not chowned |
+| Containers on the spec's networks | Built. A network namespace per container, made before it starts: a veth on each network's bridge, addressed from the network's DHCP server and held by its firewall as a VM's card is |
 | A VM that is only started by hand | Built. `vm.NAME.autostart = false` |
 | A VM's console kept on the host | Built. `vm.NAME.log_console` copies it to the journal under the VM's unit, so a boot that failed can be read after the VM has cycled |
 
@@ -91,7 +92,7 @@ In scope, not needed yet.
 | Reattaching a VM when the host's bridge is made again | Binding the VM's unit to the bridge's device unit would restart it; untested |
 | A limit on how much an ephemeral VM may write | Its throwaway layer grows with the guest's writes, up to the disk's size |
 | Ephemeral VMs sharing one disk instead of a copy each | vmspawn allows it; needs base-disk pruning to know about them first |
-| Containers on the spec's networks, GPUs and seccomp changes | After containers on the host's network |
+| Containers on the host's bridges and NICs (bridge, macvlan, ipvlan, a whole NIC), GPUs and seccomp changes | After containers on the spec's networks |
 | Networks rendered as systemd-networkd files | An alternative to the built-in netlink path, for hosts that already run networkd. Netlink stays the default |
 | Units generated at boot from a spec shipped in the host image | For image-based hosts. A generator cannot build disks, so that work would move into the units |
 

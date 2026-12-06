@@ -36,6 +36,9 @@ token = "token"
 		t.Fatal(err)
 	}
 	ct := c.Containers["mqtt"]
+	if ct.MAC != "" || len(ct.ExtraMACs) != 0 {
+		t.Errorf("a container on the host's network has addresses: %+v", ct)
+	}
 	if ct.Root != filepath.Join(dir, "roots/mqtt") || ct.Restart != "" || !ct.Starts() ||
 		ct.Binds[0] != filepath.Join(dir, "conf/m.conf")+":/etc/m.conf:ro" || ct.Binds[1] != "/var/lib/mqtt:/data" ||
 		ct.Credentials["token"] != filepath.Join(dir, "token") {
@@ -62,8 +65,33 @@ token = "token"
 		base + "depends_on = [\"a\"]\n":                              "container.a: depends_on names itself",
 		base + "env = { \"A-B\" = \"x\" }\n":                         "env.A-B",
 		base + "[vm.a]\nimage = \"x\"\n":                             "vm.a has the name",
+		base + "networks = [\"nope\"]\n":                             `"nope" is not a defined network`,
+		base + "ip = \"10.0.0.9\"\n":                                 "on none of the spec's networks",
+		base + "mac = \"02:00:00:00:00:01\"\n":                       "on none of the spec's networks",
 	} {
 		if _, err := Parse(in, dir); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: err = %v; want %q", in, err, want)
+		}
+	}
+}
+
+func TestContainerNetworks(t *testing.T) {
+	nets := "project = \"lab\"\n[network.lan]\nsubnet = \"10.9.0.0/24\"\n[network.san]\nsubnet = \"10.8.0.0/24\"\n"
+	c, err := Parse(nets+"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nnetworks = [\"lan\", \"san\"]\nip = \"10.9.0.7\"\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ct := c.Containers["a"]
+	if ct.MAC == "" || len(ct.ExtraMACs) != 1 || ct.ExtraMACs[0] == ct.MAC || ct.IP != "10.9.0.7" {
+		t.Errorf("container = %+v", ct)
+	}
+	for in, want := range map[string]string{
+		"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nnetworks = [\"lan\"]\nip = \"10.8.0.7\"\n": "outside network lan",
+		"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nnetworks = [\"lan\"]\nip = \"10.9.0.7\"\n" +
+			"[vm.b]\nimage = \"x\"\nnetworks = [\"lan\"]\nip = \"10.9.0.7\"\n": "ip 10.9.0.7 is also",
+		"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nnetworks = [\"lan\", \"lan\"]\n": `"lan" listed twice`,
+	} {
+		if _, err := Parse(nets+in, t.TempDir()); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: err = %v; want %q", in, err, want)
 		}
 	}

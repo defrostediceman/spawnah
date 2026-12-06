@@ -53,6 +53,15 @@ type Container struct {
 	Autostart *bool             `toml:"autostart"`
 	DependsOn []string          `toml:"depends_on"`
 	Labels    map[string]string `toml:"labels"`
+	// Networks are the spec's networks the container is on, an interface on
+	// each, in the order given. With none it shares the host's network.
+	Networks []string `toml:"networks"`
+	// MAC is the first interface's address; derived from the names if unset.
+	MAC string `toml:"mac"`
+	// ExtraMACs are the other interfaces' addresses, derived by Load.
+	ExtraMACs []string `toml:"-"`
+	// IP is an address reserved for it on the first network.
+	IP string `toml:"ip"`
 }
 
 var (
@@ -79,8 +88,32 @@ func printable(s string) bool {
 	return !strings.ContainsFunc(s, func(r rune) bool { return r < ' ' || r == 0x7f })
 }
 
-func (ct *Container) validate(baseDir string) []error {
-	var errs []error
+func (ct *Container) validate(nets map[string]Network, baseDir string) []error {
+	errs := checkNetworks(ct.Networks, nets)
+	if ct.MAC != "" {
+		mac, err := checkMAC(ct.MAC)
+		switch {
+		case err != nil:
+			errs = append(errs, err)
+		case len(ct.Networks) == 0:
+			errs = append(errs, errors.New("mac: the container is on none of the spec's networks"))
+		}
+		ct.MAC = mac
+	}
+	if ct.IP != "" {
+		first := ""
+		if len(ct.Networks) > 0 {
+			first = ct.Networks[0]
+		}
+		ip, err := checkIP(ct.IP, first, nets)
+		switch {
+		case err != nil:
+			errs = append(errs, err)
+		case first == "":
+			errs = append(errs, errors.New("ip: the container is on none of the spec's networks"))
+		}
+		ct.IP = ip
+	}
 	if ct.Root == "" {
 		errs = append(errs, errors.New("root is required: the directory the container runs from"))
 	} else {
