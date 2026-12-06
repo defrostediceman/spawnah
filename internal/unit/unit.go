@@ -325,7 +325,11 @@ func vmSpawnArgs(v *resource.VM, dir, volume string) []string {
 	// operator's file, on firmware that has no keys of its own. They are
 	// kept under the sum of that file, so a file with other keys in it
 	// starts new variables and the old keys do not stay in force.
+	//
+	// A BIOS has neither Secure Boot nor variables to keep.
 	switch {
+	case v.Firmware == "bios":
+		args = append(args, "--firmware=bios")
 	case v.SecureBoot && v.SecureBootVars != "":
 		args = append(args, "--secure-boot=yes", "--efi-nvram-template="+v.SecureBootVars,
 			"--efi-nvram-state="+filepath.Join(dir, OwnVars(v.SecureBootVarsSum)))
