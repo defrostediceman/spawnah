@@ -154,6 +154,7 @@ run VMs.
 | `vm.NAME.disk` | `10G` | At least 4G |
 | `vm.NAME.bridge` | none | A bridge the host already has, instead of `networks`. See networks, below |
 | `vm.NAME.networks` | none | At most one network from the spec |
+| `vm.NAME.depends_on` | none | VMs of the spec whose units start before this one's, at boot and at `up`, and stop after it when the host shuts down. It orders the units only: it does not wait for a guest to be ready, or start a VM that was stopped by hand. A VM waits while one it names is still starting, which for one whose starts are slowed can be minutes, and starts whether or not that one then fails. Changing the list restarts the VM |
 | `vm.NAME.mac` | derived from the names | The network card's MAC address. The same on every start either way |
 | `vm.NAME.ip` | from the pool | An address on the VM's network that is kept for it. Not with `bridge` |
 | `vm.NAME.log_console` | `false` | Keep what the VM prints on its console in the host's journal. See the console, above |
