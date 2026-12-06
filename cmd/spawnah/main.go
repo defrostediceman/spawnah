@@ -393,11 +393,30 @@ func cmdPlan(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 	}
 	desired, unchecked := e.resolved(ctx, cfg)
 	actions := plan.Diff(desired, existing)
+	e.noteUnrecorded(desired, existing)
 	e.render(actions, unchecked)
 	if len(actions) > 0 {
 		return exitChanges, nil
 	}
 	return exitOK, nil
+}
+
+// noteUnrecorded says which VMs a moved tag would not be seen for: a disk
+// built while the image could not be looked up has nothing on record to
+// compare with what the registry says now. Recording what podman had then
+// would not do: it can differ from the registry's for the same image, and a
+// difference reads as a move, which rebuilds the disk.
+func (e env) noteUnrecorded(desired []resource.Resource, existing []host.Existing) {
+	for _, d := range desired {
+		if d.Kind != resource.KindVM || d.ImageDigest == "" {
+			continue
+		}
+		for _, x := range existing {
+			if x.Kind == resource.KindVM && x.Name == d.Name && x.ImageDigest == "" && x.DiskHash == d.DiskHash {
+				fmt.Fprintf(e.stderr, "note: vm.%s: its disk was built while %s could not be looked up, so a moved tag is not seen until the disk is next rebuilt\n", d.Name, d.VM.Image)
+			}
+		}
+	}
 }
 
 // render prints a plan. One with nothing in it only says the host matches
@@ -519,6 +538,7 @@ func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error
 			"to remove them, run: spawnah destroy")
 	}
 	actions := plan.Diff(desired, existing)
+	e.noteUnrecorded(desired, existing)
 	e.render(actions, unchecked)
 	if len(actions) == 0 {
 		return exitOK, nil

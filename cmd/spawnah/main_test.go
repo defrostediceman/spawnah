@@ -915,8 +915,14 @@ func TestPlanSaysWhatItCouldNotCheck(t *testing.T) {
 	if code != exitOK || !strings.Contains(out, "No changes found, but 1 image(s) could not be checked") || strings.Contains(out, "matches the spec") {
 		t.Errorf("code %d\n%s", code, out)
 	}
+	// The VM was installed with no image on record, so once the registry
+	// answers the plan says that a move would not be seen.
+	f.env.digest = func(context.Context, string, string) (string, error) { return "sha256:now", nil }
+	if code, out := f.plan(); code != exitOK || !strings.Contains(out, "note: vm.web: its disk was built while") {
+		t.Errorf("nothing on record: code %d\n%s", code, out)
+	}
 	f.env.digest = nil
-	if code, out := f.plan(); code != exitOK || !strings.Contains(out, "No changes. The host matches the spec.") {
+	if code, out := f.plan(); code != exitOK || !strings.Contains(out, "No changes. The host matches the spec.") || strings.Contains(out, "note:") {
 		t.Errorf("with nothing to look up: code %d\n%s", code, out)
 	}
 }
