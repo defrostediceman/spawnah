@@ -74,6 +74,9 @@ Commands:
 Flags:
   -f FILE   Spec file (default "spawnah.toml")
   --json    plan, status: print JSON, for a program to read
+  --replace VM
+            plan, up: build the VM's disk again from its image, losing
+            what is on it; may be given more than once
   -y        up, destroy: do not ask before destroying data
   -v        Show the output of a command that failed
 `
@@ -96,6 +99,8 @@ type env struct {
 	stdout, stderr io.Writer
 	// json has plan and status print JSON.
 	json bool
+	// replace names the VMs whose disks plan and up build again.
+	replace []string
 	// unitDir is where spawnah's systemd units live.
 	unitDir string
 	// cacheDir holds the base disks VMs' own are copied from.
@@ -206,6 +211,9 @@ func cmdSpec(e env, name string, args []string) int {
 	if name == "plan" || name == "status" {
 		fs.BoolVar(&e.json, "json", false, "print JSON, for a program to read")
 	}
+	if name == "plan" || name == "up" {
+		fs.Var((*names)(&e.replace), "replace", "a VM whose disk is built again, losing what is on it; may be given more than once")
+	}
 	escape := new(string)
 	if name == "console" {
 		escape = fs.String("escape", "^]", "the key that detaches, as ^A or ^]")
@@ -294,6 +302,30 @@ func cmdSpec(e env, name string, args []string) int {
 		return e.fail(err)
 	}
 	return code
+}
+
+// names is a flag that may be given more than once, each time with one name.
+type names []string
+
+func (n *names) String() string { return strings.Join(*n, ",") }
+
+func (n *names) Set(v string) error {
+	if v == "" {
+		return errors.New("a name is needed")
+	}
+	*n = append(*n, v)
+	return nil
+}
+
+// diff is the plan for the spec, with the VMs named by --replace replaced.
+func (e env) diff(cfg *config.Config, desired []resource.Resource, existing []host.Existing) ([]plan.Action, error) {
+	for _, name := range e.replace {
+		if _, ok := cfg.VMs[name]; !ok {
+			return nil, hint.New(fmt.Sprintf("--replace %s: the spec has no VM of that name", name),
+				"its VMs are: %s", strings.Join(vmNames(cfg), ", "))
+		}
+	}
+	return plan.DiffReplacing(desired, existing, e.replace), nil
 }
 
 // discover returns the project's resources on this host with their run state.
@@ -406,7 +438,10 @@ func cmdPlan(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 		return exitError, err
 	}
 	desired, unchecked := e.resolved(ctx, cfg)
-	actions := plan.Diff(desired, existing)
+	actions, err := e.diff(cfg, desired, existing)
+	if err != nil {
+		return exitError, err
+	}
 	e.noteUnrecorded(desired, existing)
 	e.render(actions, unchecked)
 	if len(actions) > 0 {
@@ -581,7 +616,10 @@ func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error
 			fmt.Sprintf("the spec defines no resources, but project %q has %d on this host; nothing was changed", cfg.Project, len(existing)),
 			"to remove them, run: spawnah destroy")
 	}
-	actions := plan.Diff(desired, existing)
+	actions, err := e.diff(cfg, desired, existing)
+	if err != nil {
+		return exitError, err
+	}
 	e.noteUnrecorded(desired, existing)
 	e.render(actions, unchecked)
 	if len(actions) == 0 {

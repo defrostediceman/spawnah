@@ -1173,3 +1173,34 @@ func TestGuestReportsItIsHealthy(t *testing.T) {
 		t.Errorf("after a run that reported it: %+v\n%s", tr, stderr.String())
 	}
 }
+
+func TestReplaceFlag(t *testing.T) {
+	f := newFixture(t)
+	f.install()
+	runIt := func(args ...string) (int, string) {
+		t.Helper()
+		f.out.Reset()
+		return run(f.env, append(args, "-f", f.specPath)), f.out.String()
+	}
+	// Nothing differs, and the VM named is replaced all the same.
+	code, out := runIt("plan", "--replace", "web")
+	if code != exitChanges || !strings.Contains(out, "-/+ vm.web  replace: asked for with --replace (disk rebuilt, DATA ON IT IS LOST)") ||
+		!strings.Contains(out, "Plan: 1 to replace.") {
+		t.Errorf("plan: code %d\n%s", code, out)
+	}
+	// A name the spec does not have is refused, and names what it has.
+	code, out = runIt("plan", "--replace", "wbe")
+	if code != exitError || !strings.Contains(out, "--replace wbe: the spec has no VM of that name") || !strings.Contains(out, "its VMs are: web") {
+		t.Errorf("unknown name: code %d\n%s", code, out)
+	}
+	// It destroys a disk, so up asks as for any other replace.
+	f.env.root = true
+	code, out = runIt("up", "--replace", "web")
+	if code != exitError || !strings.Contains(out, "This destroys the disk of 1 VM (vm.web)") || !strings.Contains(out, "nothing was changed") {
+		t.Errorf("up without an answer: code %d\n%s", code, out)
+	}
+	// The other commands do not take it.
+	if code, _ := runIt("destroy", "--replace", "web"); code != exitError {
+		t.Errorf("destroy took --replace: code %d", code)
+	}
+}
