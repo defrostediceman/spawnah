@@ -92,7 +92,7 @@ func TestParseErrors(t *testing.T) {
 		"overlap":                {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/16\"\n[network.b]\nsubnet=\"10.0.5.0/24\"", "overlap"},
 		"no image":               {`project="lab"` + "\n[vm.a]\ncpus=1", "image is required"},
 		"missing network":        {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nnetworks=[\"nope\"]", "not a defined network"},
-		"five networks":          {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\",\"b\",\"c\",\"d\",\"e\"]", "at most 4 of the spec's networks"},
+		"17 networks":            {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\",\"g\",\"h\",\"i\",\"j\",\"k\",\"l\",\"m\",\"n\",\"o\",\"p\",\"q\"]", "at most 16 of the spec's networks"},
 		"small disk":             {`project="lab"` + "\n[vm.a]\nimage=\"x\"\ndisk=\"1G\"", "at least 4G"},
 		"bad size":               {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nmemory=\"lots\"", "invalid size"},
 		"missing key":            {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject]\nroot_ssh_keys=[\"nope.pub\"]", "nope.pub"},

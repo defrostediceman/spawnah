@@ -190,7 +190,7 @@ run VMs.
 | `vm.NAME.memory` | `2G` | At least 256M |
 | `vm.NAME.disk` | `10G` | At least 4G |
 | `vm.NAME.bridge` | none | A bridge the host already has. See networks, below |
-| `vm.NAME.networks` | none | Up to four networks from the spec, a network card on each. See several network cards, below |
+| `vm.NAME.networks` | none | Up to 16 networks from the spec, a network card on each. See several network cards, below |
 | `vm.NAME.restart` | `on-failure` | When systemd starts the VM again after it stops by itself: `on-failure`, `always` (a guest that powers off is started again) or `never`. Not for an ephemeral VM, which is always started again. `systemctl stop` stops a VM whatever this says, and `up` starts one that is down unless it has `autostart = false`. Changing it restarts the VM |
 | `vm.NAME.autostart` | `true` | `false`: not started at boot or by `up`, only by hand. See VMs started by hand, above |
 | `vm.NAME.labels` | none | Labels, such as `{ role = "ci" }`, for picking VMs out with `-l`. See picking out VMs with labels, above |
@@ -820,7 +820,7 @@ root can write, such as `/usr/local/bin`: its units call back into it as root.
 
 ## Limits
 
-- A VM joins at most four of the spec's networks and one bridge of the host's.
+- A VM joins at most 16 of the spec's networks and one bridge of the host's.
 - For a VM with a network card, the project and VM names together are at most 11
   characters.
 - IPv4 only. IPv6 is turned off on spawnah's bridges. A bridge of the host's
