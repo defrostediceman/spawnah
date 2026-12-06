@@ -754,8 +754,10 @@ func checkCredentialName(name string) error {
 	return nil
 }
 
-// maxNetworks is how many of the spec's networks one VM may be on.
-const maxNetworks = 4
+// maxNetworks is how many of the spec's networks one VM may be on. vmspawn's
+// machine has PCI slots for 26 network cards and its other devices share
+// them, so this leaves room.
+const maxNetworks = 16
 
 // Card is one of a VM's network cards: on one of the spec's networks, or on
 // a bridge of the host's.

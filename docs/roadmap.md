@@ -73,7 +73,7 @@ From the same operators, once their runners were on spawnah.
 | Forwarding without masquerade | Built. `network.NAME.mode = "routed"`: guests keep their own addresses and the outside reaches them |
 | BIOS guests | Built. `vm.NAME.firmware = "bios"`. A fedora-bootc 45 disk boots with it, with its credentials and its TPM |
 | A start order between VMs | Built. `vm.NAME.depends_on` orders the VMs' units |
-| Several network cards per VM | Built. Up to four of the spec's networks and a host bridge. vmspawn makes the first card; the others are asked of QEMU through `SYSTEMD_VMSPAWN_QEMU_EXTRA` |
+| Several network cards per VM | Built. Up to 16 of the spec's networks and a host bridge. vmspawn makes the first card; the others are asked of QEMU through `SYSTEMD_VMSPAWN_QEMU_EXTRA` |
 | Acting on some of the VMs | Built. `vm.NAME.labels` and `-l key=value` on every command that works from the spec. Nothing outside the VMs picked out is deleted or changed |
 | When a VM is started again | Built. `vm.NAME.restart`: `on-failure`, `always` or `never` |
 | A VM from a disk built elsewhere | Built. `vm.NAME.disk_from` copies a raw or qcow2 file to be the VM's disk, for VMs moved from libvirt |
