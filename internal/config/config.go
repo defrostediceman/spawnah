@@ -352,6 +352,7 @@ func Parse(data, baseDir string) (*Config, error) {
 		c.Containers[name] = ct
 	}
 	errs = append(errs, addressClashes(c.VMs, c.Containers)...)
+	errs = append(errs, hostLinkClashes(c.VMs, c.Containers)...)
 	deps, kinds := map[string][]string{}, map[string]string{}
 	for name, v := range c.VMs {
 		deps[name], kinds[name] = v.DependsOn, "vm"
@@ -931,6 +932,15 @@ func addressClashes(vms map[string]VM, cts map[string]Container) []error {
 	}
 	var errs []error
 	macs, ips := map[string]string{}, map[string]string{}
+	for _, name := range sortedKeys(cts) {
+		if a, err := netip.ParsePrefix(cts[name].Address); err == nil {
+			key := "address " + a.Addr().String()
+			if other, ok := ips[key]; ok {
+				errs = append(errs, fmt.Errorf("container.%s: address %s is also %s's", name, a.Addr(), other))
+			}
+			ips[key] = "container." + name
+		}
+	}
 	for _, c := range all {
 		if other, ok := macs[c.mac]; ok && c.mac != "" {
 			errs = append(errs, fmt.Errorf("%s: mac %s is also %s's", c.who, c.mac, other))

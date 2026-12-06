@@ -826,7 +826,14 @@ One of these puts the container on a network the host is on, beside any
   renewed, and nothing in a container that runs one program does that.
   Choose an address that network's DHCP server does not give out.
 - Its interface is `eth0` after the spec's networks, `eth1` after one, and
-  so on; a NIC moved in keeps its name.
+  so on; a NIC moved in keeps its name, which must not be one of those.
+- `up` refuses to take a NIC the host's default route goes through, or one
+  that is a port of a bridge or a bond. A NIC one container takes may not
+  be used by anything else in the spec, and no NIC may carry both a
+  macvlan and an ipvlan. The address must not be in one of the spec's
+  networks, nor another container's.
+- One with neither `gateway` nor a spec's network with a way out is given
+  no DNS servers, as one on `isolated` networks is.
 - A macvlan cannot reach the host on the same NIC, nor the host it: the
   kernel passes nothing between them. Use `bridge` for a container the host
   must reach, or give the host a macvlan of its own on the NIC.

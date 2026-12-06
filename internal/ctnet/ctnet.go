@@ -526,6 +526,10 @@ func giveBack(name string) error {
 		switch link.Type() {
 		case "veth", "macvlan", "ipvlan":
 			continue
+		// Every namespace has one of these for each tunnel module the host
+		// has loaded, its own, which cannot leave it.
+		case "ipip", "sit", "gre", "gretap", "erspan", "ip6tnl", "ip6gre", "ip6gretap", "ip6erspan", "vti", "vti6":
+			continue
 		}
 		if link.Attrs().Name == "lo" {
 			continue
@@ -538,7 +542,9 @@ func giveBack(name string) error {
 				_ = h.AddrDel(link, &a)
 			}
 		}
-		if err := h.LinkSetNsPid(link, 1); err != nil {
+		// One that cannot leave its namespace, of a kind not listed above,
+		// was made there and goes with it.
+		if err := h.LinkSetNsPid(link, 1); err != nil && !errors.Is(err, unix.EINVAL) {
 			return fmt.Errorf("giving %s back to the host: %w", link.Attrs().Name, err)
 		}
 	}

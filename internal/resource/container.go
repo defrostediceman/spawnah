@@ -10,7 +10,7 @@ import (
 )
 
 // ctSchema is mixed into every container's Hash, as vmSchema is into VMs'.
-const ctSchema = "2"
+const ctSchema = "3"
 
 // Container is a program run under systemd-nspawn from a root directory on
 // the host. See config.Container for each setting.
@@ -39,8 +39,8 @@ type Container struct {
 	NICs []NIC `json:"nics,omitempty"`
 	// IP is the address reserved for the first interface.
 	IP string `json:"ip,omitempty"`
-	// Isolated is set for one whose networks have no way out, which is
-	// given no DNS servers: it could reach none.
+	// Isolated is set for one with a network of its own and no way out from
+	// it, which is given no DNS servers: it could reach none.
 	Isolated bool `json:"isolated,omitempty"`
 	// HostLink is its interface on a network of the host's, if it has one.
 	HostLink *HostLink `json:"host_link,omitempty"`
@@ -92,7 +92,8 @@ func containerResource(c *config.Config, name string, ct config.Container) Resou
 			spec.HostLink.Tap = ExtraTap(c.Project, name, "container bridge "+parent)
 		}
 	}
-	spec.Isolated = len(ct.Networks) > 0 && ct.Gateway == ""
+	// No way out: no network with one, and no gateway on the host's.
+	spec.Isolated = (len(ct.Networks) > 0 || spec.HostLink != nil) && ct.Gateway == ""
 	for _, n := range ct.Networks {
 		if c.Networks[n].Mode != config.ModeIsolated {
 			spec.Isolated = false
