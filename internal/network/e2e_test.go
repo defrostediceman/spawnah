@@ -38,8 +38,8 @@ func TestE2ENetwork(t *testing.T) {
 		_ = netlink.LinkDel(l)
 	}
 
-	for _, nat := range []bool{true, false} {
-		name := map[bool]string{true: "nat", false: "isolated"}[nat]
+	for _, mode := range []Mode{NAT, Routed, Isolated} {
+		name, nat := mode.String(), mode != Isolated
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 
@@ -59,7 +59,7 @@ func TestE2ENetwork(t *testing.T) {
 			var guests atomic.Pointer[[]Guest]
 			go func() {
 				done <- Run(ctx, Config{
-					Bridge: bridge, Subnet: subnet, NAT: nat,
+					Bridge: bridge, Subnet: subnet, Mode: mode,
 					LeaseFile: filepath.Join(dir, "leases.json"), Logf: t.Logf,
 					Guests: func() ([]Guest, error) {
 						if g := guests.Load(); g != nil {
@@ -117,7 +117,7 @@ func TestE2ENetwork(t *testing.T) {
 				// them whole from here on is the daemon's doing.
 				deadline := time.Now().Add(5 * time.Second)
 				for {
-					ok, err := firewallIntact(bridge, nat, false)
+					ok, err := firewallIntact(bridge, mode, false)
 					if err == nil && ok {
 						break
 					}

@@ -287,3 +287,16 @@ func TestSecureBootVars(t *testing.T) {
 		}
 	}
 }
+
+func TestNetworkModes(t *testing.T) {
+	for _, mode := range []string{ModeNAT, ModeRouted, ModeIsolated} {
+		c, err := Parse("project=\"lab\"\n[network.lan]\nsubnet=\"10.9.0.0/24\"\nmode=\""+mode+"\"\n", ".")
+		if err != nil || c.Networks["lan"].Mode != mode {
+			t.Errorf("mode %s: %v", mode, err)
+		}
+	}
+	_, err := Parse("project=\"lab\"\n[network.lan]\nsubnet=\"10.9.0.0/24\"\nmode=\"open\"\n", ".")
+	if err == nil || !strings.Contains(err.Error(), `want "nat", "routed" or "isolated"`) {
+		t.Errorf("err = %v", err)
+	}
+}
