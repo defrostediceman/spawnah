@@ -449,8 +449,13 @@ func TakeNext(dir string) (bool, error) {
 	} else if err != nil {
 		return false, err
 	}
-	for _, name := range []string{"tpm", "efi-vars", "efi-vars-secure-boot"} {
-		if err := os.RemoveAll(filepath.Join(dir, name)); err != nil {
+	// The variables are kept under several names: see the unit.
+	gone, err := filepath.Glob(filepath.Join(dir, "efi-vars*"))
+	if err != nil {
+		return false, err
+	}
+	for _, path := range append(gone, filepath.Join(dir, "tpm")) {
+		if err := os.RemoveAll(path); err != nil {
 			return false, err
 		}
 	}

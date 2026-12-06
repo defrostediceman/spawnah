@@ -80,6 +80,12 @@ type VM struct {
 	LogConsole bool `toml:"log_console"`
 	TPM        bool `toml:"tpm"`
 	SecureBoot bool `toml:"secure_boot"`
+	// SecureBootVars is a file of firmware variables that holds the
+	// operator's own Secure Boot keys. The VM's variables start as a copy of
+	// it instead of the firmware's vendor keys. Load makes the path absolute.
+	SecureBootVars string `toml:"secure_boot_vars"`
+	// SecureBootVarsSum is a sum of that file's content; set by Load.
+	SecureBootVarsSum string `toml:"-"`
 	// Ephemeral makes every start begin from the VM's disk as it stands: what
 	// the guest writes is thrown away when the VM stops.
 	Ephemeral bool `toml:"ephemeral"`
@@ -375,6 +381,17 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 		strings.TrimSpace(v.HealthyStatus) != v.HealthyStatus:
 		errs = append(errs, fmt.Errorf("healthy_status %q: must be at most 64 printable ASCII characters, with no space at either end", v.HealthyStatus))
 	}
+	switch {
+	case v.SecureBootVars == "":
+	case !v.SecureBoot:
+		errs = append(errs, errors.New("secure_boot_vars: is for a VM with secure_boot = true"))
+	default:
+		path, sum, err := resolveVars(v.SecureBootVars, baseDir)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("secure_boot_vars: %w", err))
+		}
+		v.SecureBootVars, v.SecureBootVarsSum = path, sum
+	}
 	// systemd-vmspawn creates a single tap device per VM.
 	if len(v.Networks) > 1 {
 		errs = append(errs, errors.New("networks: only one network per VM is supported"))
@@ -648,6 +665,41 @@ func resolveAuthFile(entry, baseDir string) (string, error) {
 		path = filepath.Join(baseDir, path)
 	}
 	return filepath.Abs(path)
+}
+
+// maxVars is more than any firmware's variables take: OVMF's are 528 KiB.
+const maxVars = 64 << 20
+
+// resolveVars returns the absolute path of a file of firmware variables and
+// a sum of its content. The sum is part of what the VM is, so that a file
+// with other keys in it is seen as a change.
+func resolveVars(entry, baseDir string) (path, sum string, err error) {
+	if path, err = expandHome(entry); err != nil {
+		return "", "", err
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(baseDir, path)
+	}
+	if path, err = filepath.Abs(path); err != nil {
+		return "", "", err
+	}
+	// The path goes on a command line in the VM's unit.
+	if strings.ContainsFunc(path, func(r rune) bool { return r <= ' ' || r >= 0x7f || strings.ContainsRune(`"'\%$`, r) }) {
+		return "", "", fmt.Errorf("%q: a path in plain characters with no spaces or quotes", path)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", "", err
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxVars {
+		return "", "", fmt.Errorf("%s: not a file of firmware variables", path)
+	}
+	data, err := os.ReadFile(path) //nolint:gosec // the spec names the file
+	if err != nil {
+		return "", "", err
+	}
+	digest := sha256.Sum256(data)
+	return path, fmt.Sprintf("%x", digest[:8]), nil
 }
 
 // resolveKey returns a literal public key as is, or reads it from a path.

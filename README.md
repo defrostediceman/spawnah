@@ -161,6 +161,7 @@ run VMs.
 | `vm.NAME.log_console` | `false` | Keep what the VM prints on its console in the host's journal. See the console, above |
 | `vm.NAME.tpm` | `false` | A virtual TPM whose state is kept with the disk |
 | `vm.NAME.secure_boot` | `false` | Boot with Secure Boot enforced, using the firmware's vendor keys |
+| `vm.NAME.secure_boot_vars` | none | A file of firmware variables holding your own Secure Boot keys, in place of the vendor's. See Secure Boot, below |
 | `vm.NAME.ephemeral` | `false` | What the guest writes is thrown away at every stop. See ephemeral VMs, below |
 | `vm.NAME.max_uptime` | none | The longest an ephemeral VM runs from one start, such as `7h`; at least `1m`. See ephemeral VMs, below |
 | `vm.NAME.healthy_status` | none | What an ephemeral VM's guest reports when it is in working order. See ephemeral VMs, below |
@@ -459,6 +460,34 @@ What this protects and what it does not:
   instead, and the file is then only as safe as that disk.
 - A host that is rebuilt, or whose TPM is reset, cannot read the files:
   encrypt them again.
+
+## Secure Boot
+
+`secure_boot = true` boots the VM with Secure Boot enforced by the keys the
+host's firmware ships with: Microsoft's and the distribution's, which is what
+a stock image is signed for.
+
+For an image signed with your own keys, give the VM a file of firmware
+variables that has those keys enrolled:
+
+```toml
+[vm.web]
+secure_boot = true
+secure_boot_vars = "/etc/spawnah/my-keys.qcow2"
+```
+
+- The VM's variables start as a copy of the file, on firmware that has no
+  keys of its own. The firmware itself stays the host's.
+- The file must be in the format of that firmware's variables.
+  `systemd-vmspawn --secure-boot=yes --firmware=describe` names the firmware,
+  and its `nvram-template` is an empty file of the right format to enrol
+  keys into.
+- spawnah does not look inside the file. One with no keys in it boots the
+  guest in setup mode, which enforces nothing: check with `bootctl status`
+  or `mokutil --sb-state` in the guest.
+- A file with other content is a change to the VM: `up` restarts it with
+  new variables made from the file and removes the old ones, so that keys
+  taken out of the file are not left in force. The disk is kept.
 
 ## Ephemeral VMs
 
