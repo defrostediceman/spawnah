@@ -190,6 +190,16 @@ func writeNote(disk, image, digest string, opts Options) error {
 	return os.WriteFile(notePath(disk), note, 0o600)
 }
 
+// Digest is the image the cached disk at path was built from, as its note
+// has it; empty if it has no note.
+func Digest(path string) string {
+	var c Cached
+	if note, err := os.ReadFile(notePath(path)); err == nil {
+		_ = json.Unmarshal(note, &c)
+	}
+	return c.Digest
+}
+
 // nameRe is what cacheKey makes. Nothing else in the cache directory is a
 // cached disk, whatever it is called: a file someone left there is not
 // listed, and so never pruned.

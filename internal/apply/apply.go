@@ -153,7 +153,7 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 			// is otherwise as it was, so nothing needs restarting for it.
 			if from != "" {
 				r := *act.Desired
-				r.Base = from
+				recordBase(&r, from)
 				f := unit.Render(r, a.Unit)
 				if err := writeFile(f.Path, f.Content, 0o644); err != nil {
 					return err
@@ -240,7 +240,7 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 			return err
 		}
 		if from != "" {
-			r.Base = from
+			recordBase(&r, from)
 		}
 	}
 	f := unit.Render(r, a.Unit)
@@ -400,11 +400,22 @@ func (a *Applier) prepareVM(ctx context.Context, r resource.Resource, lookedUp b
 		if err := image.Clone(base, disk); err != nil {
 			return "", fmt.Errorf("cloning disk: %w", err)
 		}
-		from = image.Name(base)
+		from = base
 	} else if err != nil {
 		return "", err
 	}
 	return from, a.prepareFiles(r, dir)
+}
+
+// recordBase notes in a VM's resource the cached disk its own was just copied
+// from. When the plan could not ask the registry what the image is, the
+// image is recorded as what podman had for it: with nothing recorded, no
+// later plan could tell that the tag has moved, and none would say so.
+func recordBase(r *resource.Resource, base string) {
+	r.Base = image.Name(base)
+	if r.ImageDigest == "" {
+		r.ImageDigest = image.Digest(base)
+	}
 }
 
 // prepareFiles is the part of prepareVM that is done at every apply.

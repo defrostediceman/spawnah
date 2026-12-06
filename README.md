@@ -35,17 +35,18 @@ Plan: 2 to update, 1 to replace.
 ```
 
 `plan` exits 0 when the host matches the spec, 2 when it does not and 1 on
-error. Everything but `plan`, `status` and `check` needs root. `up` and
-`destroy` ask before anything that loses data (replacing or deleting a VM's
-disk) unless given `-y`, and change nothing if the question goes unanswered.
-`up` refuses a spec that defines no resources while the project has some on
-the host: removing everything is what `destroy` is for. A VM that cannot be
-made or started does not keep `up` from the VMs after it: they are done, the
-failures are named at the end and `up` exits 1. No network is removed in a
-run where a VM failed, since that VM may still be on it. A network that
-fails, or a VM that cannot be deleted, stops `up` there. What can be seen to
-be wrong before anything is changed, such as a credential file that is not
-there, stops `up` before it starts.
+error, or when it found nothing to change but could not look up an image to see
+whether its tag has moved. Everything but `plan`, `status` and `check` needs
+root. `up` and `destroy` ask before anything that loses data (replacing or
+deleting a VM's disk) unless given `-y`, and change nothing if the question
+goes unanswered. `up` refuses a spec that defines no resources while the
+project has some on the host: removing everything is what `destroy` is for. A
+VM that cannot be made or started does not keep `up` from the VMs after it:
+they are done, the failures are named at the end and `up` exits 1. No network
+is removed in a run where a VM failed, since that VM may still be on it. A
+network that fails, or a VM that cannot be deleted, stops `up` there. What can
+be seen to be wrong before anything is changed, such as a credential file that
+is not there, stops `up` before it starts.
 
 `status` shows each resource's state, how many times systemd has restarted it
 since it was last started by `up` or by hand, and its address. For an

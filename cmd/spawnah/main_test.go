@@ -912,7 +912,8 @@ func TestPlanSaysWhatItCouldNotCheck(t *testing.T) {
 	f.install()
 	f.env.digest = func(context.Context, string, string) (string, error) { return "", errors.New("no route") }
 	code, out := f.plan()
-	if code != exitOK || !strings.Contains(out, "No changes found, but 1 image(s) could not be checked") || strings.Contains(out, "matches the spec") {
+	if code != exitError || !strings.Contains(out, "No changes found, but 1 image(s) could not be checked") ||
+		!strings.Contains(out, "whether the host matches the spec is not known") || strings.Contains(out, "The host matches the spec") {
 		t.Errorf("code %d\n%s", code, out)
 	}
 	f.env.digest = nil
@@ -993,7 +994,7 @@ func TestEncryptedAuthFile(t *testing.T) {
 	f.env.run = func(context.Context, string, ...string) ([]byte, error) { return nil, errors.New("no key") }
 	f.env.digest = func(context.Context, string, string) (string, error) { return "sha256:x", nil }
 	code, out := f.plan()
-	if code != exitOK || !strings.Contains(out, "could not be decrypted") || !strings.Contains(out, "could not be checked") {
+	if code != exitError || !strings.Contains(out, "could not be decrypted") || !strings.Contains(out, "could not be checked") {
 		t.Errorf("plan, undecryptable: code %d\n%s", code, out)
 	}
 	f.env.root = true

@@ -397,6 +397,11 @@ func cmdPlan(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 	if len(actions) > 0 {
 		return exitChanges, nil
 	}
+	// Not known to match is not a match: whatever reads the exit code must
+	// not take a registry that did not answer for a host that is up to date.
+	if unchecked > 0 {
+		return exitError, hint.New("whether the host matches the spec is not known", "plan again when the images can be looked up; each note above says why one could not")
+	}
 	return exitOK, nil
 }
 

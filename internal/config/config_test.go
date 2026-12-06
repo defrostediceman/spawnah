@@ -82,6 +82,7 @@ func TestParseErrors(t *testing.T) {
 		"mac twice":           {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\"]\nmac=\"52:54:00:00:00:01\"\n[vm.b]\nimage=\"x\"\nnetworks=[\"a\"]\nmac=\"52:54:00:00:00:01\"", "also vm.a's"},
 		"zero mac":            {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\"]\nmac=\"00:00:00:00:00:00\"", "not an address a card can have"},
 		"dashed project":      {`project="lab-b"`, "only a-z and 0-9"},
+		"name ends in a dash": {`project="lab"` + "\n[vm.web-]\nimage=\"x\"", "not end with"},
 		"cache name":          {`project="images"`, "reserved"},
 		"option as image":     {`project="lab"` + "\n[vm.a]\nimage=\"--root=/x\"", "not an image reference"},
 		"bad mode":            {`project="lab"` + "\n[network.a]\nmode=\"bridge\"\nsubnet=\"10.0.0.0/24\"", "mode"},

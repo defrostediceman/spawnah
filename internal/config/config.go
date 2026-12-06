@@ -161,7 +161,7 @@ type Inject struct {
 }
 
 var (
-	nameRe     = regexp.MustCompile(`^[a-z][a-z0-9-]{0,23}$`)
+	nameRe     = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,22}[a-z0-9])?$`)
 	projectRe  = regexp.MustCompile(`^[a-z][a-z0-9]{0,23}$`)
 	hostnameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	sshKeyRe   = regexp.MustCompile(`^(ssh-|ecdsa-|sk-)\S+ \S+`)
@@ -179,7 +179,7 @@ var ownCredentials = map[string]string{
 }
 
 // nameRule says what nameRe allows, for error messages.
-const nameRule = `must start with a letter and use only a-z, 0-9 and "-", at most 24 characters`
+const nameRule = `must start with a letter, use only a-z, 0-9 and "-", not end with "-", and be at most 24 characters`
 
 // Load reads, defaults and validates a spec file. All problems found are
 // reported together.

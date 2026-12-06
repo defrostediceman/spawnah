@@ -988,3 +988,37 @@ func TestUnsafeCredentialProgramStopsBeforeAnyChange(t *testing.T) {
 		t.Fatalf("err = %v, systemd calls = %q", err, f.sd.calls)
 	}
 }
+
+// A VM made while the registry could not be asked still has on record what
+// its disk was built from: with nothing there, no later plan could tell
+// that the tag has moved.
+func TestDigestRecordedWhenThePlanHadNone(t *testing.T) {
+	f := newFixture(t)
+	if err := os.WriteFile(filepath.Join(f.root, "base.json"), []byte(`{"image":"x","digest":"sha256:pulled"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.converge(spec)
+	path := filepath.Join(f.unitDir, "spawnah-lab-vm-web.service")
+	if unit := read(t, path); !strings.Contains(unit, "\nImageDigest=sha256:pulled\n") {
+		t.Fatalf("the unit does not record what podman pulled:\n%s", unit)
+	}
+	// What the registry said when the plan was made is recorded in
+	// preference, so that plans compare like with like.
+	f.converge("project = \"lab\"\n")
+	c, err := config.Parse(spec, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	desired := resource.FromConfig(c)
+	for i := range desired {
+		if desired[i].Kind == resource.KindVM {
+			desired[i].ImageDigest = "sha256:asked"
+		}
+	}
+	if err := f.a.Apply(context.Background(), plan.Diff(desired, f.existing())); err != nil {
+		t.Fatal(err)
+	}
+	if unit := read(t, path); !strings.Contains(unit, "\nImageDigest=sha256:asked\n") {
+		t.Errorf("the unit does not record what the registry said:\n%s", unit)
+	}
+}
