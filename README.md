@@ -792,4 +792,5 @@ prerelease part such as `v0.1.0-rc.1`, on a commit that is on `main`. A
 workflow runs `just ci` and the end to end test, builds both binaries with
 `just release-assets TAG`, stamped with the tag, and publishes them with
 their sums as a GitHub release; a tag with a prerelease part makes a
-prerelease. `just release-assets TAG DIR` builds the same files locally.
+prerelease. `just release-assets TAG DIR` builds the same files locally, into
+a directory that is new or empty.

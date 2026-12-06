@@ -67,6 +67,9 @@ jobs:
           TAG: ${{ github.ref_name }}
           DIR: ${{ runner.temp }}/release
         run: |
+          # a tag moved while this was building names another commit now
+          now=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+          [[ "$now" == "$GITHUB_SHA" ]] || { echo "::error::$TAG now names $now, not the $GITHUB_SHA that was built"; exit 1; }
           cd "$DIR"
           sha256sum -c SHA256SUMS
           pre=()
