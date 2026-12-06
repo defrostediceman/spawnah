@@ -6,10 +6,12 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -62,6 +64,39 @@ type Container struct {
 	ExtraMACs []string `toml:"-"`
 	// IP is an address reserved for it on the first network.
 	IP string `toml:"ip"`
+
+	// At most one of these gives it an interface on a network of the
+	// host's, with Address on it: a veth on the host's bridge, a macvlan or
+	// an ipvlan on a NIC of the host's, or that NIC itself, taken from the
+	// host while the container runs.
+	Bridge    string `toml:"bridge"`
+	Macvlan   string `toml:"macvlan"`
+	Ipvlan    string `toml:"ipvlan"`
+	Interface string `toml:"interface"`
+	// Address is that interface's, with its prefix length, such as
+	// 192.168.1.50/24. Nothing on such a network gives it one: it would
+	// need asking again before it ran out, which nothing in the container
+	// does.
+	Address string `toml:"address"`
+	// Gateway is the default route through that network, preferred to the
+	// spec's networks'.
+	Gateway string `toml:"gateway"`
+	// HostMAC is the address derived for a veth's or a macvlan's end.
+	HostMAC string `toml:"-"`
+}
+
+// HostLink is the kind of interface it has on a network of the host's, and
+// the host's interface that is made with: "bridge", "macvlan", "ipvlan" or
+// "interface", or "" for none.
+func (ct *Container) HostLink() (kind, parent string) {
+	for _, l := range []struct{ kind, parent string }{
+		{"bridge", ct.Bridge}, {"macvlan", ct.Macvlan}, {"ipvlan", ct.Ipvlan}, {"interface", ct.Interface},
+	} {
+		if l.parent != "" {
+			return l.kind, l.parent
+		}
+	}
+	return "", ""
 }
 
 var (
@@ -90,6 +125,7 @@ func printable(s string) bool {
 
 func (ct *Container) validate(nets map[string]Network, baseDir string) []error {
 	errs := checkNetworks(ct.Networks, nets)
+	errs = append(errs, ct.validateHostLink(nets)...)
 	if ct.MAC != "" {
 		mac, err := checkMAC(ct.MAC)
 		switch {
@@ -215,4 +251,107 @@ func (ct *Container) validate(nets map[string]Network, baseDir string) []error {
 		errs = append(errs, fmt.Errorf("restart %q: want always, on-failure or never", ct.Restart))
 	}
 	return append(errs, labelErrors(ct.Labels)...)
+}
+
+func (ct *Container) validateHostLink(nets map[string]Network) []error {
+	var errs []error
+	set := 0
+	for _, l := range []struct{ key, name string }{
+		{"bridge", ct.Bridge}, {"macvlan", ct.Macvlan}, {"ipvlan", ct.Ipvlan}, {"interface", ct.Interface},
+	} {
+		if l.name == "" {
+			continue
+		}
+		set++
+		switch {
+		case !bridgeRe.MatchString(l.name) || l.name == "lo":
+			errs = append(errs, fmt.Errorf("%s %q: not an interface name", l.key, l.name))
+		case strings.HasPrefix(l.name, "sp-"), strings.HasPrefix(l.name, "vt-"):
+			errs = append(errs, fmt.Errorf(`%s %q: names starting "sp-" or "vt-" are spawnah's own; use networks for one of this spec's`, l.key, l.name))
+		}
+	}
+	if set > 1 {
+		errs = append(errs, errors.New("bridge, macvlan, ipvlan and interface: at most one of them"))
+	}
+	// The spec's networks' interfaces are eth0, eth1 and so on, and a NIC
+	// moved in keeps its name.
+	if n, ok := strings.CutPrefix(ct.Interface, "eth"); ok {
+		if i, err := strconv.Atoi(n); err == nil && i < len(ct.Networks) {
+			errs = append(errs, fmt.Errorf("interface %q: is the name of the container's interface on network %s", ct.Interface, ct.Networks[i]))
+		}
+	}
+	var prefix netip.Prefix
+	switch {
+	case ct.Address == "" && set > 0:
+		errs = append(errs, errors.New("address is required with bridge, macvlan, ipvlan or interface: such as 192.168.1.50/24"))
+	case ct.Address == "":
+	case set == 0:
+		errs = append(errs, errors.New("address: is for the interface that bridge, macvlan, ipvlan or interface gives it"))
+	default:
+		p, err := netip.ParsePrefix(ct.Address)
+		if err != nil || !p.Addr().Is4() || p.Bits() < 8 || p.Bits() > 30 || p.Masked().Addr() == p.Addr() || isBroadcast(p, p.Addr()) {
+			errs = append(errs, fmt.Errorf("address %q: an IPv4 address of a host and its prefix length, from /8 to /30, such as 192.168.1.50/24", ct.Address))
+		} else {
+			prefix = p
+			ct.Address = p.String()
+		}
+		for _, name := range sortedKeys(nets) {
+			if n := nets[name]; prefix.IsValid() && n.Prefix.IsValid() && n.Prefix.Overlaps(prefix.Masked()) {
+				errs = append(errs, fmt.Errorf("address %s: overlaps network %s (%s)", ct.Address, name, n.Prefix))
+			}
+		}
+	}
+	if ct.Gateway != "" {
+		gw, err := netip.ParseAddr(ct.Gateway)
+		switch {
+		case err != nil || !gw.Is4():
+			errs = append(errs, fmt.Errorf("gateway %q: not an IPv4 address", ct.Gateway))
+		case set == 0:
+			errs = append(errs, errors.New("gateway: is for the interface that bridge, macvlan, ipvlan or interface gives it"))
+		case prefix.IsValid() && (!prefix.Contains(gw) || gw == prefix.Addr() || gw == prefix.Masked().Addr() || isBroadcast(prefix, gw)):
+			errs = append(errs, fmt.Errorf("gateway %s: not another address on %s", gw, prefix.Masked()))
+		default:
+			ct.Gateway = gw.String()
+		}
+	}
+	return errs
+}
+
+// isBroadcast reports whether ip is the last address of p's network.
+func isBroadcast(p netip.Prefix, ip netip.Addr) bool {
+	return p.Contains(ip) && !p.Contains(ip.Next())
+}
+
+// hostLinkClashes reports a host interface that one container would take
+// for itself while something else, VM or container, uses it too, and a NIC
+// that would carry both a macvlan and an ipvlan, which no NIC can.
+func hostLinkClashes(vms map[string]VM, cts map[string]Container) []error {
+	type use struct{ who, how string }
+	uses := map[string][]use{}
+	for _, name := range sortedKeys(vms) {
+		if b := vms[name].Bridge; b != "" {
+			uses[b] = append(uses[b], use{"vm." + name, "bridge"})
+		}
+	}
+	for _, name := range sortedKeys(cts) {
+		ct := cts[name]
+		if kind, parent := ct.HostLink(); kind != "" {
+			uses[parent] = append(uses[parent], use{"container." + name, kind})
+		}
+	}
+	var errs []error
+	for _, nic := range sortedKeys(uses) {
+		list := uses[nic]
+		for i, u := range list {
+			for _, other := range list[:i] {
+				switch {
+				case u.how == "interface" || other.how == "interface":
+					errs = append(errs, fmt.Errorf("%s: %s is also %s's, and interface takes it from everything else", u.who, nic, other.who))
+				case u.how != other.how && (u.how == "macvlan" || u.how == "ipvlan") && (other.how == "macvlan" || other.how == "ipvlan"):
+					errs = append(errs, fmt.Errorf("%s: %s has %s's %s on it, and a NIC takes macvlans or ipvlans, not both", u.who, nic, other.who, other.how))
+				}
+			}
+		}
+	}
+	return errs
 }

@@ -89,10 +89,68 @@ func TestContainerNetworks(t *testing.T) {
 		"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nnetworks = [\"lan\"]\nip = \"10.8.0.7\"\n": "outside network lan",
 		"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nnetworks = [\"lan\"]\nip = \"10.9.0.7\"\n" +
 			"[vm.b]\nimage = \"x\"\nnetworks = [\"lan\"]\nip = \"10.9.0.7\"\n": "ip 10.9.0.7 is also",
-		"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nnetworks = [\"lan\", \"lan\"]\n": `"lan" listed twice`,
+		"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nnetworks = [\"lan\", \"lan\"]\n":                                           `"lan" listed twice`,
+		"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nbridge = \"br0\"\n":                                                        "address is required",
+		"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\naddress = \"10.1.0.2/24\"\n":                                               "is for the interface that",
+		"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nbridge = \"br0\"\nmacvlan = \"eno1\"\naddress = \"10.1.0.2/24\"\n":         "at most one of them",
+		"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nipvlan = \"eno1\"\naddress = \"10.1.0.2\"\n":                               "and its prefix length",
+		"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nipvlan = \"eno1\"\naddress = \"10.1.0.0/24\"\n":                            "and its prefix length",
+		"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\ninterface = \"eno1\"\naddress = \"10.1.0.2/24\"\ngateway = \"10.2.0.1\"\n": "not another address on 10.1.0.0/24",
+		"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nbridge = \"sp-0123456789\"\naddress = \"10.1.0.2/24\"\n":                   "spawnah's own",
+		"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nmacvlan = \"lo\"\naddress = \"10.1.0.2/24\"\n":                             "not an interface name",
 	} {
 		if _, err := Parse(nets+in, t.TempDir()); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: err = %v; want %q", in, err, want)
 		}
+	}
+}
+
+func TestContainerHostLink(t *testing.T) {
+	_, err := Parse("project = \"lab\"\n[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nbridge = \"br0\"\n"+
+		"address = \"192.168.1.050/24\"\ngateway = \"192.168.1.1\"\n", t.TempDir())
+	if err == nil {
+		t.Fatal("a leading zero is read as an address")
+	}
+	c, err := Parse("project = \"lab\"\n[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nbridge = \"br0\"\n"+
+		"address = \"192.168.1.50/24\"\ngateway = \"192.168.1.1\"\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ct := c.Containers["a"]
+	if kind, parent := ct.HostLink(); kind != "bridge" || parent != "br0" || ct.HostMAC == "" || ct.MAC != "" {
+		t.Errorf("container = %+v", ct)
+	}
+	c, err = Parse("project = \"lab\"\n[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nipvlan = \"eno1\"\naddress = \"10.1.0.2/24\"\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ct := c.Containers["a"]; ct.HostMAC != "" {
+		t.Errorf("an ipvlan has a MAC of its own: %+v", ct)
+	}
+}
+
+func TestContainerHostLinkErrors(t *testing.T) {
+	nets := "project = \"lab\"\n[network.lan]\nsubnet = \"10.9.0.0/24\"\n"
+	a := "[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\n"
+	b := "[container.b]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\n"
+	for in, want := range map[string]string{
+		a + "networks = [\"lan\"]\ninterface = \"eth0\"\naddress = \"192.168.1.5/24\"\n":                                      "is the name of the container's interface on network lan",
+		a + "macvlan = \"eno1\"\naddress = \"10.9.0.5/24\"\n":                                                                 "overlaps network lan",
+		a + "macvlan = \"eno1\"\naddress = \"192.168.1.255/24\"\n":                                                            "an IPv4 address of a host",
+		a + "macvlan = \"eno1\"\naddress = \"192.168.1.5/24\"\ngateway = \"192.168.1.255\"\n":                                 "not another address on",
+		a + "macvlan = \"eno1\"\naddress = \"192.168.1.5/24\"\n" + b + "macvlan = \"eno1\"\naddress = \"192.168.1.5/24\"\n":   "address 192.168.1.5 is also container.a's",
+		a + "interface = \"eno1\"\naddress = \"192.168.1.5/24\"\n" + b + "macvlan = \"eno1\"\naddress = \"192.168.1.6/24\"\n": "interface takes it from everything else",
+		a + "ipvlan = \"eno1\"\naddress = \"192.168.1.5/24\"\n" + b + "macvlan = \"eno1\"\naddress = \"192.168.1.6/24\"\n":    "not both",
+		a + "interface = \"br0\"\naddress = \"192.168.1.5/24\"\n[vm.v]\nimage = \"x\"\nbridge = \"br0\"\n":                    "interface takes it from everything else",
+	} {
+		if _, err := Parse(nets+in, t.TempDir()); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: err = %v; want %q", in, err, want)
+		}
+	}
+	// Two macvlans on one NIC, and interface eth1 beside one network, are fine.
+	ok := a + "macvlan = \"eno1\"\naddress = \"192.168.1.10/24\"\n" + b + "macvlan = \"eno1\"\naddress = \"192.168.1.11/24\"\n" +
+		"[container.c]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nnetworks = [\"lan\"]\ninterface = \"eth1\"\naddress = \"192.168.2.5/24\"\n"
+	if _, err := Parse(nets+ok, t.TempDir()); err != nil {
+		t.Errorf("%v", err)
 	}
 }

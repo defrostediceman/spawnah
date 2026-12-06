@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package ctnet makes the network namespace a container runs in when it has
-// interfaces of its own: one veth per network, the host's end a port of the
-// network's bridge and the container's end configured from the network's
-// DHCP server. A container runs one program and nothing in it asks for an
-// address, so it is asked for here, before the program starts.
+// interfaces of its own: one veth per spec's network, the host's end a port
+// of the network's bridge and the container's end configured from the
+// network's DHCP server; and at most one on a network of the host's, with an
+// address of its own. A container runs one program and nothing in it asks
+// for an address, so it is asked for here, before the program starts.
 package ctnet
 
 import (
@@ -33,48 +34,127 @@ const Dir = "/run/netns"
 // Path is the file a namespace of that name is held open by.
 func Path(name string) string { return filepath.Join(Dir, name) }
 
+// The kinds of link.
+const (
+	// KindNetwork is a veth on one of the spec's networks, addressed by
+	// its DHCP server.
+	KindNetwork = "network"
+	// KindBridge is a veth on a bridge of the host's.
+	KindBridge = "bridge"
+	// KindMacvlan and KindIpvlan are made on a NIC of the host's, Parent.
+	KindMacvlan = "macvlan"
+	KindIpvlan  = "ipvlan"
+	// KindInterface is the host's NIC Parent itself, moved into the
+	// namespace. The kernel gives it back to the host when the namespace
+	// goes.
+	KindInterface = "interface"
+)
+
 // Link is one of the container's interfaces.
 type Link struct {
-	// Tap is the host's end, made a port of Bridge.
+	Kind string
+	// Tap is a veth's host end, made a port of Bridge.
 	Tap    string
 	Bridge string
-	// MAC is the container's end's address.
+	// Parent is the host's NIC for the other kinds.
+	Parent string
+	// MAC is the container's end's address; an ipvlan and a moved NIC keep
+	// their own.
 	MAC string
-	// IP, if valid, is the address reserved for it, which is waited for.
+	// IP, if valid, is the address reserved on a network, which is waited
+	// for.
 	IP netip.Addr
+	// Address is the fixed address of the other kinds, and Gateway, if
+	// valid, their default route.
+	Address netip.Prefix
+	Gateway netip.Addr
 }
 
-// ParseLink reads a link given as TAP,MAC,BRIDGE or TAP,MAC,BRIDGE,IP.
+// ParseLink reads a link given as String writes it.
 func ParseLink(s string) (Link, error) {
-	parts := strings.Split(s, ",")
-	if len(parts) < 3 || len(parts) > 4 || parts[0] == "" || parts[2] == "" {
-		return Link{}, fmt.Errorf("link %q: want TAP,MAC,BRIDGE or TAP,MAC,BRIDGE,IP", s)
-	}
-	if _, err := net.ParseMAC(parts[1]); err != nil {
-		return Link{}, fmt.Errorf("link %q: %w", s, err)
-	}
-	l := Link{Tap: parts[0], MAC: parts[1], Bridge: parts[2]}
-	if len(parts) == 4 {
-		ip, err := netip.ParseAddr(parts[3])
+	var l Link
+	for _, field := range strings.Split(s, ",") {
+		key, value, ok := strings.Cut(field, "=")
+		if !ok || value == "" {
+			return Link{}, fmt.Errorf("link %q: want KEY=VALUE pairs, comma separated", s)
+		}
+		var err error
+		switch key {
+		case "kind":
+			l.Kind = value
+		case "tap":
+			l.Tap = value
+		case "bridge":
+			l.Bridge = value
+		case "parent":
+			l.Parent = value
+		case "mac":
+			_, err = net.ParseMAC(value)
+			l.MAC = value
+		case "ip":
+			l.IP, err = netip.ParseAddr(value)
+		case "address":
+			l.Address, err = netip.ParsePrefix(value)
+		case "gateway":
+			l.Gateway, err = netip.ParseAddr(value)
+		default:
+			err = fmt.Errorf("unknown key %q", key)
+		}
 		if err != nil {
 			return Link{}, fmt.Errorf("link %q: %w", s, err)
 		}
-		l.IP = ip
+	}
+	var missing bool
+	switch l.Kind {
+	case KindNetwork:
+		missing = l.Tap == "" || l.Bridge == "" || l.MAC == ""
+	case KindBridge:
+		missing = l.Tap == "" || l.Bridge == "" || l.MAC == "" || !l.Address.IsValid()
+	case KindMacvlan:
+		missing = l.Parent == "" || l.MAC == "" || !l.Address.IsValid()
+	case KindIpvlan, KindInterface:
+		missing = l.Parent == "" || !l.Address.IsValid()
+	default:
+		return Link{}, fmt.Errorf("link %q: unknown kind %q", s, l.Kind)
+	}
+	if missing {
+		return Link{}, fmt.Errorf("link %q: something a %s link needs is missing", s, l.Kind)
 	}
 	return l, nil
 }
 
 // String is the form ParseLink reads.
 func (l Link) String() string {
-	s := l.Tap + "," + l.MAC + "," + l.Bridge
-	if l.IP.IsValid() {
-		s += "," + l.IP.String()
+	fields := []string{"kind=" + l.Kind}
+	add := func(key, value string) {
+		if value != "" {
+			fields = append(fields, key+"="+value)
+		}
 	}
-	return s
+	add("tap", l.Tap)
+	add("bridge", l.Bridge)
+	add("parent", l.Parent)
+	add("mac", l.MAC)
+	if l.IP.IsValid() {
+		add("ip", l.IP.String())
+	}
+	if l.Address.IsValid() {
+		add("address", l.Address.String())
+	}
+	if l.Gateway.IsValid() {
+		add("gateway", l.Gateway.String())
+	}
+	return strings.Join(fields, ",")
 }
 
-// Name is the container's end of the i'th link, as the program sees it.
-func Name(i int) string { return fmt.Sprintf("eth%d", i) }
+// Name is the container's end of the i'th link, as the program sees it. A
+// NIC moved in keeps its name, which it goes back to the host with.
+func (l Link) Name(i int) string {
+	if l.Kind == KindInterface {
+		return l.Parent
+	}
+	return fmt.Sprintf("eth%d", i)
+}
 
 // Up makes the namespace name with the links, first taking away whatever is
 // left of an earlier one, and waits up to the context's end for each link's
@@ -160,49 +240,89 @@ func openUp() error {
 }
 
 func addLink(ctx context.Context, h *netlink.Handle, ns netns.NsHandle, i int, l Link) error {
-	mac, err := net.ParseMAC(l.MAC)
-	if err != nil {
-		return err
+	var mac net.HardwareAddr
+	if l.MAC != "" {
+		var err error
+		if mac, err = net.ParseMAC(l.MAC); err != nil {
+			return err
+		}
 	}
-	veth := &netlink.Veth{
-		LinkAttrs: netlink.LinkAttrs{Name: l.Tap},
-		PeerName:  Name(i), PeerHardwareAddr: mac, PeerNamespace: netlink.NsFd(int(ns)),
+	switch l.Kind {
+	case KindNetwork, KindBridge:
+		veth := &netlink.Veth{
+			LinkAttrs: netlink.LinkAttrs{Name: l.Tap},
+			PeerName:  l.Name(i), PeerHardwareAddr: mac, PeerNamespace: netlink.NsFd(int(ns)),
+		}
+		if err := netlink.LinkAdd(veth); err != nil {
+			return fmt.Errorf("making %s: %w", l.Tap, err)
+		}
+		if err := waitLink(ctx, l.Bridge, "bridge"); err != nil {
+			return err
+		}
+		br, err := netlink.LinkByName(l.Bridge)
+		if err != nil {
+			return err
+		}
+		host, err := netlink.LinkByName(l.Tap)
+		if err != nil {
+			return err
+		}
+		if err := netlink.LinkSetMaster(host, br); err != nil {
+			return fmt.Errorf("attaching %s to %s: %w", l.Tap, l.Bridge, err)
+		}
+		if err := netlink.LinkSetUp(host); err != nil {
+			return err
+		}
+	case KindMacvlan, KindIpvlan:
+		if err := waitLink(ctx, l.Parent, ""); err != nil {
+			return err
+		}
+		parent, err := netlink.LinkByName(l.Parent)
+		if err != nil {
+			return err
+		}
+		attrs := netlink.LinkAttrs{Name: l.Name(i), ParentIndex: parent.Attrs().Index,
+			HardwareAddr: mac, Namespace: netlink.NsFd(int(ns))}
+		// Bridge mode, so that what else is on the NIC in that mode, the
+		// host's own macvlan for instance, reaches it; L2, so that it is on
+		// the NIC's network as itself, under the NIC's MAC.
+		var link netlink.Link = &netlink.Macvlan{LinkAttrs: attrs, Mode: netlink.MACVLAN_MODE_BRIDGE}
+		if l.Kind == KindIpvlan {
+			link = &netlink.IPVlan{LinkAttrs: attrs, Mode: netlink.IPVLAN_MODE_L2}
+		}
+		if err := netlink.LinkAdd(link); err != nil {
+			return fmt.Errorf("making a %s on %s: %w", l.Kind, l.Parent, err)
+		}
+	case KindInterface:
+		// A NIC that was in a namespace that went a moment ago is on its way
+		// back to the host.
+		if err := waitLink(ctx, l.Parent, ""); err != nil {
+			return err
+		}
+		nic, err := netlink.LinkByName(l.Parent)
+		if err != nil {
+			return err
+		}
+		if err := netlink.LinkSetNsFd(nic, int(ns)); err != nil {
+			return fmt.Errorf("moving %s in: %w", l.Parent, err)
+		}
 	}
-	if err := netlink.LinkAdd(veth); err != nil {
-		return fmt.Errorf("making %s: %w", l.Tap, err)
-	}
-	if err := waitBridge(ctx, l.Bridge); err != nil {
-		return err
-	}
-	br, err := netlink.LinkByName(l.Bridge)
-	if err != nil {
-		return err
-	}
-	host, err := netlink.LinkByName(l.Tap)
-	if err != nil {
-		return err
-	}
-	if err := netlink.LinkSetMaster(host, br); err != nil {
-		return fmt.Errorf("attaching %s to %s: %w", l.Tap, l.Bridge, err)
-	}
-	if err := netlink.LinkSetUp(host); err != nil {
-		return err
-	}
-	inner, err := h.LinkByName(Name(i))
+	inner, err := h.LinkByName(l.Name(i))
 	if err != nil {
 		return err
 	}
 	return h.LinkSetUp(inner)
 }
 
-// waitBridge waits for the network's bridge, which its daemon makes as it
-// starts.
-func waitBridge(ctx context.Context, bridge string) error {
+// waitLink waits for an interface of the host's, of the type if one is
+// given: a network's bridge, which its daemon makes as it starts, or one the
+// host makes late in its boot.
+func waitLink(ctx context.Context, name, typ string) error {
 	for {
-		link, err := netlink.LinkByName(bridge)
+		link, err := netlink.LinkByName(name)
 		if err == nil {
-			if link.Type() != "bridge" {
-				return fmt.Errorf("%s is a %s, not a bridge", bridge, link.Type())
+			if typ != "" && link.Type() != typ {
+				return fmt.Errorf("%s is a %s, not a %s", name, link.Type(), typ)
 			}
 			return nil
 		}
@@ -212,18 +332,21 @@ func waitBridge(ctx context.Context, bridge string) error {
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("bridge %s did not appear: %w", bridge, ctx.Err())
+			return fmt.Errorf("%s did not appear: %w", name, ctx.Err())
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
 }
 
-// configure asks the network for the link's address and sets it.
+// configure sets the link's address: its own, or the one the network gives it.
 func configure(ctx context.Context, h *netlink.Handle, ns netns.NsHandle, i int, l Link, logf func(string, ...any)) error {
+	if l.Kind != KindNetwork {
+		return configureFixed(h, i, l, logf)
+	}
 	var ack *dhcpv4.DHCPv4
 	var ip netip.Addr
 	for {
-		lease, err := request(ctx, ns, Name(i))
+		lease, err := request(ctx, ns, l.Name(i))
 		if err != nil {
 			return fmt.Errorf("asking network bridge %s for an address: %w", l.Bridge, err)
 		}
@@ -249,19 +372,44 @@ func configure(ctx context.Context, h *netlink.Handle, ns netns.NsHandle, i int,
 		return fmt.Errorf("bridge %s: the answer has no subnet mask", l.Bridge)
 	}
 	bits, _ := mask.Size()
-	link, err := h.LinkByName(Name(i))
+	var gw netip.Addr
+	if routers := ack.Router(); len(routers) > 0 {
+		gw, _ = netip.AddrFromSlice(routers[0].To4())
+	}
+	logf("%s: %s/%d on bridge %s", l.Name(i), ip, bits, l.Bridge)
+	return setAddress(h, l.Name(i), netip.PrefixFrom(ip, bits), gw, 100+i)
+}
+
+// configureFixed sets a link's own address and default route. Its route is
+// preferred to the spec's networks'.
+func configureFixed(h *netlink.Handle, i int, l Link, logf func(string, ...any)) error {
+	where := l.Parent
+	if l.Kind == KindBridge {
+		where = l.Bridge
+	}
+	if l.Kind == KindInterface {
+		logf("%s: %s, the host's NIC", l.Name(i), l.Address)
+	} else {
+		logf("%s: %s, %s on %s", l.Name(i), l.Address, l.Kind, where)
+	}
+	return setAddress(h, l.Name(i), l.Address, l.Gateway, 50)
+}
+
+// setAddress puts an address on an interface in the namespace, and a default
+// route through gw, if it is valid, with the metric.
+func setAddress(h *netlink.Handle, name string, addr netip.Prefix, gw netip.Addr, metric int) error {
+	link, err := h.LinkByName(name)
 	if err != nil {
 		return err
 	}
-	addr := &netlink.Addr{IPNet: &net.IPNet{IP: ip.AsSlice(), Mask: mask}}
-	if err := h.AddrAdd(link, addr); err != nil {
-		return fmt.Errorf("%s: setting %s/%d: %w", Name(i), ip, bits, err)
+	ipnet := &net.IPNet{IP: addr.Addr().AsSlice(), Mask: net.CIDRMask(addr.Bits(), 32)}
+	if err := h.AddrAdd(link, &netlink.Addr{IPNet: ipnet}); err != nil {
+		return fmt.Errorf("%s: setting %s: %w", name, addr, err)
 	}
-	logf("%s: %s/%d on bridge %s", Name(i), ip, bits, l.Bridge)
-	if routers := ack.Router(); len(routers) > 0 {
-		route := &netlink.Route{LinkIndex: link.Attrs().Index, Gw: routers[0], Priority: 100 + i}
+	if gw.IsValid() {
+		route := &netlink.Route{LinkIndex: link.Attrs().Index, Gw: gw.AsSlice(), Priority: metric}
 		if err := h.RouteAdd(route); err != nil {
-			return fmt.Errorf("%s: default route through %s: %w", Name(i), routers[0], err)
+			return fmt.Errorf("%s: default route through %s: %w", name, gw, err)
 		}
 	}
 	return nil
@@ -315,6 +463,9 @@ func clientIn(ns netns.NsHandle, link string) (*nclient4.Client, error) {
 // links, and removes any host end still there. A namespace that is not there
 // is not an error.
 func Down(name string, links []Link) error {
+	if err := giveBack(name); err != nil {
+		return err
+	}
 	// Not netns.DeleteNamed: a file left with nothing mounted on it, by a
 	// make that went wrong half way, is to be removed too.
 	err := unix.Unmount(Path(name), unix.MNT_DETACH)
@@ -325,6 +476,11 @@ func Down(name string, links []Link) error {
 		return fmt.Errorf("removing network namespace %s: %w", name, err)
 	}
 	for _, l := range links {
+		if l.Tap == "" {
+			// A macvlan or an ipvlan goes with the namespace, and a NIC
+			// goes back to the host.
+			continue
+		}
 		link, err := netlink.LinkByName(l.Tap)
 		if err != nil {
 			continue
@@ -336,6 +492,60 @@ func Down(name string, links []Link) error {
 			if !errors.As(err, &notFound) {
 				return fmt.Errorf("removing %s: %w", l.Tap, err)
 			}
+		}
+	}
+	return nil
+}
+
+// giveBack moves every NIC of the host's that is in the namespace back to
+// the host's. The kernel would give a physical one back when the namespace
+// goes, but it deletes a virtual one, a VLAN or a bond for instance, with the
+// namespace. What spawnah made there itself is left to go with it. It is
+// found in the namespace, not from the links: the unit that stops a
+// container may no longer have them.
+func giveBack(name string) error {
+	ns, err := netns.GetFromPath(Path(name))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("network namespace %s: %w", name, err)
+	}
+	defer ns.Close()
+	h, err := netlink.NewHandleAt(ns)
+	if err != nil {
+		// A file with no namespace mounted on it.
+		return nil //nolint:nilerr // nothing in it to give back
+	}
+	defer h.Close()
+	links, err := h.LinkList()
+	if err != nil {
+		return fmt.Errorf("network namespace %s: %w", name, err)
+	}
+	for _, link := range links {
+		switch link.Type() {
+		case "veth", "macvlan", "ipvlan":
+			continue
+		// Every namespace has one of these for each tunnel module the host
+		// has loaded, its own, which cannot leave it.
+		case "ipip", "sit", "gre", "gretap", "erspan", "ip6tnl", "ip6gre", "ip6gretap", "ip6erspan", "vti", "vti6":
+			continue
+		}
+		if link.Attrs().Name == "lo" {
+			continue
+		}
+		// Down first, and without the container's address, so that it goes
+		// back as the host had it before.
+		_ = h.LinkSetDown(link)
+		if addrs, err := h.AddrList(link, netlink.FAMILY_ALL); err == nil {
+			for _, a := range addrs {
+				_ = h.AddrDel(link, &a)
+			}
+		}
+		// One that cannot leave its namespace, of a kind not listed above,
+		// was made there and goes with it.
+		if err := h.LinkSetNsPid(link, 1); err != nil && !errors.Is(err, unix.EINVAL) {
+			return fmt.Errorf("giving %s back to the host: %w", link.Attrs().Name, err)
 		}
 	}
 	return nil

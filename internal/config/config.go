@@ -343,9 +343,16 @@ func Parse(data, baseDir string) (*Config, error) {
 				ct.ExtraMACs = append(ct.ExtraMACs, deriveMAC(c.Project, name+" card "+n, ""))
 			}
 		}
+		// The host's network is likely one other hosts are on, and the same
+		// spec on two of them must not give one address twice.
+		ct.HostMAC = ""
+		if kind, parent := ct.HostLink(); kind == "bridge" || kind == "macvlan" {
+			ct.HostMAC = deriveMAC(c.Project, name+" card "+kind+" "+parent, hostID())
+		}
 		c.Containers[name] = ct
 	}
 	errs = append(errs, addressClashes(c.VMs, c.Containers)...)
+	errs = append(errs, hostLinkClashes(c.VMs, c.Containers)...)
 	deps, kinds := map[string][]string{}, map[string]string{}
 	for name, v := range c.VMs {
 		deps[name], kinds[name] = v.DependsOn, "vm"
@@ -917,10 +924,23 @@ func addressClashes(vms map[string]VM, cts map[string]Container) []error {
 	}
 	for _, name := range sortedKeys(cts) {
 		ct := cts[name]
-		all = append(all, cards{"container." + name, ct.MAC, ct.IP, ct.ExtraMACs, ct.Networks})
+		extra := ct.ExtraMACs
+		if ct.HostMAC != "" {
+			extra = append(slices.Clone(extra), ct.HostMAC)
+		}
+		all = append(all, cards{"container." + name, ct.MAC, ct.IP, extra, ct.Networks})
 	}
 	var errs []error
 	macs, ips := map[string]string{}, map[string]string{}
+	for _, name := range sortedKeys(cts) {
+		if a, err := netip.ParsePrefix(cts[name].Address); err == nil {
+			key := "address " + a.Addr().String()
+			if other, ok := ips[key]; ok {
+				errs = append(errs, fmt.Errorf("container.%s: address %s is also %s's", name, a.Addr(), other))
+			}
+			ips[key] = "container." + name
+		}
+	}
 	for _, c := range all {
 		if other, ok := macs[c.mac]; ok && c.mac != "" {
 			errs = append(errs, fmt.Errorf("%s: mac %s is also %s's", c.who, c.mac, other))

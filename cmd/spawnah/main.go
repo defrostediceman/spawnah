@@ -955,7 +955,11 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 		case r.Kind == resource.KindNetwork:
 			row.Subnet = r.Network.Subnet.String()
 		case r.Kind == resource.KindContainer && len(r.Container.NICs) == 0:
-			// On the host's network: the host's address is its own.
+			// On the host's network the host's address is its own; on one
+			// of the host's it has the one it was given.
+			if hl := r.Container.HostLink; hl != nil {
+				row.Address, _, _ = strings.Cut(hl.Address, "/")
+			}
 		case r.Kind == resource.KindContainer:
 			// The first interface's, which it was given before it started.
 			nic := r.Container.NICs[0]

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -23,6 +24,7 @@ import (
 	"github.com/defrostediceman/spawnah/internal/plan"
 	"github.com/defrostediceman/spawnah/internal/resource"
 	"github.com/defrostediceman/spawnah/internal/unit"
+	"github.com/vishvananda/netlink"
 )
 
 // Systemd is the part of systemd that applying a plan needs.
@@ -387,10 +389,16 @@ func checkContainer(ct *resource.Container) error {
 				"bind onto a directory or file the image has, or add it to the image")
 		}
 	}
-	if len(ct.NICs) > 0 && !ct.Isolated {
+	if hl := ct.HostLink; hl != nil && hl.Kind == "interface" {
+		if why := nicInUse(hl.Parent); why != "" {
+			return hint.New(fmt.Sprintf("interface %s: %s, and the container would take it from the host", hl.Parent, why),
+				"give the container a macvlan or ipvlan on it instead, or a NIC the host does not use")
+		}
+	}
+	if ct.OwnNetwork() && !ct.Isolated {
 		if _, err := os.Stat(uplinkResolvConf); err != nil {
-			return hint.New(fmt.Sprintf("networks: %s is not there, which a container on networks of its own takes its DNS servers from", uplinkResolvConf),
-				"run systemd-resolved on the host, or leave networks out to share the host's network")
+			return hint.New(fmt.Sprintf("%s is not there, which a container with a network of its own takes its DNS servers from", uplinkResolvConf),
+				"run systemd-resolved on the host, or leave its networks out to share the host's network")
 		}
 	}
 	return checkCredentials(&resource.VM{Credentials: ct.Credentials})
@@ -433,6 +441,38 @@ func inRoot(root, path string) bool {
 		}
 		parts = append(strings.Split(strings.Trim(filepath.Clean(link), "/"), "/"), parts...)
 		cur = "/"
+	}
+	return true
+}
+
+// nicInUse says why the host needs the NIC: it is a port of a bridge, or the
+// host's default route goes through it. Empty when neither, or when it is
+// not on the host now, which a container that has it already is.
+var nicInUse = func(name string) string {
+	link, err := netlink.LinkByName(name)
+	if err != nil {
+		return ""
+	}
+	if link.Attrs().MasterIndex != 0 {
+		return "it is a port of a bridge or a bond of the host's"
+	}
+	routes, err := netlink.RouteList(link, netlink.FAMILY_ALL)
+	if err != nil {
+		return ""
+	}
+	for _, r := range routes {
+		if r.Dst == nil || r.Dst.IP.IsUnspecified() && isZero(r.Dst.Mask) {
+			return "the host's default route goes through it"
+		}
+	}
+	return ""
+}
+
+func isZero(mask net.IPMask) bool {
+	for _, b := range mask {
+		if b != 0 {
+			return false
+		}
 	}
 	return true
 }
