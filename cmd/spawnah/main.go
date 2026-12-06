@@ -628,7 +628,7 @@ func confirm(e env, actions []plan.Action, yes bool) bool {
 }
 
 func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error) {
-	var rows []statusRow
+	rows := []statusRow{}
 	// A running VM has the MAC its unit was installed with, which is not
 	// the spec's if that was edited since.
 	installed := map[string]string{}

@@ -48,11 +48,14 @@ be wrong before anything is changed, such as a credential file that is not
 there, stops `up` before it starts.
 
 `plan --json` and `status --json` print the same as JSON, for a program to
-read: a plan's `actions`, each with its `id`, `op` (`create`, `update`,
-`replace`, `refresh`, `delete` or `start`), `changes` and whether it
-`loses_data`, and how many `unchecked_images` could not be looked up; a
-status's `resources`, each with its `id`, `state`, `restarts`, `address`,
-`mac` or `subnet`, and `notes`. Notes about a plan still go to stderr.
+read. A plan has `actions`, each with its `id`, `kind`, `name`, `op`
+(`create`, `update`, `replace`, `refresh`, `delete` or `start`), the
+`changes` behind it if any, and whether it `loses_data`; and
+`unchecked_images`, how many images could not be looked up. A status has the
+`project` and its `resources`, each with its `id`, `kind`, `name` and `state`,
+and where there is one its `restarts`, `address`, `mac`, `subnet` and `notes`:
+a running VM with no `address` has no lease yet. Notes about a plan still go
+to stderr.
 
 `status` shows each resource's state, how many times systemd has restarted it
 since it was last started by `up` or by hand, and its address. For an
