@@ -246,3 +246,26 @@ func TestUnrecordedImageOfEphemeralVMIsARefresh(t *testing.T) {
 		}
 	}
 }
+
+func TestDiffReplacing(t *testing.T) {
+	d := []resource.Resource{net("lan", "a"), vm("web", "b", "c"), vm("db", "d", "e"), vm("new", "f", "g")}
+	e := []host.Existing{have(d[0]), have(d[1]), have(d[2])}
+
+	// One VM named: it alone is replaced, though nothing about it changed.
+	actions := DiffReplacing(d, e, []string{"web", "new"})
+	if got := summarise(actions); got != "-/+vm.web +vm.new" {
+		t.Fatalf("plan = %q", got)
+	}
+	if !actions[0].Destructive() || len(actions[0].Changes) != 1 || actions[0].Changes[0] != Asked {
+		t.Errorf("replace = %+v", actions[0])
+	}
+	// A network of the same name is not a VM.
+	if got := summarise(DiffReplacing(d, e, []string{"lan"})); got != "+vm.new" {
+		t.Errorf("plan = %q", got)
+	}
+	// It wins over what would otherwise be an update or a start.
+	e[1].Hash, e[2].Active = "old", false
+	if got := summarise(DiffReplacing(d, e, []string{"web", "db"})); got != "-/+vm.web -/+vm.db +vm.new" {
+		t.Errorf("plan = %q", got)
+	}
+}

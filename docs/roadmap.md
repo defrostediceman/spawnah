@@ -68,6 +68,7 @@ From the same operators, once their runners were on spawnah.
 | A longest time for an ephemeral VM to run from one start | Built. `vm.NAME.max_uptime`: the host stops the VM and it starts again with a new root. A runner stuck before it finished booting showed as running, and nothing inside it could tell |
 | A guest that boots, fails at its work and powers off, over and over, is slowed down | Built. `vm.NAME.healthy_status`: the guest reports when it is in working order, and a start that ends without that counts as trouble. Counting starts would not do: a runner on a queue of short jobs restarts as often as a broken one |
 | A unit changed by hand, or disabled, shows in the plan | Built. Each unit records a sum of what spawnah wrote, and `up` puts it back |
+| One VM's disk built again on demand | Built. `up --replace VM` plans a replace for the VM named, whatever else has or has not changed. Not a command of its own: it is the same plan and the same question as any replace |
 | A VM's console kept on the host | Built. `vm.NAME.log_console` copies it to the journal under the VM's unit, so a boot that failed can be read after the VM has cycled |
 
 ### Later
