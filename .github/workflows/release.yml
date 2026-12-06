@@ -1,0 +1,75 @@
+name: Release
+
+# A tag vMAJOR.MINOR.PATCH (with an optional -prerelease) on a commit that is
+# on main publishes a GitHub release of that commit: `just ci` and the end to
+# end test first, then both binaries stamped with the tag, checked static, and
+# their sums. A tag with a -prerelease part makes a prerelease.
+# The build job runs the code being released and holds no write token; only
+# the job that publishes what it built does, and that job checks out and runs
+# nothing of the repo's.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Check & build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # to tell whether the tag is on main
+          persist-credentials: false
+      - name: The tag is on main
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          git fetch -q origin refs/heads/main:refs/remotes/origin/main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::$TAG is not on main"; exit 1; }
+      - uses: ./.github/actions/setup-just-pinned
+      - run: just runner-podman
+      - run: just ci
+      - run: just test-e2e
+      - env:
+          TAG: ${{ github.ref_name }}
+        run: just release-assets "$TAG" "$RUNNER_TEMP/release"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          DIR: ${{ runner.temp }}/release
+        run: |
+          cd "$DIR"
+          sha256sum -c SHA256SUMS
+          pre=()
+          [[ "$TAG" != *-* ]] || pre=(--prerelease)
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" \
+            --generate-notes "${pre[@]}" spawnah-linux-amd64 spawnah-linux-arm64 SHA256SUMS

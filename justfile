@@ -195,6 +195,23 @@ reproducible:
     diff -r "$a" "$b"
     echo "reproducible: $(ls "$a" | wc -l) binaries byte-identical"
 
+[group('release')]
+[positional-arguments]
+release-assets tag out=(dist / "release"):
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # the files a release publishes, for TAG: both binaries, stamped with it,
+    # checked static, and their sums. The tag is an argument, never script
+    # text: a git tag may hold "$(".
+    tag=$1 out=${2:-{{ quote(dist / "release") }}}
+    [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]] \
+        || { echo "tag '$tag' is not vMAJOR.MINOR.PATCH, with an optional -prerelease" >&2; exit 1; }
+    rm -rf "$out"
+    RELEASE_TAG="$tag" just build "$out"
+    just static-check "$out"
+    (cd "$out" && sha256sum spawnah-linux-amd64 spawnah-linux-arm64 > SHA256SUMS)
+    cat "$out/SHA256SUMS"
+
 [group('ci')]
 runner-podman:
     #!/usr/bin/env bash
