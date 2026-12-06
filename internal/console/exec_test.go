@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -125,5 +126,60 @@ func TestRunModes(t *testing.T) {
 	out, _ := io.ReadAll(r)
 	if !strings.Contains(string(out), "/dev/pts/") || !strings.HasSuffix(string(out), "\n1\n") {
 		t.Errorf("out %q", out)
+	}
+}
+
+// -t with input that ends: the end reaches what it runs, which does not
+// see the input again.
+func TestRunTerminalInputEnds(t *testing.T) {
+	if _, err := os.Stat("/dev/ptmx"); err != nil {
+		t.Skip("no pseudo-terminal")
+	}
+	in, err := os.CreateTemp(t.TempDir(), "in")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.WriteString("one\nlast"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	var code int
+	go func() {
+		code, err = Run([]string{"/bin/sh", "-c", "cat; exit 4"}, nil, in, w, Terminal)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("did not end")
+	}
+	_ = w.Close()
+	out, _ := io.ReadAll(r)
+	if err != nil || code != 4 || string(out) != "one\r\nlast" {
+		t.Errorf("code %d, err %v, out %q", code, err, out)
+	}
+}
+
+// Ctrl-C at a terminal that is not made raw reaches what it runs.
+func TestRunPassesSignals(t *testing.T) {
+	never, hold, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Close()
+	go func() {
+		time.Sleep(500 * time.Millisecond)
+		_ = syscall.Kill(os.Getpid(), syscall.SIGINT)
+	}()
+	code, err := Run([]string{"/bin/sh", "-c", "trap 'exit 9' INT; while :; do sleep 0.1; done"}, nil, never, os.Stderr, Pipes)
+	if err != nil || code != 9 {
+		t.Errorf("code %d, err %v", code, err)
 	}
 }

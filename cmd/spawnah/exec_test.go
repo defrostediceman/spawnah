@@ -96,6 +96,7 @@ func TestExec(t *testing.T) {
 		{[]string{"-i", "-t", "web"}, console.Terminal, "-- /bin/sh -c TERM=xterm exec /bin/sh"},
 		{[]string{"web", "ls", "-it"}, console.Auto, "-- ls -it"},
 		{[]string{"-u", "1000", "web", "--", "grep", "-ti", "x"}, console.Auto, "-- grep -ti x"},
+		{[]string{"--u", "0", "-it", "web"}, console.Terminal, "--setuid=0 --setgid=0 -- /bin/sh -c TERM=xterm exec /bin/sh"},
 	} {
 		exec(c.args...)
 		if got := strings.Join(gotArgs, " "); !strings.HasSuffix(got, c.tail) || gotMode != c.mode {

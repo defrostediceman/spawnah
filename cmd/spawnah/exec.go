@@ -180,7 +180,7 @@ func podmanFlags(args []string) []string {
 		case a == "-it" || a == "-ti":
 			out = append(out, "-i", "-t")
 			continue
-		case a == "-f" || a == "-u":
+		case a == "-f" || a == "-u" || a == "--f" || a == "--u":
 			out = append(out, a)
 			if i+1 < len(args) {
 				i++

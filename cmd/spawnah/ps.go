@@ -18,6 +18,7 @@ import (
 
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/hint"
+	"github.com/defrostediceman/spawnah/internal/resource"
 )
 
 const psUsage = "usage: spawnah ps [-f FILE] [--json] [CONTAINER]"
@@ -59,13 +60,21 @@ func cmdPs(ctx context.Context, e env, cfg *config.Config, name string) error {
 	if err != nil {
 		return err
 	}
-	// The init's control group, and those under it, are the container's:
-	// a command exec runs joins its program's, which is the init's.
+	// The unit's control group, and every one under it: not the init's
+	// alone, which root in the container can move it out of, into a group
+	// of its own making with nothing else in it.
 	path, ok := e.unitCgroup(leader, cfg.Project, name)
 	if !ok {
 		return containerNotRunning(cfg.Project, name)
 	}
+	unitName := "/" + resource.UnitName(cfg.Project, resource.KindContainer, name)
+	if i := strings.Index(path+"/", unitName+"/"); i >= 0 {
+		path = path[:i+len(unitName)]
+	}
 	levels := len(nsPIDs(e.proc, leader))
+	// Every process's user is numbered as the init's user namespace numbers
+	// it: one in a namespace of its own inside has a map of its own.
+	uidMap, _ := os.ReadFile(filepath.Join(e.proc, strconv.Itoa(leader), "uid_map")) //nolint:gosec // a number
 	var rows []psRow
 	err = filepath.WalkDir(filepath.Join(e.cgroup, path), func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.Name() != "cgroup.procs" {
@@ -81,9 +90,11 @@ func cmdPs(ctx context.Context, e env, cfg *config.Config, name string) error {
 				continue
 			}
 			// One that is in the group but not in the container's
-			// namespace, such as nsenter outside what it runs, is not one
-			// of its processes.
-			if row, ok := e.psRow(n, levels); ok {
+			// namespace, such as nsenter outside what it runs or nspawn
+			// itself, is not one of its processes. A number that has passed
+			// since to a process of another unit's is not either: it is
+			// still in the unit's group once read.
+			if row, ok := e.psRow(n, levels, uidMap); ok && e.underCgroup(n, path) {
 				rows = append(rows, row)
 			}
 		}
@@ -118,9 +129,24 @@ func cmdPs(ctx context.Context, e env, cfg *config.Config, name string) error {
 	return w.Flush()
 }
 
+// underCgroup is whether process pid is in control group path or one under it.
+func (e env) underCgroup(pid int, path string) bool {
+	cgroup, err := os.ReadFile(filepath.Join(e.proc, strconv.Itoa(pid), "cgroup")) //nolint:gosec // a number
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(cgroup), "\n") {
+		if p, ok := strings.CutPrefix(line, "0::"); ok && p == filepath.Clean(p) && (p == path || strings.HasPrefix(p, path+"/")) {
+			return true
+		}
+	}
+	return false
+}
+
 // psRow reads what /proc has of process pid, if it is levels deep in PID
-// namespaces, as the container's init is.
-func (e env) psRow(n, levels int) (psRow, bool) {
+// namespaces, as the container's init is, or deeper: in a namespace the
+// container made, it is shown with the container's number for it.
+func (e env) psRow(n, levels int, uidMap []byte) (psRow, bool) {
 	pid := strconv.Itoa(n)
 	status, err := os.ReadFile(filepath.Join(e.proc, pid, "status"))
 	if err != nil {
@@ -147,13 +173,13 @@ func (e env) psRow(n, levels int) (psRow, bool) {
 			row.RSS = kb * 1024
 		}
 	}
-	if len(nspid) == 0 || len(nspid) != levels {
+	if levels == 0 || len(nspid) < levels {
 		return psRow{}, false
 	}
-	if row.PID, err = strconv.Atoi(nspid[len(nspid)-1]); err != nil {
+	if row.PID, err = strconv.Atoi(nspid[levels-1]); err != nil {
 		return psRow{}, false
 	}
-	row.UID = e.innerUID(pid, hostUID)
+	row.UID = innerUID(uidMap, hostUID)
 	// utime and stime, after the name, which may itself hold a ")".
 	if stat, err := os.ReadFile(filepath.Join(e.proc, pid, "stat")); err == nil {
 		if i := strings.LastIndexByte(string(stat), ')'); i >= 0 {
@@ -174,11 +200,10 @@ func (e env) psRow(n, levels int) (psRow, bool) {
 	return row, true
 }
 
-// innerUID is the container's number for user uid of the host's, as process
-// pid's user namespace maps it: -1 if it does not.
-func (e env) innerUID(pid string, uid int64) int64 {
-	m, err := os.ReadFile(filepath.Join(e.proc, pid, "uid_map"))
-	if err != nil || uid < 0 {
+// innerUID is the container's number for user uid of the host's, as its
+// uid_map, m, maps it: -1 if it does not.
+func innerUID(m []byte, uid int64) int64 {
+	if uid < 0 {
 		return -1
 	}
 	for _, line := range strings.Split(string(m), "\n") {
