@@ -311,11 +311,13 @@ func TestConfirm(t *testing.T) {
 	if !confirm(f.env, create, false) {
 		t.Error("asked about a plan that destroys nothing")
 	}
-	if !confirm(f.env, destroy, true) {
-		t.Error("-y did not skip the question")
+	f.out.Reset()
+	if !confirm(f.env, destroy, true) || !strings.Contains(f.out.String(), "This destroys the disk of 1 VM (vm.web), and -y was given.") {
+		t.Errorf("-y did not skip the question, or did not say what is lost:\n%s", f.out.String())
 	}
-	if confirm(f.env, destroy, false) {
-		t.Error("destroyed data with no answer on stdin")
+	f.out.Reset()
+	if confirm(f.env, destroy, false) || !strings.Contains(f.out.String(), `This destroys the disk of 1 VM (vm.web). Type "yes" to continue: `) {
+		t.Errorf("destroyed data with no answer on stdin, or did not say what is lost:\n%s", f.out.String())
 	}
 	f.env.stdin = strings.NewReader("y\n")
 	if confirm(f.env, destroy, false) {
