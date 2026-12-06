@@ -245,6 +245,17 @@ func TestSeveralCardsUnit(t *testing.T) {
 		"ExecStartPost=/usr/local/bin/spawnah internal tap-attach --tap "+san.Tap+" --bridge "+san.Bridge+" --timeout 30s\n"+
 			"ExecStartPost=/usr/local/bin/spawnah internal tap-attach --tap "+br.Tap+" --bridge br0 --timeout 30s\n"+
 			"ExecStartPost=/usr/local/bin/spawnah internal tap-attach --tap vt-lab-a --bridge "+r.VM.Bridge+" --timeout 30s\n")
+	// A VM whose starts are slowed hears of every attach that fails, and is
+	// told it is attached once all of them are.
+	slowed := Render(parse("networks = [\"lan\", \"san\"]\nbridge = \"br0\"\nephemeral = true\nhealthy_status = \"ok\"\n"), opts(t)).Content
+	note := "--trouble " + resource.TroubleFile("lab", "a")
+	wantAll(t, "slowed", slowed,
+		"--bridge "+san.Bridge+" --timeout 30s "+note+"\n",
+		"--bridge br0 --timeout 30s "+note+"\n",
+		"--tap vt-lab-a --bridge "+r.VM.Bridge+" --timeout 30s "+note+" --done /run/spawnah/lab-a/attached\n")
+	if strings.Count(slowed, "--done") != 1 {
+		t.Errorf("more than one attach says the VM is attached:\n%s", slowed)
+	}
 	// A VM with one card is what it was before a VM could have more.
 	if strings.Contains(Render(one, opts(t)).Content, "QEMU_EXTRA") || strings.Contains(one.SpecJSON(), "nics") {
 		t.Error("a VM with one card has something of several")

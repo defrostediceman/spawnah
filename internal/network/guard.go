@@ -264,7 +264,8 @@ func applyGuard(bridge string, rules []guardRule, apart bool) error {
 			Name: apartChain, Table: t, Type: nftables.ChainTypeFilter,
 			Hooknum: nftables.ChainHookForward, Priority: nftables.ChainPriorityFilter,
 		})
-		// vmspawn names every VM's tap "vt-" and the machine's name. The
+		// vmspawn names every VM's tap "vt-" and the machine's name, and
+		// spawnah a VM's further cards' taps "vt-" and a sum. The
 		// bridge is named too: taps of other networks' VMs are on other
 		// bridges, and none of this one's business.
 		tap := func(key expr.MetaKey) []expr.Any {

@@ -149,6 +149,8 @@ func vmService(r resource.Resource, o Options) string {
 	// Every card but the first is one QEMU is asked for outright, with a tap
 	// of a name spawnah chose: vmspawn makes one card and no more.
 	var extra []string
+	// Each attach, as its command line; the first card's goes last.
+	var attaches [][]string
 	hostBridge := v.HostBridge != ""
 	for _, name := range append([]string{v.Network}, nicNetworks(v.NICs)...) {
 		if name == "" {
@@ -165,8 +167,7 @@ func vmService(r resource.Resource, o Options) string {
 		if n.HostBridge != "" {
 			to, hostBridge = n.HostBridge, true
 		}
-		attach += "ExecStartPost=" + quoteArgs(o.Bin, "internal", "tap-attach",
-			"--tap", n.Tap, "--bridge", to, "--timeout", "30s") + "\n"
+		attaches = append(attaches, []string{o.Bin, "internal", "tap-attach", "--tap", n.Tap, "--bridge", to, "--timeout", "30s"})
 	}
 	if len(extra) > 0 {
 		mac += "Environment=\"SYSTEMD_VMSPAWN_QEMU_EXTRA=" + strings.Join(extra, " ") + "\"\n"
@@ -192,8 +193,8 @@ func vmService(r resource.Resource, o Options) string {
 	// The first card's last: for a VM whose starts are slowed it is the one
 	// that says the VM is attached.
 	if bridge != "" {
-		attach += "ExecStartPost=" + quoteArgs(o.Bin, "internal", "tap-attach",
-			"--tap", TapName(v.Machine), "--bridge", bridge, "--timeout", "30s") + "\n"
+		attaches = append(attaches, []string{o.Bin, "internal", "tap-attach",
+			"--tap", TapName(v.Machine), "--bridge", bridge, "--timeout", "30s"})
 	}
 
 	// A credential that comes from a command is made anew before every
@@ -216,10 +217,19 @@ func vmService(r resource.Resource, o Options) string {
 		mac += "ExecStartPre=" + quoteArgs(o.Bin, "internal", "cred-wait", "--state", note) + "\n"
 		run = append(run, "--trouble", note, "--stopping", filepath.Join(rundir, "stopping"))
 		stop = append(stop, "--mark", filepath.Join(rundir, "stopping"))
-		if attach != "" {
+		// Every attach that fails says so in the note; the last says when
+		// all of them are done.
+		if len(attaches) > 0 {
 			run = append(run, "--await", filepath.Join(rundir, "attached"))
-			attach = strings.TrimSuffix(attach, "\n") + " " + quoteArgs("--trouble", note, "--done", filepath.Join(rundir, "attached")) + "\n"
+			for i := range attaches {
+				attaches[i] = append(attaches[i], "--trouble", note)
+			}
+			last := len(attaches) - 1
+			attaches[last] = append(attaches[last], "--done", filepath.Join(rundir, "attached"))
 		}
+	}
+	for _, argv := range attaches {
+		attach += "ExecStartPost=" + quoteArgs(argv...) + "\n"
 	}
 	// Encrypted files are decrypted by systemd, in memory, into the unit's
 	// credentials directory: the host's secrets for the commands to read

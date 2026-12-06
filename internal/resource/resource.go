@@ -158,10 +158,12 @@ type NIC struct {
 
 // ExtraTap is the host's interface for a VM's card, beyond its first, on the
 // named network or host bridge: stable, and within the kernel's 15
-// characters whatever the names are.
+// characters whatever the names are. It starts "vt-" as vmspawn's own taps
+// do, so that a network's rules for VMs' ports hold it too, and cannot be
+// one of those: a machine's name always has a "-" in it.
 func ExtraTap(project, vm, card string) string {
 	sum := sha256.Sum256([]byte(project + "/" + vm + "/" + card))
-	return "vx-" + hex.EncodeToString(sum[:])[:10]
+	return "vt-" + hex.EncodeToString(sum[:])[:10]
 }
 
 // Install is how `bootc install` is asked to put the image on the disk.
