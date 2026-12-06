@@ -63,8 +63,8 @@ type Applier struct {
 func (a *Applier) path(p string) string { return filepath.Join(a.Root, p) }
 
 // Apply carries out the actions in order. A VM that cannot be made or started
-// does not stop the VMs after it: they have nothing to do with each other,
-// and one with a credential command that fails is tried again by its unit in
+// does not stop the VMs after it: one that depends on it is only ordered
+// after it, and one with a credential command that fails is tried again by its unit in
 // any case. Anything else that fails stops the rest, which may depend on
 // it: a network its VMs need, or a VM that could not be deleted and is still
 // on its network. And once any VM has failed no network is removed: the VM
