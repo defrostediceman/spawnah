@@ -70,6 +70,16 @@ func (a Action) Destructive() bool {
 // going away first, then networks, then VMs, then networks that are going
 // away. That keeps every VM's network alive for as long as the VM uses it.
 func Diff(desired []resource.Resource, existing []host.Existing) []Action {
+	return DiffReplacing(desired, existing, nil)
+}
+
+// Asked is the reason a plan gives for replacing a VM that was named to be.
+const Asked = "asked for with --replace"
+
+// DiffReplacing is Diff with the named VMs replaced whatever else is or is
+// not to change about them: for a disk to be built again as the image has
+// it. A VM that does not exist yet is created, as it would be anyway.
+func DiffReplacing(desired []resource.Resource, existing []host.Existing, replace []string) []Action {
 	type key struct {
 		kind resource.Kind
 		name string
@@ -91,6 +101,8 @@ func Diff(desired []resource.Resource, existing []host.Existing) []Action {
 		switch {
 		case e == nil:
 			a = Action{Op: Create, Desired: d}
+		case d.Kind == resource.KindVM && slices.Contains(replace, d.Name):
+			a = Action{Op: Replace, Desired: d, Existing: e, Changes: append([]string{Asked}, changes(d.SpecJSON(), e.Spec)...)}
 		case d.Kind == resource.KindVM && e.DiskHash != d.DiskHash:
 			a = Action{Op: Replace, Desired: d, Existing: e, Changes: changes(d.SpecJSON(), e.Spec)}
 		case d.ImageDigest != "" && e.ImageDigest != "" && d.ImageDigest != e.ImageDigest:

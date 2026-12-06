@@ -254,6 +254,11 @@ image's own: an image whose bootc is older, or that lacks what an option
 needs, fails to build and says why with `-v`. Each is part of what the disk
 is, so changing one rebuilds the disk.
 
+To build one VM's disk again when nothing about it has changed, name it:
+`spawnah up --replace web`. The VM is planned as a replace, which `up` asks
+about as for any other, and `plan --replace web` shows the plan without
+doing it. The VM's data disk is kept. The flag may be given more than once.
+
 `plan` and `up` ask the registry what each image's name stands for now, and a
 VM whose disk was built from something else is planned as a replace:
 
