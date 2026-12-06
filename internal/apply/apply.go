@@ -93,7 +93,14 @@ func (a *Applier) Apply(ctx context.Context, actions []plan.Action) error {
 				}
 			}
 		}
-		if b := act.Desired.VM.HostBridge; b != "" {
+		bridges := []string{act.Desired.VM.HostBridge}
+		for _, n := range act.Desired.VM.NICs {
+			bridges = append(bridges, n.HostBridge)
+		}
+		for _, b := range bridges {
+			if b == "" {
+				continue
+			}
 			if err := a.IsBridge(b); err != nil {
 				return fmt.Errorf("%s: %w", act.ID(), hint.Wrap(err,
 					"bridge names a bridge the host already has; spawnah does not make it"))

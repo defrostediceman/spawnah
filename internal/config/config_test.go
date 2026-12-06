@@ -6,6 +6,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -91,7 +92,7 @@ func TestParseErrors(t *testing.T) {
 		"overlap":                {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/16\"\n[network.b]\nsubnet=\"10.0.5.0/24\"", "overlap"},
 		"no image":               {`project="lab"` + "\n[vm.a]\ncpus=1", "image is required"},
 		"missing network":        {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nnetworks=[\"nope\"]", "not a defined network"},
-		"two networks":           {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[network.b]\nsubnet=\"10.1.0.0/24\"\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\",\"b\"]", "only one network"},
+		"five networks":          {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\",\"b\",\"c\",\"d\",\"e\"]", "at most 4 of the spec's networks"},
 		"small disk":             {`project="lab"` + "\n[vm.a]\nimage=\"x\"\ndisk=\"1G\"", "at least 4G"},
 		"bad size":               {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nmemory=\"lots\"", "invalid size"},
 		"missing key":            {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject]\nroot_ssh_keys=[\"nope.pub\"]", "nope.pub"},
@@ -110,7 +111,6 @@ func TestParseErrors(t *testing.T) {
 		"dotted command":         {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject.credential_commands]\nt=[\"/opt/tools/../mint\"]", "full path"},
 		"command twice":          {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject.credentials]\nt=\"/etc/hostname\"\n[vm.a.inject.credential_commands]\nt=[\"/bin/true\"]", "in inject.credentials too"},
 		"command own name":       {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject.credential_commands]\n\"system.hostname\"=[\"/bin/true\"]", "spawnah sets this one itself"},
-		"bridge and network":     {`project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.a]\nimage=\"x\"\nnetworks=[\"a\"]\nbridge=\"br0\"", "not both"},
 		"bad bridge":             {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nbridge=\"br 0\"", "not an interface name"},
 		"own bridge":             {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nbridge=\"sp-0123456789\"", "spawnah's own networks"},
 		"ip on host bridge":      {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nbridge=\"br0\"\nip=\"10.0.0.5\"", "gives out no addresses"},
@@ -339,5 +339,37 @@ func TestFirmware(t *testing.T) {
 		if _, err := Parse(spec(in), "."); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: err = %v; want %q", in, err, want)
 		}
+	}
+}
+
+func TestCards(t *testing.T) {
+	spec := `project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[network.b]\nsubnet=\"10.1.0.0/24\"\n" +
+		"[vm.one]\nimage=\"x\"\nnetworks=[\"a\"]\n" +
+		"[vm.two]\nimage=\"x\"\nnetworks=[\"b\",\"a\"]\nbridge=\"br0\"\nip=\"10.1.0.9\"\nmac=\"52:54:00:00:00:01\"\n"
+	c, err := Parse(spec, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	one, two := c.VMs["one"], c.VMs["two"]
+	if len(one.ExtraMACs) != 0 {
+		t.Errorf("a VM with one card has extra addresses: %v", one.ExtraMACs)
+	}
+	// The spec's networks as listed, then the host's bridge; mac and ip are
+	// the first one's, and the others get addresses of their own.
+	if got := two.Cards(); len(got) != 3 || got[0].Network != "b" || got[1].Network != "a" || got[2].Bridge != "br0" {
+		t.Errorf("cards = %+v", got)
+	}
+	if two.MAC != "52:54:00:00:00:01" || len(two.ExtraMACs) != 2 || two.ExtraMACs[0] == two.ExtraMACs[1] ||
+		slices.Contains(two.ExtraMACs, two.MAC) || slices.Contains(two.ExtraMACs, one.MAC) {
+		t.Errorf("mac %s, extra %v", two.MAC, two.ExtraMACs)
+	}
+	again, err := Parse(spec, ".")
+	if err != nil || !slices.Equal(again.VMs["two"].ExtraMACs, two.ExtraMACs) {
+		t.Errorf("the derived addresses are not the same every time: %v, %v", again.VMs["two"].ExtraMACs, err)
+	}
+	// The address is for the first network, and has to be on it.
+	_, err = Parse(strings.Replace(spec, "10.1.0.9", "10.0.0.9", 1), ".")
+	if err == nil || !strings.Contains(err.Error(), "outside network b") {
+		t.Errorf("err = %v", err)
 	}
 }
