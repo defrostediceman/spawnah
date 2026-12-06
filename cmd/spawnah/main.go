@@ -73,6 +73,7 @@ Commands:
 
 Flags:
   -f FILE   Spec file (default "spawnah.toml")
+  --json    plan, status: print JSON, for a program to read
   -y        up, destroy: do not ask before destroying data
   -v        Show the output of a command that failed
 `
@@ -91,6 +92,8 @@ type state interface {
 type env struct {
 	stdin          io.Reader
 	stdout, stderr io.Writer
+	// json has plan and status print JSON.
+	json bool
 	// unitDir is where spawnah's systemd units live.
 	unitDir string
 	// cacheDir holds the base disks VMs' own are copied from.
@@ -197,6 +200,9 @@ func cmdSpec(e env, name string, args []string) int {
 		// refresh never asks; it takes the flag so that a command line made
 		// for up serves for it.
 		yes = fs.Bool("y", false, "do not ask before destroying data")
+	}
+	if name == "plan" || name == "status" {
+		fs.BoolVar(&e.json, "json", false, "print JSON, for a program to read")
 	}
 	escape := new(string)
 	if name == "console" {
@@ -408,6 +414,34 @@ func cmdPlan(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 // render prints a plan. One with nothing in it only says the host matches
 // the spec if every image could be looked up: otherwise that is not known.
 func (e env) render(actions []plan.Action, unchecked int) {
+	if e.json {
+		type action struct {
+			ID      string   `json:"id"`
+			Kind    string   `json:"kind"`
+			Name    string   `json:"name"`
+			Op      string   `json:"op"`
+			Changes []string `json:"changes,omitempty"`
+			// LosesData: the action rebuilds or removes a VM's disk.
+			LosesData bool `json:"loses_data"`
+		}
+		out := struct {
+			Actions []action `json:"actions"`
+			// Unchecked counts the images that could not be looked up: with
+			// any, no actions does not mean the host matches the spec.
+			Unchecked int `json:"unchecked_images"`
+		}{Actions: []action{}, Unchecked: unchecked}
+		for _, a := range actions {
+			name := ""
+			if a.Desired != nil {
+				name = a.Desired.Name
+			} else if a.Existing != nil {
+				name = a.Existing.Name
+			}
+			out.Actions = append(out.Actions, action{a.ID(), kindWord(a.ID()), name, a.Op.String(), a.Changes, a.Destructive()})
+		}
+		_ = writeJSON(e.stdout, out)
+		return
+	}
 	if len(actions) == 0 && unchecked > 0 {
 		fmt.Fprintf(e.stdout, "No changes found, but %d image(s) could not be checked: whether they have moved is not known.\n", unchecked)
 		return
@@ -594,9 +628,7 @@ func confirm(e env, actions []plan.Action, yes bool) bool {
 }
 
 func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error) {
-	w := tabwriter.NewWriter(e.stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "RESOURCE\tSTATE\tRESTARTS\tADDRESS")
-	var notes []string
+	rows := []statusRow{}
 	// A running VM has the MAC its unit was installed with, which is not
 	// the spec's if that was edited since.
 	installed := map[string]string{}
@@ -616,12 +648,13 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 		}
 	}
 	for _, r := range resource.FromConfig(cfg) {
-		st, restarts := "absent", "-"
+		st := "absent"
+		row := statusRow{ID: r.ID(), Kind: kindWord(r.ID()), Name: r.Name}
 		if _, err := os.Stat(unit.Path(r.Project, r.Kind, r.Name, unit.Options{UnitDir: e.unitDir})); err == nil {
 			st = e.systemd.State(ctx, r.UnitName())
 			n, failed := e.systemd.Health(ctx, r.UnitName())
 			if n >= 0 {
-				restarts = strconv.Itoa(n)
+				row.Restarts = &n
 			}
 			var said []string
 			// systemd keeps the outcome of a command's last run only, so a
@@ -658,23 +691,49 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 				// Most often a VM between two runs, or one still starting.
 				said = []string{fmt.Sprintf("%s is starting, or between a stop and its next start; if it stays so, see why with: journalctl -e -u %s", r.ID(), r.UnitName())}
 			}
-			notes = append(notes, said...)
+			row.Notes = said
 		}
-		addr := "-"
+		row.State = st
 		switch {
 		case r.Kind == resource.KindNetwork:
-			addr = r.Network.Subnet.String()
+			row.Subnet = r.Network.Subnet.String()
 		case st == "active" && r.VM.Network != "":
-			addr = "no lease yet"
-			if ip := vmAddress(r, installed[r.Name]); ip != "" {
-				addr = ip
-			}
+			row.MAC = installed[r.Name]
+			row.Address = vmAddress(r, installed[r.Name])
+			row.awaited = row.Address == ""
 		case r.VM.HostBridge != "":
 			// Its address comes from the host's network; the MAC is what
 			// a reservation there is made for.
-			addr = "mac " + r.VM.MAC
+			row.MAC = r.VM.MAC
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", r.ID(), st, restarts, addr)
+		rows = append(rows, row)
+	}
+	if e.json {
+		return exitOK, writeJSON(e.stdout, struct {
+			Project   string      `json:"project"`
+			Resources []statusRow `json:"resources"`
+		}{cfg.Project, rows})
+	}
+	w := tabwriter.NewWriter(e.stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "RESOURCE\tSTATE\tRESTARTS\tADDRESS")
+	var notes []string
+	for _, row := range rows {
+		restarts, addr := "-", "-"
+		if row.Restarts != nil {
+			restarts = strconv.Itoa(*row.Restarts)
+		}
+		switch {
+		case row.Subnet != "":
+			addr = row.Subnet
+		case row.Address != "":
+			addr = row.Address
+		case row.awaited:
+			addr = "no lease yet"
+		case row.MAC != "":
+			addr = "mac " + row.MAC
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", row.ID, row.State, restarts, addr)
+		notes = append(notes, row.Notes...)
 	}
 	if err := w.Flush(); err != nil {
 		return exitError, err
@@ -686,6 +745,40 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 		fmt.Fprintln(e.stdout, n)
 	}
 	return exitOK, nil
+}
+
+// statusRow is what `status` knows of one resource. With --json it is
+// printed as it is; the names are part of spawnah's interface.
+type statusRow struct {
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+	// State is systemd's word for the unit, or "absent" for a resource the
+	// host does not have.
+	State string `json:"state"`
+	// Restarts is left out when systemd could not be asked.
+	Restarts *int `json:"restarts,omitempty"`
+	// Address is the VM's lease on one of the spec's networks.
+	Address string `json:"address,omitempty"`
+	MAC     string `json:"mac,omitempty"`
+	// Subnet is a network's.
+	Subnet string   `json:"subnet,omitempty"`
+	Notes  []string `json:"notes,omitempty"`
+	// awaited: the VM is up on a network of the spec's and has no lease yet.
+	awaited bool
+}
+
+// kindWord is a resource's kind as the spec and the plan write it, "vm" or
+// "network": the first part of its ID.
+func kindWord(id string) string {
+	kind, _, _ := strings.Cut(id, ".")
+	return kind
+}
+
+func writeJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
 }
 
 // rootOwned refuses a spawnah binary that someone other than root could
