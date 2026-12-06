@@ -8,6 +8,8 @@ package host
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -39,6 +41,19 @@ type Existing struct {
 	// Active is whether the unit is running. Discover leaves it false; the
 	// caller fills it in from systemd.
 	Active bool
+	// Disabled is whether the unit has been kept from starting at boot,
+	// filled in likewise.
+	Disabled bool
+	// Edited is whether the file is no longer what spawnah wrote. Never
+	// true of a unit written before the sum was recorded.
+	Edited bool
+}
+
+// Sum is what a unit records of its own content, without the line that
+// holds it.
+func Sum(content string) string {
+	sum := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(sum[:])[:16]
 }
 
 func (e Existing) UnitName() string { return filepath.Base(e.UnitPath) }
@@ -103,10 +118,17 @@ func readUnit(path string) (Existing, error) {
 
 	e := Existing{UnitPath: path}
 	in := false
+	var rest strings.Builder
+	sum := ""
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
+		if s, ok := strings.CutPrefix(sc.Text(), "Sum="); ok && in {
+			sum = s
+		} else {
+			rest.WriteString(sc.Text() + "\n")
+		}
 		if strings.HasPrefix(line, "[") {
 			in = line == "["+Section+"]"
 			continue
@@ -140,6 +162,7 @@ func readUnit(path string) (Existing, error) {
 	if err := sc.Err(); err != nil {
 		return Existing{}, fmt.Errorf("%s: %w", path, err)
 	}
+	e.Edited = sum != "" && sum != Sum(rest.String())
 	// The names are used to build paths that get removed, so they must be
 	// the ones the unit's own file name was made from.
 	named := e.Project != "" && e.Name != "" && filepath.Base(path) == resource.UnitName(e.Project, e.Kind, e.Name)

@@ -38,8 +38,9 @@ networks = ["lan"]
 
 // fakeState reports every unit as running unless told otherwise.
 type fakeState struct {
-	stopped map[string]bool
-	failed  map[string]bool
+	stopped  map[string]bool
+	failed   map[string]bool
+	disabled map[string]bool
 	// health is what systemctl would show for a unit; none is a unit that
 	// has never been restarted.
 	health map[string]string
@@ -49,12 +50,13 @@ func (s *fakeState) Health(_ context.Context, unit string) (int, []credFailure) 
 	return parseHealth(s.health[unit])
 }
 
-func (s *fakeState) DaemonReload(context.Context) error    { return nil }
-func (s *fakeState) Enable(context.Context, string) error  { return nil }
-func (s *fakeState) Disable(context.Context, string) error { return nil }
-func (s *fakeState) Start(context.Context, string) error   { return nil }
-func (s *fakeState) Restart(context.Context, string) error { return nil }
-func (s *fakeState) Stop(context.Context, string) error    { return nil }
+func (s *fakeState) Disabled(_ context.Context, unit string) bool { return s.disabled[unit] }
+func (s *fakeState) DaemonReload(context.Context) error           { return nil }
+func (s *fakeState) Enable(context.Context, string) error         { return nil }
+func (s *fakeState) Disable(context.Context, string) error        { return nil }
+func (s *fakeState) Start(context.Context, string) error          { return nil }
+func (s *fakeState) Restart(context.Context, string) error        { return nil }
+func (s *fakeState) Stop(context.Context, string) error           { return nil }
 func (s *fakeState) State(_ context.Context, unit string) string {
 	if s.failed[unit] {
 		return "failed"
@@ -1013,5 +1015,48 @@ func TestParseHealthSeesUndecryptableCredentials(t *testing.T) {
 	n, failed := parseHealth(shown)
 	if n != 4 || len(failed) != 1 || failed[0].index != -1 || !strings.Contains(failed[0].how, "could not be decrypted") {
 		t.Errorf("%d restarts, %+v", n, failed)
+	}
+}
+
+// A unit changed by hand, or kept from starting at boot, is not what the
+// spec asks for, and the plan says so.
+func TestPlanSeesAUnitChangedByHand(t *testing.T) {
+	f := newFixture(t)
+	f.install()
+	if code, out := f.plan(); code != exitOK {
+		t.Fatalf("as installed: code %d\n%s", code, out)
+	}
+	path := filepath.Join(f.env.unitDir, "spawnah-lab-vm-web.service")
+	written, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited := strings.Replace(string(written), "TimeoutStopSec=120", "TimeoutStopSec=5", 1)
+	if err := os.WriteFile(path, []byte(edited), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, out := f.plan()
+	if code != exitChanges || !strings.Contains(out, "~ vm.web  update: unit file (changed by hand since spawnah wrote it) (restarts the VM, disk kept)") {
+		t.Errorf("edited: code %d\n%s", code, out)
+	}
+	if err := os.WriteFile(path, written, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A unit from before the sum was recorded has nothing to be held to.
+	old := written[:strings.LastIndex(string(written), "Sum=")]
+	if err := os.WriteFile(path, []byte(strings.Replace(string(old), "TimeoutStopSec=120", "TimeoutStopSec=5", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := f.plan(); code != exitOK {
+		t.Errorf("no sum: code %d\n%s", code, out)
+	}
+	if err := os.WriteFile(path, written, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	f.env.systemd.(*fakeState).disabled = map[string]bool{"spawnah-lab-vm-web.service": true}
+	code, out = f.plan()
+	if code != exitChanges || !strings.Contains(out, "> vm.web  enable (running, but kept from starting at boot)") {
+		t.Errorf("disabled: code %d\n%s", code, out)
 	}
 }

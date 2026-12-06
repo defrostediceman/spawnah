@@ -97,7 +97,11 @@ func Diff(desired []resource.Resource, existing []host.Existing) []Action {
 			}
 		case e.Hash != d.Hash:
 			a = Action{Op: Update, Desired: d, Existing: e, Changes: changes(d.SpecJSON(), e.Spec)}
-		case !e.Active:
+		case e.Edited:
+			// The spec is the same and the unit is not what was written
+			// from it: it is written again.
+			a = Action{Op: Update, Desired: d, Existing: e, Changes: []string{"unit file (changed by hand since spawnah wrote it)"}}
+		case !e.Active || e.Disabled:
 			a = Action{Op: Start, Desired: d, Existing: e}
 		default:
 			continue
@@ -189,6 +193,9 @@ func describe(a Action) string {
 		}
 		return "replace: " + why + " (disk rebuilt, DATA ON IT IS LOST)"
 	case Start:
+		if a.Existing != nil && a.Existing.Active {
+			return "enable (running, but kept from starting at boot)"
+		}
 		return "start (stopped)"
 	case Refresh:
 		return "refresh: " + why + " (a new disk from its next start; nothing is stopped)"

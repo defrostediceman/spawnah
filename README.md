@@ -47,6 +47,13 @@ fails, or a VM that cannot be deleted, stops `up` there. What can be seen to
 be wrong before anything is changed, such as a credential file that is not
 there, stops `up` before it starts.
 
+A unit that was changed by hand since spawnah wrote it is no longer what the
+spec asks for: the plan shows it as an update, and `up` writes it again and
+restarts what it runs. One that was kept from starting at boot with
+`systemctl disable` shows as `enable`, and `up` enables it without a restart.
+Units written by an older spawnah are not checked until they are next
+written.
+
 `status` shows each resource's state, how many times systemd has restarted it
 since it was last started by `up` or by hand, and its address. For an
 ephemeral VM the restarts are mostly its guest powering off. Under the table
