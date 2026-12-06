@@ -484,7 +484,11 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 		}
 	}
 	switch v.Restart {
-	case "", "on-failure":
+	case "":
+	case "on-failure":
+		if v.Ephemeral {
+			errs = append(errs, fmt.Errorf("restart %q: an ephemeral VM is always started again, for a new root", v.Restart))
+		}
 		v.Restart = ""
 	case "always", "never":
 		if v.Ephemeral {
