@@ -211,6 +211,13 @@ func TroubleFile(project, vm string) string {
 // systemd-creds, which by this tool's convention is named so: "*.cred".
 func Encrypted(path string) bool { return strings.HasSuffix(path, ".cred") }
 
+// DataRecord is an empty file that says a VM has a data disk. It is kept
+// apart from the disk, in the project's directory, so that a disk whose own
+// directory is not there can be told from one that was never made.
+func DataRecord(project, vm string) string {
+	return filepath.Join(ProjectDir(project), "data-disks", vm)
+}
+
 // LeaseFile is where a network's DHCP leases are kept.
 func LeaseFile(project, network string) string {
 	return filepath.Join(ProjectDir(project), "nets", network, "leases.json")

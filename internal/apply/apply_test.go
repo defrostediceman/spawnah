@@ -900,3 +900,91 @@ func TestEncryptedFileIsTriedBeforeAnyChange(t *testing.T) {
 		t.Errorf("tried %s", got)
 	}
 }
+
+// A VM that had a data disk and has none now is not given an empty one: the
+// disk is more likely unmounted than gone.
+func TestMissingDataDiskIsNotMadeAgain(t *testing.T) {
+	f := newFixture(t)
+	withData := strings.Replace(spec, "memory = \"4G\"", "memory = \"4G\"\ndata = \"64M\"", 1)
+	f.converge(withData)
+	data := filepath.Join(f.root, resource.DataPath("lab", "web"))
+	if err := os.Remove(data); err != nil {
+		t.Fatal(err)
+	}
+	c, err := config.Parse(strings.Replace(withData, "memory = \"4G\"", "memory = \"2G\"", 1), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.sd.calls = nil
+	err = f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
+	if err == nil || !strings.Contains(err.Error(), "is not there, and the VM had one") || len(f.sd.calls) != 0 {
+		t.Fatalf("err = %v, systemd calls = %q", err, f.sd.calls)
+	}
+	if _, err := os.Stat(data); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("an empty disk was made in its place: %v", err)
+	}
+	// Nor for a VM made before records were kept, which has only its unit's
+	// spec to say that it had a disk.
+	record := filepath.Join(f.root, resource.DataRecord("lab", "web"))
+	if err := os.Remove(record); err != nil {
+		t.Fatal(err)
+	}
+	err = f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
+	if err == nil || !strings.Contains(err.Error(), "is not there, and the VM had one") {
+		t.Fatalf("with no record: %v", err)
+	}
+	if err := os.WriteFile(record, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Nor after `data` was taken out of the spec and put back: the record
+	// that it has a disk is not the unit's, and is still there.
+	f.converge(spec)
+	c, err = config.Parse(withData, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
+	if err == nil || !strings.Contains(err.Error(), "is not there, and the VM had one") {
+		t.Fatalf("after data was dropped and put back: %v", err)
+	}
+	// Deleting the VM takes the record with the disk, and one made anew
+	// then gets its disk.
+	f.converge("project = \"lab\"\n")
+	f.converge(withData)
+	if _, err := os.Stat(data); err != nil {
+		t.Errorf("a VM made anew did not get a data disk: %v", err)
+	}
+	// A VM that never had one gets one, as before.
+	f2 := newFixture(t)
+	f2.converge(spec)
+	f2.converge(withData)
+	if _, err := os.Stat(filepath.Join(f2.root, resource.DataPath("lab", "web"))); err != nil {
+		t.Errorf("a VM given a data disk for the first time did not get it: %v", err)
+	}
+}
+
+// A credential command's program that someone other than root could change
+// is refused before anything is touched.
+func TestUnsafeCredentialProgramStopsBeforeAnyChange(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	prog := filepath.Join(t.TempDir(), "mint")
+	if err := os.WriteFile(prog, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c, err := config.Parse(spec+"[vm.web.inject.credential_commands]\n\"runner.token\" = [\""+prog+"\"]\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.a.SafeProgram = func(path string) error {
+		if path != prog {
+			t.Errorf("asked about %s", path)
+		}
+		return errors.New("a user other than root can change it")
+	}
+	f.sd.calls = nil
+	err = f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
+	if err == nil || !strings.Contains(err.Error(), `credential "runner.token": a user other than root can change it`) || len(f.sd.calls) != 0 {
+		t.Fatalf("err = %v, systemd calls = %q", err, f.sd.calls)
+	}
+}

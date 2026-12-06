@@ -7,6 +7,7 @@ package apply
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -47,6 +48,9 @@ type Applier struct {
 	NetDown func(bridge string) error
 	// IsBridge reports an error unless the host has a bridge of that name.
 	IsBridge func(name string) error
+	// SafeProgram, if set, reports an error unless only root can change the
+	// program at path: a credential command is run as root at every start.
+	SafeProgram func(path string) error
 	// Decrypts, if set, reports an error unless the file decrypts as the
 	// credential of that name.
 	Decrypts func(ctx context.Context, name, path string) error
@@ -79,8 +83,15 @@ func (a *Applier) Apply(ctx context.Context, actions []plan.Action) error {
 		if err := a.checkEncrypted(ctx, act.Desired.VM); err != nil {
 			return fmt.Errorf("%s: %w", act.ID(), err)
 		}
-		if err := a.checkData(*act.Desired); err != nil {
+		if err := a.checkData(act); err != nil {
 			return fmt.Errorf("%s: %w", act.ID(), err)
+		}
+		if a.SafeProgram != nil {
+			for _, name := range sortedNames(act.Desired.VM.CredentialCommands) {
+				if err := a.SafeProgram(act.Desired.VM.CredentialCommands[name][0]); err != nil {
+					return fmt.Errorf("%s: credential %q: %w", act.ID(), name, err)
+				}
+			}
 		}
 		if b := act.Desired.VM.HostBridge; b != "" {
 			if err := a.IsBridge(b); err != nil {
@@ -459,21 +470,46 @@ func (a *Applier) prepareData(r resource.Resource) error {
 		return err
 	}
 	if have := uint64(info.Size()); have < r.VM.Data { //nolint:gosec // a file's size is not negative
-		return f.Truncate(int64(r.VM.Data)) //nolint:gosec // config bounds the size
+		if err := f.Truncate(int64(r.VM.Data)); err != nil { //nolint:gosec // config bounds the size
+			return err
+		}
 	}
-	return nil
+	// The record that the VM has a data disk: see checkData. It is in the
+	// project's own directory, so that it is there when the disk's is not.
+	record := a.path(resource.DataRecord(r.Project, r.Name))
+	if err := os.MkdirAll(filepath.Dir(record), 0o700); err != nil {
+		return err
+	}
+	return writeFile(record, "", 0o600)
 }
 
 // checkData looks at what is where the VM's data disk goes. Something that
 // is not a plain file is not spawnah's to write through, and a smaller disk
 // than there is would cut off whatever the guest keeps at its end.
-func (a *Applier) checkData(r resource.Resource) error {
+func (a *Applier) checkData(act plan.Action) error {
+	r := *act.Desired
 	if r.VM.Data == 0 {
 		return nil
 	}
 	path := a.path(resource.DataPath(r.Project, r.Name))
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
+		// A disk spawnah made and has not removed is on record, apart from
+		// the disk itself. With the record there and the disk not, the disk
+		// has not gone by spawnah's doing: more likely what holds it is not
+		// mounted, and an empty disk made in its place would be formatted
+		// and used by the guest, with the real one in the way later.
+		// A VM made before records were kept has none until its next start
+		// writes one, so the unit's own spec counts as well.
+		_, merr := os.Stat(a.path(resource.DataRecord(r.Project, r.Name)))
+		var had resource.VM
+		if act.Existing != nil && json.Unmarshal([]byte(act.Existing.Spec), &had) != nil {
+			had = resource.VM{}
+		}
+		if merr == nil || had.Data > 0 {
+			return hint.Wrap(fmt.Errorf("the data disk %s is not there, and the VM had one", path),
+				"if what holds it is not mounted, mount it; to give the VM a new, empty disk instead: (umask 077; truncate -s %d %s)", r.VM.Data, path)
+		}
 		return nil
 	}
 	if err != nil {
@@ -486,7 +522,7 @@ func (a *Applier) checkData(r resource.Resource) error {
 	if have := uint64(info.Size()); have > r.VM.Data { //nolint:gosec // a file's size is not negative
 		return hint.Wrap(fmt.Errorf("the data disk is %s and the spec asks for %s: a disk is never shrunk",
 			config.Size(have), config.Size(r.VM.Data)),
-			"set data to the size it has, or remove %s to start a new one", path)
+			"set data to the size it has; or to start a new one, remove it and: (umask 077; truncate -s %d %s)", r.VM.Data, path)
 	}
 	return nil
 }
@@ -494,11 +530,12 @@ func (a *Applier) checkData(r resource.Resource) error {
 // removeData deletes a VM's data disk, whether or not the VM's spec still
 // asked for one: a disk the spec dropped is kept only as long as the VM.
 func (a *Applier) removeData(project, vm string) error {
-	err := os.Remove(a.path(resource.DataPath(project, vm)))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+	for _, path := range []string{resource.DataPath(project, vm), resource.DataRecord(project, vm)} {
+		if err := os.Remove(a.path(path)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
-	return err
+	return nil
 }
 
 // remove stops a resource and deletes everything it owns.
