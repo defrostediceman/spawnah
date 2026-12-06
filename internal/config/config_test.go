@@ -398,3 +398,25 @@ func TestAutostartAndLabels(t *testing.T) {
 		}
 	}
 }
+
+func TestDiskFrom(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "old.qcow2"), []byte("disk"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Parse(`project="lab"`+"\n[vm.a]\ndisk_from=\"old.qcow2\"\n", dir)
+	if err != nil || c.VMs["a"].DiskFrom != filepath.Join(dir, "old.qcow2") || c.VMs["a"].Image != "" {
+		t.Fatalf("disk_from = %q, %v", c.VMs["a"].DiskFrom, err)
+	}
+	for in, want := range map[string]string{
+		"":                                       "image is required, or disk_from",
+		"disk_from=\"none.qcow2\"\n":             "no such file",
+		"disk_from=\".\"\n":                      "not a disk file",
+		"disk_from=\"old.qcow2\"\nimage=\"x\"\n": "not both",
+		"disk_from=\"old.qcow2\"\n[vm.a.install]\nfilesystem=\"ext4\"\n": "has no image",
+	} {
+		if _, err := Parse(`project="lab"`+"\n[vm.a]\n"+in, dir); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: err = %v; want %q", in, err, want)
+		}
+	}
+}

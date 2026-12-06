@@ -44,6 +44,8 @@ type Applier struct {
 	// image: the pull then has to reach the registry, and a copy of the image
 	// that happens to be on the host is not enough.
 	Base func(ctx context.Context, vm *resource.VM, mustPull bool) (string, error)
+	// Convert writes a raw copy of the disk file src, raw or qcow2, to dst.
+	Convert func(ctx context.Context, src, dst string) error
 	// NetDown removes what a network's daemon may have left behind.
 	NetDown func(bridge string) error
 	// IsBridge reports an error unless the host has a bridge of that name.
@@ -201,7 +203,11 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 	case plan.Replace:
 		// The new base disk first: if the image cannot be had, the VM and
 		// its old disk are left as they were.
-		if _, err := a.Base(ctx, act.Desired.VM, act.Desired.ImageDigest != ""); err != nil {
+		if from := act.Desired.VM.DiskFrom; from != "" {
+			if _, err := os.Stat(from); err != nil {
+				return err
+			}
+		} else if _, err := a.Base(ctx, act.Desired.VM, act.Desired.ImageDigest != ""); err != nil {
 			return err
 		}
 		if err := a.Systemd.Stop(ctx, act.Desired.UnitName()); err != nil {
@@ -249,7 +255,8 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 	if r.Kind == resource.KindVM {
 		// Which cached disk the VM's own came from is recorded likewise: the
 		// one just copied, or for a disk that is kept the one on record.
-		if act.Existing != nil {
+		// A VM whose disk is a copy of a file came from no cached disk.
+		if act.Existing != nil && r.VM.DiskFrom == "" {
 			r.Base = act.Existing.Base
 		}
 		from, err := a.prepareVM(ctx, r, act.Desired.ImageDigest != "")
@@ -414,7 +421,11 @@ func (a *Applier) prepareVM(ctx context.Context, r resource.Resource, lookedUp b
 	dir := a.path(resource.VMDir(r.Project, r.Name))
 	disk := filepath.Join(dir, "disk.raw")
 	from := ""
-	if _, err := os.Stat(disk); errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(disk); errors.Is(err, os.ErrNotExist) && r.VM.DiskFrom != "" {
+		if err := a.copyDisk(ctx, r.VM, dir, disk); err != nil {
+			return "", fmt.Errorf("copying %s: %w", r.VM.DiskFrom, err)
+		}
+	} else if errors.Is(err, os.ErrNotExist) {
 		// The base disk first: if the image cannot be had, nothing of the
 		// VM has been created yet.
 		base, err := a.Base(ctx, r.VM, lookedUp)
@@ -432,6 +443,33 @@ func (a *Applier) prepareVM(ctx context.Context, r resource.Resource, lookedUp b
 		return "", err
 	}
 	return from, a.prepareFiles(r, dir)
+}
+
+// copyDisk makes a VM's disk a raw copy of its disk file, grown to the size
+// the spec gives if the file is smaller. Like a clone, it appears only once
+// it is whole.
+func (a *Applier) copyDisk(ctx context.Context, v *resource.VM, dir, disk string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp := disk + ".tmp"
+	_ = os.Remove(tmp)
+	if err := a.Convert(ctx, v.DiskFrom, tmp); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	info, err := os.Stat(tmp)
+	if err == nil && uint64(info.Size()) < v.Disk { //nolint:gosec // a size is never negative
+		err = os.Truncate(tmp, int64(v.Disk)) //nolint:gosec // config bounds it
+	}
+	if err == nil {
+		err = os.Chmod(tmp, 0o600)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, disk)
 }
 
 // prepareFiles is the part of prepareVM that is done at every apply.

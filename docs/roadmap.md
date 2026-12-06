@@ -76,6 +76,7 @@ From the same operators, once their runners were on spawnah.
 | Several network cards per VM | Built. Up to four of the spec's networks and a host bridge. vmspawn makes the first card; the others are asked of QEMU through `SYSTEMD_VMSPAWN_QEMU_EXTRA` |
 | Acting on some of the VMs | Built. `vm.NAME.labels` and `-l key=value` on every command that works from the spec. Nothing outside the VMs picked out is deleted or changed |
 | When a VM is started again | Built. `vm.NAME.restart`: `on-failure`, `always` or `never` |
+| A VM from a disk built elsewhere | Built. `vm.NAME.disk_from` copies a raw or qcow2 file to be the VM's disk, for VMs moved from libvirt |
 | A VM that is only started by hand | Built. `vm.NAME.autostart = false` |
 | A VM's console kept on the host | Built. `vm.NAME.log_console` copies it to the journal under the VM's unit, so a boot that failed can be read after the VM has cycled |
 
@@ -89,7 +90,6 @@ In scope, not needed yet.
 | Reattaching a VM when the host's bridge is made again | Binding the VM's unit to the bridge's device unit would restart it; untested |
 | A limit on how much an ephemeral VM may write | Its throwaway layer grows with the guest's writes, up to the disk's size |
 | Ephemeral VMs sharing one disk instead of a copy each | vmspawn allows it; needs base-disk pruning to know about them first |
-| Using an existing qcow2 disk | vmspawn reads qcow2; adopting a disk spawnah did not build needs its own rules |
 | Containers under `systemd-nspawn` | The same spec, plan and unit model, for OCI images |
 | Networks rendered as systemd-networkd files | An alternative to the built-in netlink path, for hosts that already run networkd. Netlink stays the default |
 | Units generated at boot from a spec shipped in the host image | For image-based hosts. A generator cannot build disks, so that work would move into the units |
