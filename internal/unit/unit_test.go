@@ -344,8 +344,8 @@ ip = "10.9.0.50"
 	if lan.Tap == san.Tap || !strings.HasPrefix(lan.Tap, "vt-") || len(lan.Tap) > 15 || lan.MAC == san.MAC {
 		t.Errorf("nics = %+v", ct.Container.NICs)
 	}
-	links := "--netns spawnah-lab-web --link " + lan.Tap + "," + lan.MAC + "," + lan.Bridge + ",10.9.0.50 --link " +
-		san.Tap + "," + san.MAC + "," + san.Bridge
+	links := "--netns spawnah-lab-web --link kind=network,tap=" + lan.Tap + ",bridge=" + lan.Bridge + ",mac=" + lan.MAC +
+		",ip=10.9.0.50 --link kind=network,tap=" + san.Tap + ",bridge=" + san.Bridge + ",mac=" + san.MAC
 	o := opts(t)
 	wantAll(t, "container", Render(ct, o).Content,
 		"Requires=spawnah-lab-net-lan.service\nAfter=spawnah-lab-net-lan.service\n",
@@ -353,6 +353,19 @@ ip = "10.9.0.50"
 		"ExecStartPre="+o.Bin+" internal ct-net-up "+links+"\n",
 		"--overlay=+/etc::/etc --network-namespace-path=/run/netns/spawnah-lab-web --resolv-conf=copy-uplink -- /bin/httpd\n",
 		"ExecStopPost="+o.Bin+" internal ct-net-down --netns spawnah-lab-web\n")
+	// One on a NIC of the host's, beside the spec's network.
+	c2, err := config.Parse("project = \"lab\"\n[network.lan]\nsubnet = \"10.9.0.0/24\"\n[container.web]\nroot = \"/srv/web\"\n"+
+		"command = [\"/bin/httpd\"]\nnetworks = [\"lan\"]\nmacvlan = \"eno1\"\naddress = \"192.168.1.50/24\"\ngateway = \"192.168.1.1\"\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs2 := resource.FromConfig(c2)
+	hl := rs2[len(rs2)-1].Container.HostLink
+	if hl == nil || hl.Kind != "macvlan" || hl.MAC == "" || hl.Tap != "" {
+		t.Fatalf("host link = %+v", hl)
+	}
+	wantAll(t, "container on a macvlan", Render(rs2[len(rs2)-1], o).Content,
+		" --link kind=macvlan,parent=eno1,mac="+hl.MAC+",address=192.168.1.50/24,gateway=192.168.1.1\n")
 	// One on no network of its own is left as it was.
 	if c, err := config.Parse("project = \"lab\"\n[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\n", t.TempDir()); err != nil {
 		t.Fatal(err)
