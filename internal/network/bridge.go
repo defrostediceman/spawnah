@@ -185,8 +185,8 @@ func IsBridge(name string) error {
 	return nil
 }
 
-// enableForwarding turns on IPv4 routing for the host, which a NAT network
-// needs in both directions. It is left on at teardown: other software on the
+// enableForwarding turns on IPv4 routing for the host, which a network
+// with a way out needs in both directions. It is left on at teardown: other software on the
 // host may depend on it by then.
 func enableForwarding() error {
 	return os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1\n"), 0o600)

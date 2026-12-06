@@ -24,6 +24,7 @@ import (
 
 const (
 	ModeNAT      = "nat"
+	ModeRouted   = "routed"
 	ModeIsolated = "isolated"
 )
 
@@ -296,8 +297,8 @@ func (n *Network) validate() error {
 	if n.Mode == "" {
 		n.Mode = ModeNAT
 	}
-	if n.Mode != ModeNAT && n.Mode != ModeIsolated {
-		return fmt.Errorf("mode %q: want %q or %q", n.Mode, ModeNAT, ModeIsolated)
+	if n.Mode != ModeNAT && n.Mode != ModeRouted && n.Mode != ModeIsolated {
+		return fmt.Errorf("mode %q: want %q, %q or %q", n.Mode, ModeNAT, ModeRouted, ModeIsolated)
 	}
 	p, err := netip.ParsePrefix(n.Subnet)
 	if err != nil {

@@ -70,7 +70,7 @@ func cmdInternal(e env, args []string) int {
 func internalNetd(e env, fs *flag.FlagSet, args []string) error {
 	bridge := fs.String("bridge", "", "bridge interface name")
 	subnet := fs.String("subnet", "", "IPv4 subnet in CIDR form")
-	mode := fs.String("mode", config.ModeNAT, "nat or isolated")
+	mode := fs.String("mode", config.ModeNAT, "nat, routed or isolated")
 	leases := fs.String("leases", "", "DHCP lease file")
 	apart := fs.Bool("isolate-guests", false, "keep the VMs on the network from reaching each other")
 	units := fs.String("units", "", "directory of the project's units, for reserved addresses")
@@ -83,8 +83,9 @@ func internalNetd(e env, fs *flag.FlagSet, args []string) error {
 	if err != nil {
 		return fmt.Errorf("--subnet: %w", err)
 	}
-	if *mode != config.ModeNAT && *mode != config.ModeIsolated {
-		return fmt.Errorf("--mode %q: want %s or %s", *mode, config.ModeNAT, config.ModeIsolated)
+	modes := map[string]network.Mode{config.ModeNAT: network.NAT, config.ModeRouted: network.Routed, config.ModeIsolated: network.Isolated}
+	if _, ok := modes[*mode]; !ok {
+		return fmt.Errorf("--mode %q: want %s, %s or %s", *mode, config.ModeNAT, config.ModeRouted, config.ModeIsolated)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
@@ -92,7 +93,7 @@ func internalNetd(e env, fs *flag.FlagSet, args []string) error {
 	return network.Run(ctx, network.Config{
 		Bridge:    *bridge,
 		Subnet:    prefix,
-		NAT:       *mode == config.ModeNAT,
+		Mode:      modes[*mode],
 		LeaseFile: *leases,
 		Reserved:  func() (map[string]netip.Addr, error) { return reservedAddresses(*units, *project, *name) },
 		Guests:    func() ([]network.Guest, error) { return guests(*units, *project, *name) },

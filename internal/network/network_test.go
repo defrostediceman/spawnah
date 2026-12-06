@@ -439,7 +439,7 @@ func TestGuardRules(t *testing.T) {
 // What firewallIntact expects follows what applyFirewall makes, with and
 // without the guests kept apart.
 func TestWantChainsCountsTheApartRule(t *testing.T) {
-	for _, nat := range []bool{true, false} {
+	for _, nat := range []Mode{NAT, Routed, Isolated} {
 		plain, apart := wantChains(nat, false), wantChains(nat, true)
 		if apart["forward"].rules != plain["forward"].rules+1 {
 			t.Errorf("nat %v: forward has %d rules apart, %d not", nat, apart["forward"].rules, plain["forward"].rules)

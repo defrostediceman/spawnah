@@ -145,7 +145,7 @@ run VMs.
 |---|---|---|
 | `project` | required | Scopes everything the spec creates. Letters and digits, starting with a letter |
 | `auth_file` | none | A registry login file for pulling private images. See images, below |
-| `network.NAME.mode` | `nat` | `nat`: guests reach the outside through the host. `isolated`: guests reach nothing but each other, and only the host reaches them |
+| `network.NAME.mode` | `nat` | `nat`: guests reach the outside through the host, as the host. `routed`: the same with their own addresses, and the outside reaches them. `isolated`: guests reach nothing but each other, and only the host reaches them |
 | `network.NAME.isolate_guests` | `false` | The VMs on the network cannot reach each other, only the host and what the mode allows beyond it |
 | `network.NAME.subnet` | required | An IPv4 network from /16 to /29. The host takes the first address |
 | `vm.NAME.image` | required | A bootc container image |
@@ -181,6 +181,12 @@ run VMs.
 
 - On a `nat` network guests can open connections to the outside and to the
   host. Nothing outside can open one to a guest.
+- On a `routed` network the host forwards between the guests and the outside
+  in both directions and changes no address. The outside needs a route to
+  the subnet by way of the host, or a guest's packets leave and nothing
+  comes back. spawnah's only rule there drops what a guest sends from an
+  address outside the subnet: what may reach the guests is the host's own
+  firewall's to say.
 - On an `isolated` network guests reach each other and get addresses, and
   nothing else: not the outside, and not the host. The host can still open
   connections to them, so SSH from the host works.
@@ -198,7 +204,7 @@ run VMs.
 - With `isolate_guests = true` the VMs on a network do not reach each other
   at all, in IPv4 or IPv6: not directly, and not by way of the host. It is
   for VMs that share a network only because they share a way out. On a
-  `nat` network each still reaches the host and the outside. On an
+  `nat` or `routed` network each still reaches the host and the outside. On an
   `isolated` one, which already keeps guests from the host, what is left is
   VMs that only the host can open connections to. A network that cannot
   install these rules does not start. Only VMs' own taps are kept apart:
@@ -642,10 +648,14 @@ away with an ephemeral VM's root.
   listens there, whatever keys the spec injects.
 - `inject.hostname` only applies to an image with no hostname of its own: a
   static `/etc/hostname` in the image wins.
-- A NAT network's traffic is forwarded by the host, so the host's firewall must
-  allow forwarding from the network's bridge to the uplink. With firewalld a
+- A `nat` or `routed` network's traffic is forwarded by the host, so the host's firewall must
+  allow forwarding from the network's bridge to the uplink, and for a
+  `routed` one from the uplink to the bridge as well. With firewalld a
   bridge in no zone is treated as the default zone, which works when the
   uplink is in that zone and the zone forwards within itself (the default).
+  Between two bridges that are in no zone it did not on the host this was
+  tried on (Fedora 45): firewalld rejected what one spawnah network sent to
+  another, whatever their modes. Put the bridges in a zone that allows it.
 
 ## Requirements
 

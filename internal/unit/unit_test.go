@@ -83,6 +83,12 @@ func TestNetworkUnit(t *testing.T) {
 		"[X-Spawnah]\nProject=lab\nKind=net\nName=lan\nHash="+lan.Hash+"\n")
 
 	wantAll(t, "isolated", Render(rs["network.dmz"], o).Content, "--mode isolated")
+
+	routed := *rs["network.dmz"].Network
+	routed.Mode = config.ModeRouted
+	r := rs["network.dmz"]
+	r.Network = &routed
+	wantAll(t, "routed", Render(r, o).Content, "--mode routed")
 }
 
 func TestVMUnit(t *testing.T) {
