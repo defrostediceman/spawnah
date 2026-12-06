@@ -865,6 +865,36 @@ func TestRefreshStartsAStoppedVM(t *testing.T) {
 	}
 }
 
+// One that is started by hand gets its new disk and stays stopped.
+func TestRefreshLeavesAStoppedManualVMStopped(t *testing.T) {
+	f := newFixture(t)
+	eph := strings.Replace(spec, "memory = \"4G\"", "memory = \"4G\"\nephemeral = true\nautostart = false", 1)
+	f.converge(eph)
+	c, err := config.Parse(eph, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	desired, existing := resource.FromConfig(c), f.existing()
+	for i := range desired {
+		if desired[i].Kind == resource.KindVM {
+			desired[i].ImageDigest = "sha256:new"
+			existing[i].ImageDigest = "sha256:old"
+			existing[i].Active = false
+		}
+	}
+	actions := plan.Diff(desired, existing)
+	if len(actions) != 1 || actions[0].Op != plan.Refresh {
+		t.Fatalf("actions = %v", actions)
+	}
+	f.sd.calls = nil
+	if err := f.a.Apply(context.Background(), actions); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(f.sd.calls, ", "); got != "reload" {
+		t.Errorf("systemd calls = %s", got)
+	}
+}
+
 // A file that will not decrypt as its credential stops `up` before the VM
 // that runs now is touched: at its next start systemd would refuse it.
 func TestEncryptedFileIsTriedBeforeAnyChange(t *testing.T) {

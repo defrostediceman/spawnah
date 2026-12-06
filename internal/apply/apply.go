@@ -190,8 +190,8 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 		}
 		// A VM that is running changes over when it next starts by itself.
 		// One that is not is started, as a plan with nothing else in it for
-		// the VM would have started it.
-		if act.Existing.Active {
+		// the VM would have started it, unless it is one started by hand.
+		if act.Existing.Active || act.Desired.VM.Manual {
 			return nil
 		}
 		if err := a.fresh(*act.Desired); err != nil {
