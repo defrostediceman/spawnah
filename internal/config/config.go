@@ -72,6 +72,10 @@ type VM struct {
 	// is made, kept and put right like any other, and runs when it is
 	// started by hand. Unset is on.
 	Autostart *bool `toml:"autostart"`
+	// Restart is when systemd starts the VM again after it stops by itself:
+	// on-failure (the default), always, or never. An ephemeral VM is
+	// always started again.
+	Restart string `toml:"restart"`
 	// Labels are for picking VMs out with `-l key=value`. They change
 	// nothing about the VM.
 	Labels map[string]string `toml:"labels"`
@@ -478,6 +482,16 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 		if !labelValueRe.MatchString(value) {
 			errs = append(errs, fmt.Errorf("labels.%s = %q: a value is 1 to 63 of a-z, A-Z, 0-9, \"_\", \".\" and \"-\"", key, value))
 		}
+	}
+	switch v.Restart {
+	case "", "on-failure":
+		v.Restart = ""
+	case "always", "never":
+		if v.Ephemeral {
+			errs = append(errs, fmt.Errorf("restart %q: an ephemeral VM is always started again, for a new root", v.Restart))
+		}
+	default:
+		errs = append(errs, fmt.Errorf("restart %q: want on-failure, always or never", v.Restart))
 	}
 	switch v.Firmware {
 	case "", "uefi":
