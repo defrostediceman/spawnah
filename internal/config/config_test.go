@@ -244,3 +244,46 @@ func TestHostBridgeMAC(t *testing.T) {
 		t.Errorf("host 1: %s, host 2: %s", one, two)
 	}
 }
+
+func TestSecureBootVars(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("keys.fd", "one")
+	spec := func(rest string) string {
+		return `project="lab"` + "\n[vm.a]\nimage=\"x\"\n" + rest
+	}
+	c, err := Parse(spec("secure_boot=true\nsecure_boot_vars=\"keys.fd\"\n"), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := c.VMs["a"]
+	if first.SecureBootVars != filepath.Join(dir, "keys.fd") || len(first.SecureBootVarsSum) != 16 {
+		t.Errorf("vars = %q, sum = %q", first.SecureBootVars, first.SecureBootVarsSum)
+	}
+	// Other keys in the same file are another sum.
+	write("keys.fd", "two")
+	if c, err = Parse(spec("secure_boot=true\nsecure_boot_vars=\"keys.fd\"\n"), dir); err != nil {
+		t.Fatal(err)
+	}
+	if c.VMs["a"].SecureBootVarsSum == first.SecureBootVarsSum {
+		t.Error("the sum did not change with the file's content")
+	}
+
+	write("empty.fd", "")
+	for name, tc := range map[string]struct{ rest, want string }{
+		"without secure boot": {"secure_boot_vars=\"keys.fd\"\n", "is for a VM with secure_boot = true"},
+		"missing":             {"secure_boot=true\nsecure_boot_vars=\"none.fd\"\n", "no such file"},
+		"empty":               {"secure_boot=true\nsecure_boot_vars=\"empty.fd\"\n", "not a file of firmware variables"},
+		"a directory":         {"secure_boot=true\nsecure_boot_vars=\".\"\n", "not a file of firmware variables"},
+		"a space":             {"secure_boot=true\nsecure_boot_vars=\"my keys.fd\"\n", "no spaces or quotes"},
+	} {
+		if _, err := Parse(spec(tc.rest), dir); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v; want %q", name, err, tc.want)
+		}
+	}
+}

@@ -423,6 +423,22 @@ func (a *Applier) prepareFiles(r resource.Resource, dir string) error {
 		return err
 	}
 
+	// Firmware variables that began as a copy of another file of keys are
+	// not the VM's any more: the unit names the ones that began from the
+	// file the spec has now.
+	old, err := filepath.Glob(filepath.Join(dir, unit.OwnVars("*")))
+	if err != nil {
+		return err
+	}
+	for _, path := range old {
+		if filepath.Base(path) == unit.OwnVars(r.VM.SecureBootVarsSum) {
+			continue
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+
 	creds := filepath.Join(dir, "creds")
 	if err := os.MkdirAll(creds, 0o700); err != nil {
 		return err

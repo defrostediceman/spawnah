@@ -1012,3 +1012,62 @@ func TestEnableLeavesARunningVMAlone(t *testing.T) {
 		t.Errorf("%d actions, systemd calls = %q, builds = %d", len(actions), got, f.builds)
 	}
 }
+
+func TestOtherSecureBootKeysStartNewVariables(t *testing.T) {
+	f := newFixture(t)
+	keys := filepath.Join(t.TempDir(), "keys.fd")
+	if err := os.WriteFile(keys, []byte("keys"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	own := strings.Replace(spec, "memory = \"4G\"\n", "memory = \"4G\"\nsecure_boot = true\nsecure_boot_vars = \""+keys+"\"\n", 1)
+	vars := func() string {
+		t.Helper()
+		found, err := filepath.Glob(f.vmFile("efi-vars-own-*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(found, " ")
+	}
+	sum := func() string {
+		t.Helper()
+		c, err := config.Parse(own, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return unit.OwnVars(c.VMs["web"].SecureBootVarsSum)
+	}
+
+	f.converge(own)
+	// vmspawn makes the variables at the VM's first start.
+	first := f.vmFile(sum())
+	if err := os.WriteFile(first, []byte("vars"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Nothing changed: the variables stay.
+	f.converge(own)
+	if vars() != first {
+		t.Fatalf("variables = %q; want %q", vars(), first)
+	}
+
+	// Other keys in the file: the VM is restarted, and the variables that
+	// hold the old keys go.
+	if err := os.WriteFile(keys, []byte("other keys"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.vmFile("disk.raw"), []byte("guest wrote this"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.converge(own)
+	if got := strings.Join(f.sd.calls, ", "); !strings.Contains(got, "restart spawnah-lab-vm-web.service") {
+		t.Errorf("systemd calls: %s", got)
+	}
+	if vars() != "" {
+		t.Errorf("variables with the old keys are still there: %s", vars())
+	}
+	if !strings.Contains(read(t, filepath.Join(f.unitDir, "spawnah-lab-vm-web.service")), sum()) {
+		t.Error("the unit does not name variables for the new keys")
+	}
+	if read(t, f.vmFile("disk.raw")) != "guest wrote this" {
+		t.Error("other keys replaced the disk")
+	}
+}

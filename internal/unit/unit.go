@@ -283,6 +283,10 @@ ExecStart=
 ExecStart=-/usr/sbin/agetty --autologin root --noreset --noclear --keep-baud 115200,57600,38400,9600 - ${TERM}
 `
 
+// OwnVars is the name, in a VM's directory, of the firmware variables that
+// began as a copy of the operator's file with the given sum.
+func OwnVars(sum string) string { return "efi-vars-own-" + sum }
+
 // vmSpawnArgs is the systemd-vmspawn command line for a VM whose files live
 // in dir and whose data disk, if it has one, is the named volume.
 func vmSpawnArgs(v *resource.VM, dir, volume string) []string {
@@ -316,10 +320,19 @@ func vmSpawnArgs(v *resource.VM, dir, volume string) []string {
 	// Boot; without enrolled keys it boots in setup mode, enforcing nothing.
 	// The firmware's variables are kept per mode, so switching the setting
 	// starts from the right template instead of the other mode's variables.
-	if v.SecureBoot {
+	//
+	// With the operator's own keys the variables start as a copy of the
+	// operator's file, on firmware that has no keys of its own. They are
+	// kept under the sum of that file, so a file with other keys in it
+	// starts new variables and the old keys do not stay in force.
+	switch {
+	case v.SecureBoot && v.SecureBootVars != "":
+		args = append(args, "--secure-boot=yes", "--efi-nvram-template="+v.SecureBootVars,
+			"--efi-nvram-state="+filepath.Join(dir, OwnVars(v.SecureBootVarsSum)))
+	case v.SecureBoot:
 		args = append(args, "--secure-boot=yes", "--firmware-features=enrolled-keys",
 			"--efi-nvram-state="+filepath.Join(dir, "efi-vars-secure-boot"))
-	} else {
+	default:
 		args = append(args, "--secure-boot=no", "--efi-nvram-state="+filepath.Join(dir, "efi-vars"))
 	}
 	creds := filepath.Join(dir, "creds")
