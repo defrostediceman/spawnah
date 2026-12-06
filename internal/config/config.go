@@ -59,7 +59,11 @@ type Network struct {
 }
 
 type VM struct {
-	Image    string   `toml:"image"`
+	Image string `toml:"image"`
+	// DiskFrom is a disk file, raw or qcow2, that the VM's disk is a copy of,
+	// in place of an image: for a VM moved from elsewhere. Load makes the
+	// path absolute.
+	DiskFrom string   `toml:"disk_from"`
 	CPUs     int      `toml:"cpus"`
 	Memory   Size     `toml:"memory"`
 	Disk     Size     `toml:"disk"`
@@ -422,8 +426,22 @@ func overlaps(nets map[string]Network) []error {
 
 func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 	var errs []error
-	if v.Image == "" {
-		errs = append(errs, errors.New("image is required"))
+	switch {
+	case v.Image != "" && v.DiskFrom != "":
+		errs = append(errs, errors.New("disk_from: a VM's disk is made from an image or from a disk file, not both"))
+	case v.DiskFrom != "":
+		path, err := resolveDiskFrom(v.DiskFrom, baseDir)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("disk_from: %w", err))
+		}
+		v.DiskFrom = path
+		if in := v.Install; in.Filesystem != "" || in.Bootloader != "" || in.Composefs || len(in.KernelArgs) > 0 {
+			errs = append(errs, errors.New("install: is how an image is put on a disk, and a VM with disk_from has no image"))
+		}
+	}
+	if v.Image == "" && v.DiskFrom == "" {
+		errs = append(errs, errors.New("image is required, or disk_from"))
+	} else if v.Image == "" {
 	} else if strings.ContainsAny(v.Image, " \t\n") {
 		errs = append(errs, fmt.Errorf("image %q: contains whitespace", v.Image))
 	} else if strings.HasPrefix(v.Image, "-") {
@@ -822,6 +840,33 @@ func resolveAuthFile(entry, baseDir string) (string, error) {
 		path = filepath.Join(baseDir, path)
 	}
 	return filepath.Abs(path)
+}
+
+// resolveDiskFrom returns the absolute path of a disk file to copy. It is
+// not read here: that is up's to do, and it may be large.
+func resolveDiskFrom(entry, baseDir string) (string, error) {
+	path, err := expandHome(entry)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(baseDir, path)
+	}
+	if path, err = filepath.Abs(path); err != nil {
+		return "", err
+	}
+	// The path goes on a command line.
+	if strings.ContainsFunc(path, func(r rune) bool { return r <= ' ' || r >= 0x7f || strings.ContainsRune(`"'\\%$,`, r) }) {
+		return "", fmt.Errorf("%q: a path in plain characters with no spaces, quotes or commas", path)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("%s: not a disk file", path)
+	}
+	return path, nil
 }
 
 // maxVars is more than any firmware's variables take: OVMF's are 528 KiB.

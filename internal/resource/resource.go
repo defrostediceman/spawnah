@@ -85,11 +85,14 @@ type Network struct {
 type VM struct {
 	Machine string `json:"machine"`
 	Image   string `json:"image"`
-	CPUs    int    `json:"cpus"`
-	Memory  uint64 `json:"memory"`
-	Disk    uint64 `json:"disk"`
-	Network string `json:"network,omitempty"`
-	Bridge  string `json:"bridge,omitempty"`
+	// DiskFrom is the disk file the VM's disk is a copy of, for one with no
+	// image.
+	DiskFrom string `json:"disk_from,omitempty"`
+	CPUs     int    `json:"cpus"`
+	Memory   uint64 `json:"memory"`
+	Disk     uint64 `json:"disk"`
+	Network  string `json:"network,omitempty"`
+	Bridge   string `json:"bridge,omitempty"`
 	// Manual is a VM that is not started at boot or by `up`.
 	Manual bool `json:"manual,omitempty"`
 	// DependsOn names the VMs whose units are started before this one's.
@@ -302,6 +305,7 @@ func FromConfig(c *config.Config) []Resource {
 			Manual:            !v.Starts(),
 			Machine:           MachineName(c.Project, name),
 			Image:             v.Image,
+			DiskFrom:          v.DiskFrom,
 			CPUs:              v.CPUs,
 			Memory:            uint64(v.Memory),
 			Disk:              uint64(v.Disk),
@@ -353,10 +357,11 @@ func FromConfig(c *config.Config) []Resource {
 			Project: c.Project, Kind: KindVM, Name: name,
 			Hash: hash(vmVersion(spec), spec),
 			DiskHash: hash(diskSchema, struct {
-				Image   string
-				Disk    uint64
-				Install *Install `json:",omitempty"`
-			}{spec.Image, spec.Disk, spec.Install}),
+				Image    string
+				Disk     uint64
+				Install  *Install `json:",omitempty"`
+				DiskFrom string   `json:",omitempty"`
+			}{spec.Image, spec.Disk, spec.Install, spec.DiskFrom}),
 			VM: spec,
 		})
 	}

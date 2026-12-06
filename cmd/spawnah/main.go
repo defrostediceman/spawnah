@@ -465,7 +465,7 @@ func (e env) resolved(ctx context.Context, cfg *config.Config) (desired []resour
 		// A name with a digest in it cannot come to mean something else, and
 		// "localhost/" is where podman keeps images built on this host:
 		// there is no registry behind it to ask.
-		if desired[i].Kind != resource.KindVM || strings.Contains(desired[i].VM.Image, "@sha256:") ||
+		if desired[i].Kind != resource.KindVM || desired[i].VM.Image == "" || strings.Contains(desired[i].VM.Image, "@sha256:") ||
 			strings.HasPrefix(desired[i].VM.Image, "localhost/") {
 			continue
 		}
@@ -498,6 +498,10 @@ func (e env) applier(cfg *config.Config) *apply.Applier {
 				opts = image.Options{Filesystem: in.Filesystem, Bootloader: in.Bootloader, Composefs: in.Composefs, KernelArgs: in.KernelArgs}
 			}
 			return builder.Base(ctx, vm.Image, vm.Disk, opts, mustPull)
+		},
+		Convert: func(ctx context.Context, src, dst string) error {
+			_, err := e.run(ctx, "qemu-img", "convert", "-q", "-O", "raw", src, dst)
+			return err
 		},
 		NetDown:  network.Down,
 		IsBridge: network.IsBridge,
