@@ -13,6 +13,7 @@ import (
 
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/host"
+	"github.com/defrostediceman/spawnah/internal/image"
 	"github.com/defrostediceman/spawnah/internal/plan"
 	"github.com/defrostediceman/spawnah/internal/resource"
 	"github.com/defrostediceman/spawnah/internal/unit"
@@ -61,9 +62,14 @@ type fixture struct {
 	sd      *fakeSystemd
 	a       *Applier
 	builds  int
-	// mustPull is what the last disk build was told.
+	// mustPull is what the last disk build or unpack was told.
 	mustPull bool
-	downs    []string
+	// unpacks counts the images unpacked; tree is the one they give, by
+	// digest, and getent whether it has one.
+	unpacks int
+	digest  string
+	getent  bool
+	downs   []string
 	// converts are the disk files copied.
 	converts []string
 }
@@ -96,9 +102,30 @@ func newFixture(t *testing.T) *fixture {
 			}
 			return nil
 		},
-		Unit: unit.Options{Bin: "/usr/local/bin/spawnah", UnitDir: f.unitDir},
-		Root: root,
-		Logf: t.Logf,
+		Unit:    unit.Options{Bin: "/usr/local/bin/spawnah", UnitDir: f.unitDir},
+		TreeDir: "/trees",
+		Root:    root,
+		Logf:    t.Logf,
+	}
+	f.digest = "sha256:1"
+	f.a.Tree = func(_ context.Context, name string, mustPull bool) (image.Tree, string, error) {
+		f.unpacks++
+		f.mustPull = mustPull
+		t := image.Tree{Name: "tree" + strings.TrimPrefix(f.digest, "sha256:"), Image: name, Digest: f.digest,
+			Config: resource.ImageConfig{Cmd: []string{"/bin/app"}, WorkingDir: "/srv"}}
+		dir := filepath.Join(root, "trees", t.Name)
+		if err := os.MkdirAll(filepath.Join(dir, "rootfs", "usr", "bin"), 0o755); err != nil {
+			return image.Tree{}, "", err
+		}
+		if f.getent {
+			if err := os.WriteFile(filepath.Join(dir, "rootfs", "usr", "bin", "getent"), nil, 0o755); err != nil {
+				return image.Tree{}, "", err
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, "image.json"), []byte("{}"), 0o600); err != nil {
+			return image.Tree{}, "", err
+		}
+		return t, filepath.Join(dir, "rootfs"), nil
 	}
 	return f
 }
@@ -1184,17 +1211,65 @@ func TestDiskFromAFile(t *testing.T) {
 
 func TestContainer(t *testing.T) {
 	f := newFixture(t)
-	root := t.TempDir()
-	ct := "project = \"lab\"\n[container.mqtt]\nroot = \"" + root + "\"\ncommand = [\"/bin/x\"]\n"
+	ct := "project = \"lab\"\n[container.mqtt]\nimage = \"example.com/mqtt:1\"\n"
 	f.converge(ct)
 	if got := strings.Join(f.sd.calls, ", "); got != "reload, enable spawnah-lab-ct-mqtt.service, restart spawnah-lab-ct-mqtt.service" {
 		t.Errorf("systemd calls: %s", got)
 	}
-	if f.builds != 0 {
-		t.Error("a container built a disk")
+	if f.builds != 0 || f.unpacks != 1 {
+		t.Errorf("builds %d, unpacks %d", f.builds, f.unpacks)
+	}
+	// The unit runs the image as its configuration says, from the tree, and
+	// records which tree.
+	unitFile := filepath.Join(f.unitDir, "spawnah-lab-ct-mqtt.service")
+	content, err := os.ReadFile(unitFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"--directory=" + filepath.Join(f.root, "trees/tree1/rootfs") + " --volatile=overlay ",
+		" --chdir=/srv ", " -- /bin/app\n", "\nBase=tree1\n"} {
+		if !strings.Contains(string(content), want) {
+			t.Errorf("unit lacks %q:\n%s", want, content)
+		}
 	}
 	if len(f.converge(ct)) != 0 {
 		t.Error("applying twice is not a no-op")
+	}
+	// A tag that has moved restarts it on the image as it now is.
+	existing := f.existing()
+	existing[0].ImageDigest = "sha256:1"
+	c, err := config.Parse(ct, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	desired := resource.FromConfig(c)
+	desired[0].ImageDigest = "sha256:2"
+	f.digest = "sha256:2"
+	actions := plan.Diff(desired, existing)
+	if len(actions) != 1 || actions[0].Op != plan.Update || actions[0].Destructive() || actions[0].Changes[0] != "image (example.com/mqtt:1 has moved)" {
+		t.Fatalf("actions = %+v", actions)
+	}
+	f.sd.calls = nil
+	if err := f.a.Apply(context.Background(), actions); err != nil {
+		t.Fatal(err)
+	}
+	if content, _ := os.ReadFile(unitFile); !strings.Contains(string(content), "trees/tree2/rootfs") ||
+		!strings.Contains(string(content), "ImageDigest=sha256:2\n") || !f.mustPull {
+		t.Errorf("not moved to the new image (must pull %t):\n%s", f.mustPull, content)
+	}
+	// One whose unpacked image has gone while it was stopped gets it back.
+	if err := os.RemoveAll(filepath.Join(f.root, "trees", "tree2")); err != nil {
+		t.Fatal(err)
+	}
+	existing = f.existing()
+	existing[0].Active = false
+	before := f.unpacks
+	f.sd.calls = nil
+	if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), existing)); err != nil {
+		t.Fatal(err)
+	}
+	if f.unpacks != before+1 || !strings.Contains(strings.Join(f.sd.calls, ", "), "restart spawnah-lab-ct-mqtt.service") {
+		t.Errorf("unpacks %d, calls %v", f.unpacks-before, f.sd.calls)
 	}
 	// Removed: only its unit goes, and no network is taken down for it.
 	f.converge("project = \"lab\"\n")
@@ -1204,20 +1279,13 @@ func TestContainer(t *testing.T) {
 	if len(f.downs) != 0 {
 		t.Errorf("networks taken down: %v", f.downs)
 	}
-	if _, err := os.Stat(root); err != nil {
-		t.Error("the root went with the container")
-	}
-	// What it needs is looked for before anything is done.
+	// What it needs is looked for: on the host before anything is done, in
+	// the image once it is unpacked.
 	for _, tc := range []struct{ extra, want string }{
-		{"", "root " + root + "/none is not a directory"},
 		{"binds = [\"/no/such:/x\"]\n", "binds: /no/such is not there"},
-		{"user = \"mqtt\"\n", "the root has no getent"},
+		{"user = \"mqtt\"\n", "user mqtt: example.com/mqtt:1 has no getent"},
 	} {
-		spec := ct + tc.extra
-		if tc.extra == "" {
-			spec = strings.Replace(ct, root, root+"/none", 1)
-		}
-		c, err := config.Parse(spec, t.TempDir())
+		c, err := config.Parse(ct+tc.extra, t.TempDir())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1226,13 +1294,15 @@ func TestContainer(t *testing.T) {
 			t.Errorf("%q: err = %v; want %q", tc.extra, err, tc.want)
 		}
 	}
+	f.getent = true
+	f.converge(ct + "user = \"mqtt\"\n")
 }
 
 // A container that fails does not stop the VMs after it.
 func TestFailedContainerDoesNotStopTheRest(t *testing.T) {
 	f := newFixture(t)
 	f.sd.failOn = "restart spawnah-lab-ct-aaa"
-	withCt := spec + "\n[container.aaa]\nroot = \"" + t.TempDir() + "\"\ncommand = [\"/bin/x\"]\n"
+	withCt := spec + "\n[container.aaa]\nimage = \"x\"\n"
 	c, err := config.Parse(withCt, t.TempDir())
 	if err != nil {
 		t.Fatal(err)

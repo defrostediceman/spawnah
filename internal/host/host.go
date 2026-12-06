@@ -94,9 +94,22 @@ func Discover(unitDir, project string) ([]Existing, error) {
 
 // DiscoverVMs returns every project's VMs on this host.
 func DiscoverVMs(unitDir string) ([]Existing, error) {
-	paths, err := filepath.Glob(filepath.Join(unitDir, "spawnah-*-"+string(resource.KindVM)+"-*.service"))
-	if err != nil {
-		return nil, err
+	return discoverKinds(unitDir, resource.KindVM)
+}
+
+// DiscoverGuests is DiscoverVMs with every project's containers too.
+func DiscoverGuests(unitDir string) ([]Existing, error) {
+	return discoverKinds(unitDir, resource.KindVM, resource.KindContainer)
+}
+
+func discoverKinds(unitDir string, kinds ...resource.Kind) ([]Existing, error) {
+	var paths []string
+	for _, k := range kinds {
+		found, err := filepath.Glob(filepath.Join(unitDir, "spawnah-*-"+string(k)+"-*.service"))
+		if err != nil {
+			return nil, err
+		}
+		paths = append(paths, found...)
 	}
 	var out []Existing
 	for _, p := range paths {

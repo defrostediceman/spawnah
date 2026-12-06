@@ -368,8 +368,17 @@ DISK                              IMAGE                           SIZE  ON DISK 
 db5a09b7846dfcbdef38edcb1a6cd0ad  quay.io/fedora/fedora-bootc:45  10G   2.0G     2026-12-05 10:35  lab/web
 ```
 
-`sudo spawnah images prune` removes the ones no VM on the host was copied
-from, and what builds that were killed left behind. A VM is never affected:
+Images unpacked for containers are listed after the disks, with the
+containers that run from each:
+
+```
+UNPACKED                          IMAGE                                    ON DISK  UNPACKED AT       CONTAINERS
+5f1d0c2e4b8a9d7c6e3f2a1b0c9d8e7f  docker.io/library/caddy:2 @f8b7d1a2c3e4  48M      2026-12-06 20:10  lab/caddy
+```
+
+`sudo spawnah images prune` removes the disks no VM on the host was copied
+from, the unpacked images no container runs from, and what builds and
+unpacks that were killed left behind. A VM is never affected:
 its disk is its own copy. Removing a disk only costs a build the next time
 something needs it.
 
@@ -380,9 +389,10 @@ something needs it.
 - Only the disks spawnah built are listed or removed. Anything else in the
   directory is left alone.
 
-`sudo spawnah images rm DISK...` removes the disks named, by the name the
-listing gives or the start of it. It refuses a disk some VM is on record as
-copied from, and removes nothing if any of the names is wrong.
+`sudo spawnah images rm DISK...` removes the disks or unpacked images named,
+by the name the listing gives or the start of it. It refuses a disk some VM
+is on record as copied from and an image a container runs from, and removes
+nothing if any of the names is wrong.
 
 A private image needs a login for its registry. Root does not see a login made
 by your own `podman login`, so write one to a file that stays and name it in
@@ -707,28 +717,31 @@ away with an ephemeral VM's root.
 
 ## Containers
 
-A container runs one program under `systemd-nspawn`, from a root directory
-that is already on the host, such as an OCI image unpacked when the host's
-own image was built. spawnah neither fetches nor changes it.
+A container runs an OCI image under `systemd-nspawn`, as podman would: the
+image's own program, environment and working directory, unless the spec
+says otherwise. Everything it writes goes when it stops, except what is in a
+bind.
 
 ```toml
-[container.mqtt]
-root    = "/usr/share/homelab/oci/mosquitto"
-command = ["/usr/sbin/mosquitto", "-c", "/mosquitto/config/mosquitto.conf"]
-binds   = ["/etc/homelab/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro",
-           "/var/lib/mqtt:/mosquitto/data"]
-memory  = "256M"
-cpus    = 0.5
+[container.caddy]
+image    = "docker.io/library/caddy:2"
+binds    = ["Caddyfile:/etc/caddy/Caddyfile:ro",
+            "site:/srv:ro",
+            "/var/lib/caddy:/data"]
+networks = ["lan"]
+ip       = "10.50.0.30"
+memory   = "256M"
 ```
 
 | Key | Default | |
 |---|---|---|
-| `container.NAME.root` | required | The directory it runs from, mounted read-only |
-| `container.NAME.command` | required | The program, as a full path inside the container, and its arguments |
-| `container.NAME.env` | none | Added to its environment |
-| `container.NAME.workdir` | `/` | Where it starts, inside the container |
-| `container.NAME.user` | root | Who it runs as, inside the container. nspawn looks the user up with the image's own `getent`, which many small images lack: `up` refuses one with none |
-| `container.NAME.binds` | none | `HOST:CONTAINER` or `HOST:CONTAINER:ro`. The root is read-only, so `CONTAINER` must be in the image already |
+| `container.NAME.image` | required | The image it runs, such as `docker.io/library/caddy:2`. `up` pulls it with podman and unpacks it |
+| `container.NAME.entrypoint` | the image's | Replaces the image's entrypoint, and drops the image's command too, as `podman run --entrypoint` does |
+| `container.NAME.command` | the image's | Replaces the image's command: the arguments after the entrypoint, or with none the program and its arguments. The program is looked for in `PATH` |
+| `container.NAME.env` | the image's | Added to the image's environment, over a name it has too |
+| `container.NAME.workdir` | the image's, or `/` | Where it starts, inside the container |
+| `container.NAME.user` | the image's, or root | Who it runs as, inside the container. nspawn looks any user but root up with the image's own `getent`, which many small images lack: `up` refuses one with none, and `user = "root"` overrides an image's user |
+| `container.NAME.binds` | none | Any number of `HOST:CONTAINER` or `HOST:CONTAINER:ro`, each a file or a directory. A relative `HOST` is from the spec's directory. `CONTAINER` need not be in the image |
 | `container.NAME.credentials` | none | Credential name to host file, read at each start, for the program to read from `$CREDENTIALS_DIRECTORY`. A file ending in `.cred` is decrypted with `systemd-creds` first |
 | `container.NAME.capabilities` | none | Added to nspawn's own set, such as `CAP_NET_RAW` |
 | `container.NAME.memory` | no limit | At least 16M |
@@ -740,29 +753,41 @@ cpus    = 0.5
 | `container.NAME.bridge`, `macvlan`, `ipvlan`, `interface` | none | At most one: an interface on a network of the host's. See the host's networks, below |
 | `container.NAME.address`, `gateway` | | That interface's address, such as `192.168.1.50/24`, required, and its default route |
 
+- The image is pulled and unpacked once per digest, under
+  `/var/lib/spawnah/images/trees`, and containers of the same image share
+  it. It is never written: each container has a layer over it, in memory,
+  that goes when it stops or restarts. Write what must last, and anything
+  large, to a bind.
+- What the image declares beyond its program, environment, working directory
+  and user is not used: its `VOLUME`s are not made, so give each a bind, and
+  its `EXPOSE`d ports are not published. A container is reached at its own
+  address on a network, below, or shares the host's.
+- A tag is looked up at each `plan` and `up`, as for a VM. One that has moved
+  restarts the container on the image as it now is: an update, not a
+  replace, since the container keeps nothing. A name with a digest in it
+  never moves, and a `localhost/` one is not looked up.
 - With no `networks` it shares the host's network: what it listens on, the
-  host listens on.
+  host listens on. It cannot listen on a port below 1024 there, 80 and 443
+  included: root in the container is not root on the host, and the host's
+  network is not the container's to open. Give it a network for those.
 - Its users are its own, mapped onto an unprivileged range of the host's,
-  root included, without a file of the root directory being changed.
+  root included, without a file of the image being changed.
 - A writable bind is mapped the same way, so a host file of user N is user
   N's inside. Give the host's side to the user the program runs as in the
   container, with tmpfiles.d for instance: spawnah chowns nothing.
 - nspawn's small init is PID 1 and the program PID 2, so that stopping the
   unit stops the program with SIGTERM, as for any service, and waits for it.
-- A container owns nothing but its unit: `destroy` leaves its root and its
-  binds as they are. Changing a setting restarts it.
+- `destroy` leaves its binds as they are, and removes the unpacked image
+  once no container runs from it. Changing a setting restarts it.
 - A VM and a container may not have the same name: both are machines.
-- `/etc` has a layer over it that goes when the container stops, so that
-  it can be given an `/etc/resolv.conf`, which an unpacked image seldom has.
-  The program cannot write there either.
 - Not yet: devices such as GPUs, seccomp changes.
 
 ### Containers on networks
 
 ```toml
 [container.web]
-root     = "/usr/share/homelab/oci/web"
-command  = ["/bin/httpd", "-f", "-p", "80", "-h", "/srv/www"]
+image    = "docker.io/library/busybox:1"
+command  = ["httpd", "-f", "-p", "80", "-h", "/srv/www"]
 networks = ["lan"]
 ip       = "10.50.0.30"
 ```

@@ -46,6 +46,9 @@ type Applier struct {
 	// image: the pull then has to reach the registry, and a copy of the image
 	// that happens to be on the host is not enough.
 	Base func(ctx context.Context, vm *resource.VM, mustPull bool) (string, error)
+	// Tree pulls a container's image and returns it unpacked, and the
+	// directory the container runs from. mustPull is as for Base.
+	Tree func(ctx context.Context, image string, mustPull bool) (tree image.Tree, root string, err error)
 	// Convert writes a raw copy of the disk file src, raw or qcow2, to dst.
 	Convert func(ctx context.Context, src, dst string) error
 	// NetDown removes what a network's daemon may have left behind.
@@ -59,6 +62,8 @@ type Applier struct {
 	// credential of that name.
 	Decrypts func(ctx context.Context, name, path string) error
 	Unit     unit.Options
+	// TreeDir is where the unpacked images are.
+	TreeDir string
 	// Root is prepended to data paths; empty outside tests.
 	Root string
 	Logf func(format string, args ...any)
@@ -172,6 +177,11 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 		if act.Existing != nil && act.Existing.Active {
 			return a.Systemd.Enable(ctx, act.Desired.UnitName())
 		}
+		// A container whose unpacked image has gone is given it again, and
+		// its unit is written as for an update.
+		if act.Desired.Kind == resource.KindContainer && !a.treeThere(act.Existing.Base) {
+			break
+		}
 		// A VM whose disk has gone, after a replace that failed part-way
 		// for instance, gets a new one.
 		if act.Desired.Kind == resource.KindVM {
@@ -251,8 +261,16 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 	// through a mirror that lags, and the plan compares like with like. The
 	// cost is one more replace after such a move; recording podman's answer
 	// would replace for ever behind a mirror.
-	if act.Existing != nil && act.Op == plan.Update {
+	//
+	// A container's image is pulled and unpacked afresh for every change, so
+	// what the plan saw is what it now runs.
+	if act.Existing != nil && act.Op == plan.Update && r.Kind == resource.KindVM {
 		r.ImageDigest = act.Existing.ImageDigest
+	}
+	if r.Kind == resource.KindContainer {
+		if err := a.prepareContainer(ctx, &r, r.ImageDigest != ""); err != nil {
+			return err
+		}
 	}
 	if r.Kind == resource.KindVM && !r.VM.Ephemeral {
 		// A disk put by for an ephemeral VM that is ephemeral no longer has
@@ -299,6 +317,16 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 		return hint.Wrap(a.Systemd.Restart(ctx, r.UnitName()), "see why with: journalctl -e -u %s", r.UnitName())
 	}
 	return a.start(ctx, r.UnitName(), true)
+}
+
+// treeThere reports whether the unpacked image a container's unit records is
+// still there.
+func (a *Applier) treeThere(name string) bool {
+	if name == "" {
+		return false
+	}
+	_, err := os.Stat(a.path(filepath.Join(a.TreeDir, name, "image.json")))
+	return err == nil
 }
 
 // refresh puts a disk of the image as it now is beside an ephemeral VM's own,
@@ -354,39 +382,15 @@ func (a *Applier) start(ctx context.Context, name string, restart bool) error {
 	return hint.Wrap(err, "see why with: journalctl -e -u %s", name)
 }
 
-// checkContainer finds what a container needs on the host: its root, the
-// host's side of each bind and its credential files. nspawn would not start
-// without one, which is better said here than found in the journal.
+// checkContainer finds what a container needs on the host: the host's side
+// of each bind and its credential files. nspawn would not start without one,
+// which is better said here than found in the journal. What it needs of its
+// image is checked once the image is unpacked: see prepareContainer.
 func checkContainer(ct *resource.Container) error {
-	if info, err := os.Stat(ct.Root); err != nil || !info.IsDir() {
-		return hint.New(fmt.Sprintf("root %s is not a directory that is there", ct.Root),
-			"unpack the container's image there first; spawnah does not fetch it")
-	}
-	// nspawn looks the user up inside the container with its getent, a
-	// number included, and does not start without one.
-	if ct.User != "" {
-		found := false
-		for _, dir := range []string{"usr/bin", "bin", "usr/sbin", "sbin"} {
-			if _, err := os.Stat(filepath.Join(ct.Root, dir, "getent")); err == nil {
-				found = true
-			}
-		}
-		if !found {
-			return hint.New(fmt.Sprintf("user %s: the root has no getent, which nspawn needs to look a user up", ct.User),
-				"leave user out: root in the container is an unprivileged user on the host; or have the program change user itself")
-		}
-	}
 	for _, b := range ct.Binds {
-		host, rest, _ := strings.Cut(b, ":")
+		host, _, _ := strings.Cut(b, ":")
 		if _, err := os.Stat(host); err != nil {
 			return hint.New(fmt.Sprintf("binds: %s is not there", host), "create it, owned by the user the program runs as in the container")
-		}
-		// The root is read-only, so nspawn cannot make what it mounts on,
-		// except under /etc, which has a layer over it.
-		target, _, _ := strings.Cut(rest, ":")
-		if target != "/etc" && !strings.HasPrefix(target, "/etc/") && !inRoot(ct.Root, target) {
-			return hint.New(fmt.Sprintf("binds: %s is not in the root, and the root is read-only", target),
-				"bind onto a directory or file the image has, or add it to the image")
 		}
 	}
 	if hl := ct.HostLink; hl != nil && hl.Kind == "interface" {
@@ -402,6 +406,40 @@ func checkContainer(ct *resource.Container) error {
 		}
 	}
 	return checkCredentials(&resource.VM{Credentials: ct.Credentials})
+}
+
+// prepareContainer pulls and unpacks the container's image, and settles how
+// it is run from it, in a copy of r's container.
+func (a *Applier) prepareContainer(ctx context.Context, r *resource.Resource, mustPull bool) error {
+	ct := *r.Container
+	tree, root, err := a.Tree(ctx, ct.Image, mustPull)
+	if err != nil {
+		return err
+	}
+	run, err := ct.Resolve(root, tree.Config)
+	if err != nil {
+		return fmt.Errorf("%s: %w", ct.Image, err)
+	}
+	// nspawn looks the user up inside the container with its getent, a
+	// number included, and does not start without one.
+	if run.User != "" && run.User != "root" {
+		found := false
+		for _, dir := range []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"} {
+			found = found || inRoot(root, dir+"/getent")
+		}
+		if !found {
+			from := "the image's user"
+			if ct.User != "" {
+				from = "user"
+			}
+			return hint.New(fmt.Sprintf("%s %s: %s has no getent, which nspawn needs to look a user up", from, run.User, ct.Image),
+				`set user = "root": root in the container is an unprivileged user on the host; or have the program change user itself`)
+		}
+	}
+	ct.Run = run
+	r.Container = &ct
+	r.Base = tree.Name
+	return nil
 }
 
 // inRoot reports whether path is there inside the container's root, its

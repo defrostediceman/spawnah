@@ -16,23 +16,23 @@ import (
 // systemd-nspawn@.service does: in the unit's cgroup, which it is given to
 // manage, and ready when nspawn says so.
 //
-// The root is mounted read-only and the container gets users of its own,
-// mapped onto the root without changing a file in it. Writable binds are
-// mapped likewise, so a host file of user N is user N's in the container.
-// nspawn's own small init is PID 1 and the program PID 2: a program that is
-// not an init system would otherwise ignore the signal to stop. SIGRTMIN+3
-// has that init stop the program with SIGTERM and wait for it. The host's
-// network is shared.
+// The image's unpacked files are the lower layer of the container's root,
+// with a layer over them that goes with the container: it can write
+// anywhere, as under podman, and only what is in a bind outlasts it. The
+// unpacked image is never written, so containers of one image share it. The
+// container gets users of its own, mapped onto the image's files without
+// changing one. Writable binds are mapped likewise, so a host file of user N
+// is user N's in the container. nspawn's own small init is PID 1 and the
+// program PID 2: a program that is not an init system would otherwise ignore
+// the signal to stop. SIGRTMIN+3 has that init stop the program with SIGTERM
+// and wait for it. With no network of its own it shares the host's.
+//
+// r.Container.Run must be set: it is what the unit runs.
 func containerService(r resource.Resource, o Options) string {
-	ct := r.Container
+	ct, run := r.Container, r.Container.Run
 	args := []string{"/usr/bin/systemd-nspawn", "--quiet", "--keep-unit", "--machine=" + ct.Machine,
-		"--directory=" + ct.Root, "--read-only", "--private-users=pick", "--private-users-ownership=map",
-		"--as-pid2", "--kill-signal=SIGRTMIN+3",
-		// An image's root seldom has an /etc/resolv.conf, which the runtime
-		// that unpacks it adds; with the root read-only nspawn could not
-		// make one to put the DNS servers in. A layer over /etc that goes
-		// with the container gives it one, the root itself left as it is.
-		"--overlay=+/etc::/etc"}
+		"--directory=" + run.Root, "--volatile=overlay", "--private-users=pick", "--private-users-ownership=map",
+		"--as-pid2", "--kill-signal=SIGRTMIN+3"}
 	// One on networks of its own has an address on each and none of the
 	// host's, so the host's stub resolver, at 127.0.0.53, is not one it can
 	// reach: it is given the servers the host's resolver uses, which are the
@@ -76,14 +76,14 @@ func containerService(r resource.Resource, o Options) string {
 	} else {
 		args = append(args, "--resolv-conf=copy-host")
 	}
-	if ct.User != "" {
-		args = append(args, "--uid="+ct.User)
+	if run.User != "" && run.User != "root" {
+		args = append(args, "--uid="+run.User)
 	}
-	if ct.Workdir != "" {
-		args = append(args, "--chdir="+ct.Workdir)
+	if run.Dir != "" {
+		args = append(args, "--chdir="+run.Dir)
 	}
-	for _, name := range sortedNames(ct.Env) {
-		args = append(args, "--setenv="+name+"="+ct.Env[name])
+	for _, name := range sortedNames(run.Env) {
+		args = append(args, "--setenv="+name+"="+run.Env[name])
 	}
 	for _, b := range ct.Binds {
 		if pair, ok := strings.CutSuffix(b, ":ro"); ok {
@@ -107,7 +107,7 @@ func containerService(r resource.Resource, o Options) string {
 		}
 		args = append(args, "--load-credential="+name+":"+from)
 	}
-	args = append(append(args, "--"), ct.Command...)
+	args = append(append(args, "--"), run.Argv...)
 
 	deps := "After=network-online.target\nWants=network-online.target\n"
 	for _, n := range ct.NICs {

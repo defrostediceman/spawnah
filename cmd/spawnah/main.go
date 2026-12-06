@@ -496,7 +496,8 @@ func lookUp(ctx context.Context, image, authFile string) (string, error) {
 	return registry.Digest(ctx, http.DefaultClient, image, authFile)
 }
 
-// resolved is the spec's resources with each VM's image looked up, so the
+// resolved is the spec's resources with each VM's and container's image
+// looked up, so the
 // plan can tell a tag that has moved. An image that cannot be looked up is
 // said so and planned as if it had not moved: `up` works without a network,
 // and a registry's bad day must not stop a plan.
@@ -514,11 +515,16 @@ func (e env) resolved(ctx context.Context, cfg *config.Config) (desired []resour
 		// A name with a digest in it cannot come to mean something else, and
 		// "localhost/" is where podman keeps images built on this host:
 		// there is no registry behind it to ask.
-		if desired[i].Kind != resource.KindVM || desired[i].VM.Image == "" || strings.Contains(desired[i].VM.Image, "@sha256:") ||
-			strings.HasPrefix(desired[i].VM.Image, "localhost/") {
+		var image string
+		switch desired[i].Kind {
+		case resource.KindVM:
+			image = desired[i].VM.Image
+		case resource.KindContainer:
+			image = desired[i].Container.Image
+		}
+		if image == "" || strings.Contains(image, "@sha256:") || strings.HasPrefix(image, "localhost/") {
 			continue
 		}
-		image := desired[i].VM.Image
 		digest, done := digests[image]
 		if !done {
 			var err error
@@ -548,6 +554,11 @@ func (e env) applier(cfg *config.Config) *apply.Applier {
 			}
 			return builder.Base(ctx, vm.Image, vm.Disk, opts, mustPull)
 		},
+		Tree: func(ctx context.Context, name string, mustPull bool) (image.Tree, string, error) {
+			t, err := builder.Tree(ctx, name, mustPull)
+			return t, t.Root(e.cacheDir), err
+		},
+		TreeDir: filepath.Join(e.cacheDir, image.TreeDir),
 		Convert: func(ctx context.Context, src, dst string) error {
 			format, err := diskFormat(ctx, e.run, src)
 			if err != nil {
@@ -685,13 +696,13 @@ func (e env) dropSuperseded(names []string) {
 		return
 	}
 	defer unlock()
-	vms, err := host.DiscoverVMs(e.unitDir)
+	guests, err := host.DiscoverGuests(e.unitDir)
 	if err != nil {
 		return
 	}
 	used := map[string]bool{}
-	for _, vm := range vms {
-		used[vm.Base] = true
+	for _, g := range guests {
+		used[g.Base] = true
 	}
 	cached, err := image.List(e.cacheDir)
 	if err != nil {
@@ -702,14 +713,28 @@ func (e env) dropSuperseded(names []string) {
 			fmt.Fprintf(e.stdout, "removed the cached disk %s, which no VM is copied from any more\n", c.Name)
 		}
 	}
+	trees, err := image.Trees(e.cacheDir)
+	if err != nil {
+		return
+	}
+	for _, t := range trees {
+		if slices.Contains(names, t.Name) && !used[t.Name] && image.RemoveTree(e.cacheDir, t.Name) == nil {
+			fmt.Fprintf(e.stdout, "removed the unpacked %s, which no container runs from any more\n", t.Image)
+		}
+	}
 }
 
 // superseded names the cached disks that the VMs of these actions were
-// copied from before a new one took their place.
+// copied from before a new one took their place, and the unpacked images
+// the containers of these actions, changed or removed, ran from. Any that a
+// container still runs from is kept: after a change not to the image, the
+// container itself.
 func superseded(actions []plan.Action) []string {
 	var names []string
 	for _, a := range actions {
-		if (a.Op == plan.Refresh || a.Op == plan.Replace) && a.Existing != nil && a.Existing.Base != "" {
+		if (a.Op == plan.Refresh || a.Op == plan.Replace ||
+			(a.Op == plan.Update || a.Op == plan.Delete) && a.Kind() == resource.KindContainer) &&
+			a.Existing != nil && a.Existing.Base != "" {
 			names = append(names, a.Existing.Base)
 		}
 	}
@@ -838,6 +863,9 @@ func cmdDestroy(ctx context.Context, e env, cfg *config.Config, yes bool) (int, 
 	if err := a.Apply(ctx, actions); err != nil {
 		return exitError, err
 	}
+	// The images its containers ran from go with them, if nothing else runs
+	// from them; its VMs' disks are kept for the next VM like them.
+	e.dropSuperseded(superseded(actions))
 	if len(e.selector) > 0 {
 		return exitOK, nil
 	}

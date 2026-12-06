@@ -591,10 +591,10 @@ func TestImages(t *testing.T) {
 	file(third+".raw", "disk")
 	file(fourth+".raw", "disk")
 	for args, want := range map[string]string{
-		"rm":                   "needs the disks to remove",
-		"rm dddd":              "2 cached disks have names starting dddd",
-		"rm eeee":              "no cached disk is named eeee",
-		"rm dd":                "no cached disk is named dd",
+		"rm":                   "needs the disks or unpacked images to remove",
+		"rm dddd":              "2 cached disks or unpacked images have names starting dddd",
+		"rm eeee":              "no cached disk or unpacked image is named eeee",
+		"rm dd":                "no cached disk or unpacked image is named dd",
 		"rm dddd0 " + usedName: "is a disk VMs were copied from: lab/web",
 	} {
 		if code, out := images(strings.Fields(args)...); code != exitError || !strings.Contains(out, want) {
@@ -1279,6 +1279,65 @@ func TestDiskFormat(t *testing.T) {
 		got, err := diskFormat(context.Background(), run, "/d.qcow2")
 		if got != tc.want || (tc.err == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.err) {
 			t.Errorf("%s: %q, %v", tc.info, got, err)
+		}
+	}
+}
+
+// Images unpacked for containers are listed after the disks, and pruned,
+// removed by name and dropped once superseded like them: never one that a
+// container on the host runs from.
+func TestImageTrees(t *testing.T) {
+	f := newFixture(t)
+	f.env.root = true
+	f.env.cacheDir = filepath.Join(f.dir, "images")
+	const usedName, spareName, oldName = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "cccccccccccccccccccccccccccccccc"
+	mk := func(name, img string) string {
+		dir := filepath.Join(f.env.cacheDir, "trees", name)
+		if err := os.MkdirAll(filepath.Join(dir, "rootfs", "bin"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		note := `{"image":"` + img + `","digest":"sha256:` + strings.Repeat(name[:1], 64) + `"}`
+		if err := os.WriteFile(filepath.Join(dir, "image.json"), []byte(note), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	used, spare, old := mk(usedName, "docker.io/library/caddy:2"), mk(spareName, "docker.io/library/caddy:1"), mk(oldName, "x:1")
+	// An unpack that was cut short, and a removal that was.
+	cut := filepath.Join(f.env.cacheDir, "trees", ".unpack-1")
+	half := filepath.Join(f.env.cacheDir, "trees", "dddddddddddddddddddddddddddddddd")
+	for _, d := range []string{cut, half} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unit := "[Service]\nExecStart=/bin/true\n\n[X-Spawnah]\nProject=lab\nKind=ct\nName=web\nHash=x\nBase=" + usedName + "\nSpec={}\n"
+	if err := os.WriteFile(filepath.Join(f.env.unitDir, "spawnah-lab-ct-web.service"), []byte(unit), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	images := func(args ...string) (int, string) {
+		f.out.Reset()
+		return run(f.env, append([]string{"images"}, args...)), f.out.String()
+	}
+	code, out := images()
+	if code != exitOK || !strings.Contains(out, "UNPACKED") || !strings.Contains(out, usedName+"  docker.io/library/caddy:2 @aaaaaaaaaaaa") ||
+		!strings.Contains(out, "lab/web") || strings.Contains(out, "dddd") {
+		t.Errorf("list: code %d\n%s", code, out)
+	}
+	if code, out := images("rm", "aaaa"); code != exitError || !strings.Contains(out, "is an image containers run from: lab/web") {
+		t.Errorf("rm of a used one: code %d\n%s", code, out)
+	}
+	f.env.dropSuperseded([]string{oldName, usedName})
+	if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the superseded tree is still there: %v", err)
+	}
+	code, out = images("prune")
+	if code != exitOK || !strings.Contains(out, "1 unpacked image(s) removed; 1 kept") {
+		t.Errorf("prune: code %d\n%s", code, out)
+	}
+	for dir, want := range map[string]bool{used: true, spare: false, cut: false, half: false} {
+		if _, err := os.Stat(dir); (err == nil) != want {
+			t.Errorf("%s: there %t, want %t", dir, err == nil, want)
 		}
 	}
 }
