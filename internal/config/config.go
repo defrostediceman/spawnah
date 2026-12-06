@@ -322,7 +322,6 @@ func Parse(data, baseDir string) (*Config, error) {
 		}
 		c.VMs[name] = v
 	}
-	errs = append(errs, addressClashes(c.VMs)...)
 	for _, name := range sortedKeys(c.Containers) {
 		ct := c.Containers[name]
 		if !nameRe.MatchString(name) || strings.HasSuffix(name, "-") {
@@ -331,11 +330,22 @@ func Parse(data, baseDir string) (*Config, error) {
 		if _, ok := c.VMs[name]; ok {
 			errs = append(errs, fmt.Errorf("container.%s: vm.%s has the name: a VM and a container are told apart by name, as machines", name, name))
 		}
-		for _, err := range ct.validate(baseDir) {
+		for _, err := range ct.validate(c.Networks, baseDir) {
 			errs = append(errs, fmt.Errorf("container.%s: %w", name, err))
+		}
+		// As a VM's: the same name on the same network keeps its address.
+		ct.ExtraMACs = nil
+		if len(ct.Networks) > 0 {
+			if ct.MAC == "" {
+				ct.MAC = deriveMAC(c.Project, name, "")
+			}
+			for _, n := range ct.Networks[1:] {
+				ct.ExtraMACs = append(ct.ExtraMACs, deriveMAC(c.Project, name+" card "+n, ""))
+			}
 		}
 		c.Containers[name] = ct
 	}
+	errs = append(errs, addressClashes(c.VMs, c.Containers)...)
 	deps, kinds := map[string][]string{}, map[string]string{}
 	for name, v := range c.VMs {
 		deps[name], kinds[name] = v.DependsOn, "vm"
@@ -567,17 +577,7 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 		}
 		v.SecureBootVars, v.SecureBootVarsSum = path, sum
 	}
-	if len(v.Networks) > maxNetworks {
-		errs = append(errs, fmt.Errorf("networks: a VM is on at most %d of the spec's networks", maxNetworks))
-	}
-	for i, n := range v.Networks {
-		if _, ok := nets[n]; !ok {
-			errs = append(errs, fmt.Errorf("networks: %q is not a defined network", n))
-		}
-		if slices.Contains(v.Networks[:i], n) {
-			errs = append(errs, fmt.Errorf("networks: %q listed twice", n))
-		}
-	}
+	errs = append(errs, checkNetworks(v.Networks, nets)...)
 	switch {
 	case v.Bridge == "":
 	case !bridgeRe.MatchString(v.Bridge):
@@ -589,18 +589,14 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 		errs = append(errs, errors.New("ip: spawnah gives out no addresses on a bridge of the host's; reserve it where that network's addresses come from"))
 	}
 	if v.MAC != "" {
-		mac, err := net.ParseMAC(v.MAC)
+		mac, err := checkMAC(v.MAC)
 		switch {
-		case err != nil || len(mac) != 6:
-			errs = append(errs, fmt.Errorf("mac %q: want six bytes, such as 52:54:00:12:34:56", v.MAC))
-		case mac.String() == "00:00:00:00:00:00":
-			errs = append(errs, fmt.Errorf("mac %q: is not an address a card can have", v.MAC))
-		case mac[0]&1 != 0:
-			errs = append(errs, fmt.Errorf("mac %q: is a group address, not one card's", v.MAC))
+		case err != nil:
+			errs = append(errs, err)
 		case !v.connected():
 			errs = append(errs, errors.New("mac: the VM is on no network"))
 		default:
-			v.MAC = mac.String()
+			v.MAC = mac
 		}
 	}
 	errs = append(errs, v.Install.validate()...)
@@ -816,28 +812,73 @@ func (v *VM) connected() bool { return len(v.Networks) > 0 || v.Bridge != "" }
 
 // validateIP checks a fixed address against the network the VM is on.
 func (v *VM) validateIP(nets map[string]Network) []error {
-	ip, err := netip.ParseAddr(v.IP)
-	if err != nil || !ip.Is4() {
-		return []error{fmt.Errorf("ip %q: not an IPv4 address", v.IP)}
-	}
-	v.IP = ip.String()
 	if len(v.Networks) == 0 {
+		if _, err := checkIP(v.IP, "", nets); err != nil {
+			return []error{err}
+		}
 		return []error{errors.New("ip: the VM is on no network")}
 	}
-	n, ok := nets[v.Networks[0]]
+	ip, err := checkIP(v.IP, v.Networks[0], nets)
+	v.IP = ip
+	if err != nil {
+		return []error{err}
+	}
+	return nil
+}
+
+// checkIP checks a fixed address against the network it is to be on, which
+// may be "" when there is none, and returns it written the usual way.
+func checkIP(s, network string, nets map[string]Network) (string, error) {
+	ip, err := netip.ParseAddr(s)
+	if err != nil || !ip.Is4() {
+		return s, fmt.Errorf("ip %q: not an IPv4 address", s)
+	}
+	n, ok := nets[network]
 	if !ok || !n.Prefix.IsValid() {
-		return nil // reported as the network's problem
+		return ip.String(), nil // reported as the network's problem
 	}
 	p := n.Prefix
 	switch {
 	case !p.Contains(ip):
-		return []error{fmt.Errorf("ip %s: outside network %s (%s)", ip, v.Networks[0], p)}
+		return ip.String(), fmt.Errorf("ip %s: outside network %s (%s)", ip, network, p)
 	case ip == p.Addr(), ip == p.Addr().Next():
-		return []error{fmt.Errorf("ip %s: is the network's own or the host's address on %s", ip, v.Networks[0])}
+		return ip.String(), fmt.Errorf("ip %s: is the network's own or the host's address on %s", ip, network)
 	case !p.Contains(ip.Next()):
-		return []error{fmt.Errorf("ip %s: is the broadcast address of %s", ip, v.Networks[0])}
+		return ip.String(), fmt.Errorf("ip %s: is the broadcast address of %s", ip, network)
 	}
-	return nil
+	return ip.String(), nil
+}
+
+// checkMAC checks a card's address and returns it written the usual way.
+func checkMAC(s string) (string, error) {
+	mac, err := net.ParseMAC(s)
+	switch {
+	case err != nil || len(mac) != 6:
+		return s, fmt.Errorf("mac %q: want six bytes, such as 52:54:00:12:34:56", s)
+	case mac.String() == "00:00:00:00:00:00":
+		return s, fmt.Errorf("mac %q: is not an address a card can have", s)
+	case mac[0]&1 != 0:
+		return s, fmt.Errorf("mac %q: is a group address, not one card's", s)
+	}
+	return mac.String(), nil
+}
+
+// checkNetworks checks the list of the spec's networks a VM or a container
+// is on.
+func checkNetworks(list []string, nets map[string]Network) []error {
+	var errs []error
+	if len(list) > maxNetworks {
+		errs = append(errs, fmt.Errorf("networks: at most %d of the spec's networks", maxNetworks))
+	}
+	for i, n := range list {
+		if _, ok := nets[n]; !ok {
+			errs = append(errs, fmt.Errorf("networks: %q is not a defined network", n))
+		}
+		if slices.Contains(list[:i], n) {
+			errs = append(errs, fmt.Errorf("networks: %q listed twice", n))
+		}
+	}
+	return errs
 }
 
 // hostID tells this host from others. Empty if it has no machine ID, when
@@ -860,30 +901,45 @@ func deriveMAC(project, vm, host string) string {
 	return mac.String()
 }
 
-// addressClashes reports MAC and fixed IP addresses given to more than one VM.
-func addressClashes(vms map[string]VM) []error {
-	var errs []error
-	macs, ips := map[string]string{}, map[string]string{}
+// addressClashes reports MAC and fixed IP addresses given to more than one
+// VM or container.
+func addressClashes(vms map[string]VM, cts map[string]Container) []error {
+	type cards struct {
+		who      string
+		mac, ip  string
+		extra    []string
+		networks []string
+	}
+	var all []cards
 	for _, name := range sortedKeys(vms) {
 		v := vms[name]
-		if other, ok := macs[v.MAC]; ok && v.MAC != "" {
-			errs = append(errs, fmt.Errorf("vm.%s: mac %s is also vm.%s's", name, v.MAC, other))
+		all = append(all, cards{"vm." + name, v.MAC, v.IP, v.ExtraMACs, v.Networks})
+	}
+	for _, name := range sortedKeys(cts) {
+		ct := cts[name]
+		all = append(all, cards{"container." + name, ct.MAC, ct.IP, ct.ExtraMACs, ct.Networks})
+	}
+	var errs []error
+	macs, ips := map[string]string{}, map[string]string{}
+	for _, c := range all {
+		if other, ok := macs[c.mac]; ok && c.mac != "" {
+			errs = append(errs, fmt.Errorf("%s: mac %s is also %s's", c.who, c.mac, other))
 		}
-		macs[v.MAC] = name
-		for _, mac := range v.ExtraMACs {
+		macs[c.mac] = c.who
+		for _, mac := range c.extra {
 			if other, ok := macs[mac]; ok {
-				errs = append(errs, fmt.Errorf("vm.%s: the address derived for one of its cards, %s, is also vm.%s's; give that VM another mac", name, mac, other))
+				errs = append(errs, fmt.Errorf("%s: the address derived for one of its cards, %s, is also %s's; give that one another mac", c.who, mac, other))
 			}
-			macs[mac] = name
+			macs[mac] = c.who
 		}
-		if v.IP == "" || len(v.Networks) == 0 {
+		if c.ip == "" || len(c.networks) == 0 {
 			continue
 		}
-		key := v.Networks[0] + " " + v.IP
+		key := c.networks[0] + " " + c.ip
 		if other, ok := ips[key]; ok {
-			errs = append(errs, fmt.Errorf("vm.%s: ip %s is also vm.%s's", name, v.IP, other))
+			errs = append(errs, fmt.Errorf("%s: ip %s is also %s's", c.who, c.ip, other))
 		}
-		ips[key] = name
+		ips[key] = c.who
 	}
 	return errs
 }

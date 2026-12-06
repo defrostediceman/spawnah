@@ -10,7 +10,7 @@ import (
 )
 
 // ctSchema is mixed into every container's Hash, as vmSchema is into VMs'.
-const ctSchema = "1"
+const ctSchema = "2"
 
 // Container is a program run under systemd-nspawn from a root directory on
 // the host. See config.Container for each setting.
@@ -34,7 +34,16 @@ type Container struct {
 	// After is the units of DependsOn; hashed, so that a name that changes
 	// kind rewrites the unit.
 	After []string `json:"after,omitempty"`
+	// NICs are its interfaces on the spec's networks, the first first. Each
+	// is a veth whose host end, Tap, is a port of the network's bridge.
+	NICs []NIC `json:"nics,omitempty"`
+	// IP is the address reserved for the first interface.
+	IP string `json:"ip,omitempty"`
 }
+
+// Netns is the network namespace of a container with interfaces of its own,
+// made before it starts and named so that nspawn can be given it.
+func (ct *Container) Netns() string { return "spawnah-" + ct.Machine }
 
 func containerResource(c *config.Config, name string, ct config.Container) Resource {
 	spec := &Container{
@@ -53,6 +62,15 @@ func containerResource(c *config.Config, name string, ct config.Container) Resou
 		Manual:       !ct.Starts(),
 		DependsOn:    ct.DependsOn,
 		After:        afterUnits(c, ct.DependsOn),
+		IP:           ct.IP,
+	}
+	for i, n := range ct.Networks {
+		mac := ct.MAC
+		if i > 0 {
+			mac = ct.ExtraMACs[i-1]
+		}
+		spec.NICs = append(spec.NICs, NIC{Network: n, Bridge: BridgeName(c.Project, n), MAC: mac,
+			Tap: ExtraTap(c.Project, name, "container network "+n)})
 	}
 	return Resource{
 		Project: c.Project, Kind: KindContainer, Name: name,

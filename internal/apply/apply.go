@@ -375,13 +375,28 @@ func checkContainer(ct *resource.Container) error {
 		}
 	}
 	for _, b := range ct.Binds {
-		host, _, _ := strings.Cut(b, ":")
+		host, rest, _ := strings.Cut(b, ":")
 		if _, err := os.Stat(host); err != nil {
 			return hint.New(fmt.Sprintf("binds: %s is not there", host), "create it, owned by the user the program runs as in the container")
+		}
+		// The root is read-only, so nspawn cannot make what it mounts on.
+		target, _, _ := strings.Cut(rest, ":")
+		if _, err := os.Lstat(filepath.Join(ct.Root, target)); err != nil {
+			return hint.New(fmt.Sprintf("binds: %s is not in the root, and the root is read-only", target),
+				"bind onto a directory or file the image has, or add it to the image")
+		}
+	}
+	if len(ct.NICs) > 0 {
+		if _, err := os.Stat(uplinkResolvConf); err != nil {
+			return hint.New(fmt.Sprintf("networks: %s is not there, which a container on networks of its own takes its DNS servers from", uplinkResolvConf),
+				"run systemd-resolved on the host, or leave networks out to share the host's network")
 		}
 	}
 	return checkCredentials(&resource.VM{Credentials: ct.Credentials})
 }
+
+// uplinkResolvConf lists the DNS servers systemd-resolved itself uses.
+var uplinkResolvConf = "/run/systemd/resolve/resolv.conf"
 
 // checkCredentials finds the spec's credential files. vmspawn reads them at
 // each start and does not start without one, which is better said here than

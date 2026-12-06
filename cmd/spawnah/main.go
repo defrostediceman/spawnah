@@ -391,11 +391,12 @@ func (e env) diff(cfg *config.Config, desired []resource.Resource, existing []ho
 		}
 	}
 	// Nothing outside what is picked is deleted, since nothing outside it is
-	// planned for. A network is made or started for the VMs on it, but not
-	// changed: a change restarts every VM on it, picked or not.
+	// planned for. A network is made or started for the VMs and containers
+	// on it, but not changed: a change restarts every one on it, picked or
+	// not.
 	for _, a := range plan.DiffReplacing(want, have, e.replace) {
 		if a.Kind() == resource.KindNetwork && a.Op != plan.Create && a.Op != plan.Start {
-			fmt.Fprintf(e.stderr, "note: %s is left as it is with -l: changing it restarts the VMs on it; run without -l for it\n", a.ID())
+			fmt.Fprintf(e.stderr, "note: %s is left as it is with -l: changing it restarts the VMs and containers on it; run without -l for it\n", a.ID())
 			held++
 			continue
 		}
@@ -448,6 +449,11 @@ func (e env) picked(cfg *config.Config, kind resource.Kind, name string) bool {
 	for _, vm := range vmNames(cfg) {
 		v := cfg.VMs[vm]
 		if v.Matches(e.selector) && slices.Contains(v.Networks, name) {
+			return true
+		}
+	}
+	for _, ct := range cfg.Containers {
+		if ct.Matches(e.selector) && slices.Contains(ct.Networks, name) {
 			return true
 		}
 	}
@@ -948,11 +954,18 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 		switch {
 		case r.Kind == resource.KindNetwork:
 			row.Subnet = r.Network.Subnet.String()
-		case r.Kind == resource.KindContainer:
+		case r.Kind == resource.KindContainer && len(r.Container.NICs) == 0:
 			// On the host's network: the host's address is its own.
+		case r.Kind == resource.KindContainer:
+			// The first interface's, which it was given before it started.
+			nic := r.Container.NICs[0]
+			row.MAC = nic.MAC
+			if st == "active" {
+				row.Address = leasedAddress(r.Project, nic.Network, nic.MAC)
+			}
 		case st == "active" && r.VM.Network != "":
 			row.MAC = installed[r.Name]
-			row.Address = vmAddress(r, installed[r.Name])
+			row.Address = leasedAddress(r.Project, r.VM.Network, installed[r.Name])
 			row.awaited = row.Address == ""
 		case r.VM.HostBridge != "":
 			// Its address comes from the host's network; the MAC is what
@@ -1011,7 +1024,8 @@ type statusRow struct {
 	State string `json:"state"`
 	// Restarts is left out when systemd could not be asked.
 	Restarts *int `json:"restarts,omitempty"`
-	// Address is the VM's lease on one of the spec's networks.
+	// Address is the VM's or container's lease on one of the spec's
+	// networks.
 	Address string `json:"address,omitempty"`
 	MAC     string `json:"mac,omitempty"`
 	// Subnet is a network's.
@@ -1100,10 +1114,10 @@ func vmNames(cfg *config.Config) []string {
 	return names
 }
 
-// vmAddress is the address the VM's network leased to its network card.
-// Empty if it has none yet.
-func vmAddress(r resource.Resource, mac string) string {
-	leases, err := network.ReadLeases(resource.LeaseFile(r.Project, r.VM.Network))
+// leasedAddress is the address a spec's network leased to the card or
+// interface with the MAC. Empty if it has none yet.
+func leasedAddress(project, netName, mac string) string {
+	leases, err := network.ReadLeases(resource.LeaseFile(project, netName))
 	if err != nil {
 		return ""
 	}

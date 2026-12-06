@@ -22,6 +22,7 @@ import (
 
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/console"
+	"github.com/defrostediceman/spawnah/internal/ctnet"
 	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/image"
 	"github.com/defrostediceman/spawnah/internal/network"
@@ -41,6 +42,8 @@ func cmdInternal(e env, args []string) int {
 	cmds := map[string]func(env, *flag.FlagSet, []string) error{
 		"cred-run":    internalCredRun,
 		"cred-wait":   internalCredWait,
+		"ct-net-down": internalCtNetDown,
+		"ct-net-up":   internalCtNetUp,
 		"netd":        internalNetd,
 		"net-down":    internalNetDown,
 		"tap-attach":  internalTapAttach,
@@ -115,6 +118,15 @@ func guests(unitDir, project, name string) ([]network.Guest, error) {
 	}
 	var out []network.Guest
 	for _, e := range existing {
+		var ct resource.Container
+		if e.Kind == resource.KindContainer && json.Unmarshal([]byte(e.Spec), &ct) == nil {
+			for _, n := range ct.NICs {
+				if n.Network == name && n.MAC != "" && n.Tap != "" {
+					out = append(out, network.Guest{Port: n.Tap, MAC: n.MAC})
+				}
+			}
+			continue
+		}
 		var vm resource.VM
 		if e.Kind != resource.KindVM || json.Unmarshal([]byte(e.Spec), &vm) != nil {
 			continue
@@ -131,8 +143,9 @@ func guests(unitDir, project, name string) ([]network.Guest, error) {
 	return out, nil
 }
 
-// reservedAddresses returns the fixed addresses of the VMs on a network, read
-// from their units: what is installed is the record, as for everything else.
+// reservedAddresses returns the fixed addresses of the VMs and containers on
+// a network, read from their units: what is installed is the record, as for
+// everything else.
 func reservedAddresses(unitDir, project, name string) (map[string]netip.Addr, error) {
 	out := map[string]netip.Addr{}
 	if unitDir == "" || project == "" {
@@ -143,6 +156,13 @@ func reservedAddresses(unitDir, project, name string) (map[string]netip.Addr, er
 		return nil, err
 	}
 	for _, e := range existing {
+		var ct resource.Container
+		if e.Kind == resource.KindContainer && json.Unmarshal([]byte(e.Spec), &ct) == nil {
+			if ip, err := netip.ParseAddr(ct.IP); err == nil && len(ct.NICs) > 0 && ct.NICs[0].Network == name {
+				out[ct.NICs[0].MAC] = ip
+			}
+			continue
+		}
 		var vm resource.VM
 		if e.Kind != resource.KindVM || json.Unmarshal([]byte(e.Spec), &vm) != nil {
 			continue
@@ -154,6 +174,52 @@ func reservedAddresses(unitDir, project, name string) (map[string]netip.Addr, er
 		out[vm.MAC] = ip
 	}
 	return out, nil
+}
+
+// ctNetFlags reads the namespace and links of a container's network.
+func ctNetFlags(fs *flag.FlagSet, args []string) (string, []ctnet.Link, error) {
+	name := fs.String("netns", "", "network namespace name")
+	var specs []string
+	fs.Func("link", "an interface, as TAP,MAC,BRIDGE; repeated", func(s string) error {
+		specs = append(specs, s)
+		return nil
+	})
+	if err := fs.Parse(args); err != nil {
+		return "", nil, err
+	}
+	if *name == "" || strings.ContainsAny(*name, "/.") {
+		return "", nil, fmt.Errorf("--netns: want a plain name")
+	}
+	var links []ctnet.Link
+	for _, s := range specs {
+		l, err := ctnet.ParseLink(s)
+		if err != nil {
+			return "", nil, err
+		}
+		links = append(links, l)
+	}
+	return *name, links, nil
+}
+
+// internalCtNetUp makes a container's network namespace before it starts.
+func internalCtNetUp(e env, fs *flag.FlagSet, args []string) error {
+	timeout := fs.Duration("timeout", 30*time.Second, "how long to wait for the bridges and addresses")
+	name, links, err := ctNetFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+	return ctnet.Up(ctx, name, links, func(format string, a ...any) { fmt.Fprintf(e.stdout, format+"\n", a...) })
+}
+
+// internalCtNetDown takes it away again once the container has stopped.
+func internalCtNetDown(_ env, fs *flag.FlagSet, args []string) error {
+	name, links, err := ctNetFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	return ctnet.Down(name, links)
 }
 
 func internalNetDown(_ env, fs *flag.FlagSet, args []string) error {
