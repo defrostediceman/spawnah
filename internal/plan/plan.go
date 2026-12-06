@@ -94,6 +94,10 @@ func Diff(desired []resource.Resource, existing []host.Existing) []Action {
 				Changes: append([]string{"image (" + d.VM.Image + " has moved)"}, changes(d.SpecJSON(), e.Spec)...)}
 			if d.VM.Ephemeral && e.Hash == d.Hash {
 				a.Op = Refresh
+				// A refresh writes the unit again without a restart.
+				if e.Edited {
+					a.Changes = append(a.Changes, "unit file (changed by hand; as spawnah wrote it again from the VM's next start)")
+				}
 			}
 		case e.Hash != d.Hash:
 			a = Action{Op: Update, Desired: d, Existing: e, Changes: changes(d.SpecJSON(), e.Spec)}

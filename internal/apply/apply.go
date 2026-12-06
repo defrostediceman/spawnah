@@ -107,7 +107,11 @@ func (a *Applier) Apply(ctx context.Context, actions []plan.Action) error {
 			a.Logf("%s: left in place, as a VM that may still be on it failed", act.ID())
 			continue
 		}
-		a.Logf("%s: %s", act.ID(), verb(act.Op))
+		if act.Op == plan.Start && act.Existing != nil && act.Existing.Active {
+			a.Logf("%s: enabling", act.ID())
+		} else {
+			a.Logf("%s: %s", act.ID(), verb(act.Op))
+		}
 		err := a.one(ctx, act)
 		if err == nil {
 			continue
@@ -142,6 +146,12 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 	case plan.Delete:
 		return a.remove(ctx, *act.Existing)
 	case plan.Start:
+		// A unit that is running and only kept from starting at boot is
+		// enabled and otherwise left alone: nothing of a running VM's is
+		// written again, and what systemd remembers of it is kept.
+		if act.Existing != nil && act.Existing.Active {
+			return a.Systemd.Enable(ctx, act.Desired.UnitName())
+		}
 		// A VM whose disk has gone, after a replace that failed part-way
 		// for instance, gets a new one.
 		if act.Desired.Kind == resource.KindVM {

@@ -988,3 +988,27 @@ func TestUnsafeCredentialProgramStopsBeforeAnyChange(t *testing.T) {
 		t.Fatalf("err = %v, systemd calls = %q", err, f.sd.calls)
 	}
 }
+
+// A running unit that was only kept from starting at boot is enabled, and
+// nothing else is done to it.
+func TestEnableLeavesARunningVMAlone(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	existing := f.existing()
+	for i := range existing {
+		existing[i].Active = true
+		existing[i].Disabled = existing[i].Kind == resource.KindVM
+	}
+	c, err := config.Parse(spec, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	actions := plan.Diff(resource.FromConfig(c), existing)
+	f.sd.calls, f.builds = nil, 0
+	if err := f.a.Apply(context.Background(), actions); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(f.sd.calls, ", "); len(actions) != 1 || got != "enable spawnah-lab-vm-web.service" || f.builds != 0 {
+		t.Errorf("%d actions, systemd calls = %q, builds = %d", len(actions), got, f.builds)
+	}
+}
