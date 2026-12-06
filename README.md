@@ -485,6 +485,8 @@ secure_boot_vars = "/etc/spawnah/my-keys.qcow2"
 - spawnah does not look inside the file. One with no keys in it boots the
   guest in setup mode, which enforces nothing: check with `bootctl status`
   or `mokutil --sb-state` in the guest.
+- The file has to stay where the spec says it is: every command reads the
+  spec's files, `down` and `destroy` included.
 - A file with other content is a change to the VM: `up` restarts it with
   new variables made from the file and removes the old ones, so that keys
   taken out of the file are not left in force. The disk is kept.

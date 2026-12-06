@@ -66,7 +66,7 @@ func prerequisites() []prerequisite {
 					return f, nil
 				}
 			}
-			return "", fmt.Errorf("no firmware with enrolled keys: vms with secure_boot = true will not start")
+			return "", fmt.Errorf("no firmware with enrolled keys: vms with secure_boot = true and no secure_boot_vars will not start")
 		}},
 		{"swtpm", false, func(context.Context, env) (string, error) {
 			path, err := exec.LookPath("swtpm")
