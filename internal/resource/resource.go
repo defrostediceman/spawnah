@@ -110,6 +110,9 @@ type VM struct {
 	// MaxUptime is how many seconds an ephemeral VM may run from one start;
 	// zero for no limit.
 	MaxUptime uint64 `json:"max_uptime,omitempty"`
+	// HealthyStatus is what the guest reports when it is in working order;
+	// empty for a VM that is not held to it.
+	HealthyStatus string `json:"healthy_status,omitempty"`
 	// Install is nil when the image is installed the default way, so that
 	// VMs made before the options existed keep their hashes.
 	Install *Install `json:"install,omitempty"`
@@ -271,6 +274,7 @@ func FromConfig(c *config.Config) []Resource {
 			RebootOnPanic:      v.Inject.RebootOnPanic,
 			LogConsole:         v.LogConsole,
 			Ephemeral:          v.Ephemeral,
+			HealthyStatus:      v.HealthyStatus,
 			MaxUptime:          uint64(time.Duration(v.MaxUptime) / time.Second), //nolint:gosec // config refuses a negative one
 			Data:               uint64(v.Data),
 			Credentials:        v.Inject.Credentials,

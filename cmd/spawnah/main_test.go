@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -775,7 +776,7 @@ func TestTrouble(t *testing.T) {
 	// Trouble ends when the VM stays up: the start after is not delayed.
 	tr = trouble{}
 	simulate(&tr, 0, true, 0)
-	now := start.Add(time.Hour)
+	now := tr.Last.Add(time.Second)
 	if wait := tr.begin(now); wait != 5*time.Minute {
 		t.Errorf("after an hour of failures the wait is %s", wait)
 	}
@@ -1124,5 +1125,51 @@ func TestJSONOutput(t *testing.T) {
 	f.out.Reset()
 	if code := run(f.env, []string{"up", "--json", "-f", f.specPath}); code != exitError {
 		t.Errorf("up --json: code %d\n%s", code, f.out.String())
+	}
+}
+
+// A VM whose guest is to report that it is in working order is in trouble
+// when it stops without having done so, however long it ran, and out of it
+// as soon as the guest has.
+func TestGuestReportsItIsHealthy(t *testing.T) {
+	dir, err := os.MkdirTemp("", "sp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	state := filepath.Join(dir, "trouble.json")
+	t.Setenv("NOTIFY_SOCKET", "") // vm-run sets it for its child; put back after
+	var stderr bytes.Buffer
+	run := func(script string) int {
+		return cmdInternal(env{stderr: &stderr}, []string{"vm-run", "--socket", filepath.Join(dir, "console"),
+			"--trouble", state, "--healthy", "runner registered", "--", "/bin/sh", "-c", script})
+	}
+	if code := run("exit 0"); code != exitOK {
+		t.Fatalf("code %d: %s", code, stderr.String())
+	}
+	tr, _ := readTrouble(state)
+	if tr.Since.IsZero() || !strings.Contains(tr.Error, `without its guest having reported "runner registered"`) {
+		t.Fatalf("after a run that reported nothing: %+v", tr)
+	}
+
+	// What vmspawn passes on of the guest's other statuses is not it.
+	go func() {
+		for _, said := range []string{"STATUS=VM running: Ready.\nREADY=1", "STATUS=VM running: runner registered"} {
+			for range 100 {
+				conn, err := net.Dial("unixgram", filepath.Join(dir, "notify"))
+				if err == nil {
+					_, _ = conn.Write([]byte(said))
+					_ = conn.Close()
+					break
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+		}
+	}()
+	if code := run("sleep 2"); code != exitOK {
+		t.Fatalf("code %d: %s", code, stderr.String())
+	}
+	if tr, _ := readTrouble(state); !tr.Since.IsZero() || !strings.Contains(stderr.String(), `the guest reported "runner registered"`) {
+		t.Errorf("after a run that reported it: %+v\n%s", tr, stderr.String())
 	}
 }
