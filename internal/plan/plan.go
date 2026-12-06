@@ -31,6 +31,11 @@ const (
 	Refresh
 )
 
+// String is the op's name, as `plan --json` gives it.
+func (o Op) String() string {
+	return map[Op]string{Create: "create", Update: "update", Replace: "replace", Delete: "delete", Start: "start", Refresh: "refresh"}[o]
+}
+
 type Action struct {
 	Op Op
 	// Desired is set for everything except Delete.

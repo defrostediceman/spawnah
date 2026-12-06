@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -1013,5 +1014,49 @@ func TestParseHealthSeesUndecryptableCredentials(t *testing.T) {
 	n, failed := parseHealth(shown)
 	if n != 4 || len(failed) != 1 || failed[0].index != -1 || !strings.Contains(failed[0].how, "could not be decrypted") {
 		t.Errorf("%d restarts, %+v", n, failed)
+	}
+}
+
+// plan and status say the same as JSON, for a program to read.
+func TestJSONOutput(t *testing.T) {
+	f := newFixture(t)
+	f.out.Reset()
+	code := run(f.env, []string{"plan", "--json", "-f", f.specPath})
+	var p struct {
+		Actions []struct {
+			ID, Kind, Name, Op string
+			LosesData          bool `json:"loses_data"`
+		}
+		Unchecked *int `json:"unchecked_images"`
+	}
+	if err := json.Unmarshal(f.out.Bytes(), &p); err != nil || code != exitChanges {
+		t.Fatalf("plan --json: code %d, %v\n%s", code, err, f.out.String())
+	}
+	if len(p.Actions) != 2 || p.Unchecked == nil || p.Actions[1].ID != "vm.web" || p.Actions[1].Kind != "vm" ||
+		p.Actions[1].Name != "web" || p.Actions[1].Op != "create" || p.Actions[1].LosesData {
+		t.Errorf("plan --json: %+v", p)
+	}
+
+	f.install()
+	f.out.Reset()
+	if code := run(f.env, []string{"plan", "--json", "-f", f.specPath}); code != exitOK || !strings.Contains(f.out.String(), `"actions": []`) {
+		t.Errorf("plan --json with nothing to do: code %d\n%s", code, f.out.String())
+	}
+	f.out.Reset()
+	code = run(f.env, []string{"status", "--json", "-f", f.specPath})
+	var s struct {
+		Project   string
+		Resources []struct{ ID, Kind, Name, State, Subnet string }
+	}
+	if err := json.Unmarshal(f.out.Bytes(), &s); err != nil || code != exitOK {
+		t.Fatalf("status --json: code %d, %v\n%s", code, err, f.out.String())
+	}
+	if s.Project != "lab" || len(s.Resources) != 2 || s.Resources[0].Kind != "network" || s.Resources[0].Subnet == "" ||
+		s.Resources[1].ID != "vm.web" || s.Resources[1].State == "" {
+		t.Errorf("status --json: %+v", s)
+	}
+	f.out.Reset()
+	if code := run(f.env, []string{"up", "--json", "-f", f.specPath}); code != exitError {
+		t.Errorf("up --json: code %d\n%s", code, f.out.String())
 	}
 }
