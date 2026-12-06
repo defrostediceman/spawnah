@@ -74,6 +74,9 @@ type VM struct {
 	// Load derives one from the project and VM names for a VM with a
 	// network card, so it is the same every time.
 	MAC string `toml:"mac"`
+	// ExtraMACs are the addresses of the VM's cards after the first, in the
+	// order of Cards; set by Load, each derived from the names.
+	ExtraMACs []string `toml:"-"`
 	// IP is the address the VM's network always leases to it. Empty, the
 	// VM gets one from the network's pool.
 	IP string `toml:"ip"`
@@ -287,6 +290,16 @@ func Parse(data, baseDir string) (*Config, error) {
 		default:
 			v.MAC = deriveMAC(c.Project, name, "")
 		}
+		v.ExtraMACs = nil
+		if cards := v.Cards(); len(cards) > 1 {
+			for _, card := range cards[1:] {
+				host := ""
+				if card.Bridge != "" {
+					host = hostID()
+				}
+				v.ExtraMACs = append(v.ExtraMACs, deriveMAC(c.Project, name+" card "+card.Network+card.Bridge, host))
+			}
+		}
 		c.VMs[name] = v
 	}
 	errs = append(errs, addressClashes(c.VMs)...)
@@ -477,9 +490,8 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 		}
 		v.SecureBootVars, v.SecureBootVarsSum = path, sum
 	}
-	// systemd-vmspawn creates a single tap device per VM.
-	if len(v.Networks) > 1 {
-		errs = append(errs, errors.New("networks: only one network per VM is supported"))
+	if len(v.Networks) > maxNetworks {
+		errs = append(errs, fmt.Errorf("networks: a VM is on at most %d of the spec's networks", maxNetworks))
 	}
 	for i, n := range v.Networks {
 		if _, ok := nets[n]; !ok {
@@ -491,14 +503,12 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 	}
 	switch {
 	case v.Bridge == "":
-	case len(v.Networks) > 0:
-		errs = append(errs, errors.New("bridge: a VM is on one of the spec's networks or on a bridge of the host's, not both"))
 	case !bridgeRe.MatchString(v.Bridge):
 		errs = append(errs, fmt.Errorf("bridge %q: not an interface name", v.Bridge))
 	case strings.HasPrefix(v.Bridge, "sp-"):
 		errs = append(errs, fmt.Errorf(`bridge %q: names starting "sp-" are spawnah's own networks; use networks for one of this spec's`, v.Bridge))
 	}
-	if v.Bridge != "" && v.IP != "" {
+	if v.Bridge != "" && v.IP != "" && len(v.Networks) == 0 {
 		errs = append(errs, errors.New("ip: spawnah gives out no addresses on a bridge of the host's; reserve it where that network's addresses come from"))
 	}
 	if v.MAC != "" {
@@ -517,7 +527,7 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 		}
 	}
 	errs = append(errs, v.Install.validate()...)
-	if v.IP != "" && v.Bridge == "" {
+	if v.IP != "" && (v.Bridge == "" || len(v.Networks) > 0) {
 		errs = append(errs, v.validateIP(nets)...)
 	}
 	if h := v.Inject.Hostname; h != "" && !hostnameRe.MatchString(h) {
@@ -668,6 +678,30 @@ func checkCredentialName(name string) error {
 }
 
 // connected reports whether the VM has a network card.
+// maxNetworks is how many of the spec's networks one VM may be on.
+const maxNetworks = 4
+
+// Card is one of a VM's network cards: on one of the spec's networks, or on
+// a bridge of the host's.
+type Card struct {
+	Network string
+	Bridge  string
+}
+
+// Cards are the VM's network cards in the order the guest is given them:
+// the spec's networks as listed, then the host's bridge. `mac` and `ip` are
+// the first one's.
+func (v *VM) Cards() []Card {
+	var out []Card
+	for _, n := range v.Networks {
+		out = append(out, Card{Network: n})
+	}
+	if v.Bridge != "" {
+		out = append(out, Card{Bridge: v.Bridge})
+	}
+	return out
+}
+
 func (v *VM) connected() bool { return len(v.Networks) > 0 || v.Bridge != "" }
 
 // validateIP checks a fixed address against the network the VM is on.
@@ -726,6 +760,12 @@ func addressClashes(vms map[string]VM) []error {
 			errs = append(errs, fmt.Errorf("vm.%s: mac %s is also vm.%s's", name, v.MAC, other))
 		}
 		macs[v.MAC] = name
+		for _, mac := range v.ExtraMACs {
+			if other, ok := macs[mac]; ok {
+				errs = append(errs, fmt.Errorf("vm.%s: the address derived for one of its cards, %s, is also vm.%s's; give that VM another mac", name, mac, other))
+			}
+			macs[mac] = name
+		}
 		if v.IP == "" || len(v.Networks) == 0 {
 			continue
 		}

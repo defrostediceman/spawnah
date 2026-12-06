@@ -116,10 +116,17 @@ func guests(unitDir, project, name string) ([]network.Guest, error) {
 	var out []network.Guest
 	for _, e := range existing {
 		var vm resource.VM
-		if e.Kind != resource.KindVM || json.Unmarshal([]byte(e.Spec), &vm) != nil || vm.Network != name || vm.MAC == "" {
+		if e.Kind != resource.KindVM || json.Unmarshal([]byte(e.Spec), &vm) != nil {
 			continue
 		}
-		out = append(out, network.Guest{Port: unit.TapName(vm.Machine), MAC: vm.MAC})
+		if vm.Network == name && vm.MAC != "" {
+			out = append(out, network.Guest{Port: unit.TapName(vm.Machine), MAC: vm.MAC})
+		}
+		for _, n := range vm.NICs {
+			if n.Network == name && n.MAC != "" && n.Tap != "" {
+				out = append(out, network.Guest{Port: n.Tap, MAC: n.MAC})
+			}
+		}
 	}
 	return out, nil
 }

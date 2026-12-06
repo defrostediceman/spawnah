@@ -190,8 +190,11 @@ func changes(desired, existing string) []string {
 	}
 	// Named as the spec names them.
 	for i, k := range out {
-		if k == "host_bridge" {
+		switch k {
+		case "host_bridge":
 			out[i] = "bridge"
+		case "nics":
+			out[i] = "networks"
 		}
 	}
 	sort.Strings(out)

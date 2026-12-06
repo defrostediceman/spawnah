@@ -95,6 +95,10 @@ type VM struct {
 	// HostBridge is a bridge the host owns that the VM joins instead of one
 	// of the spec's networks.
 	HostBridge string `json:"host_bridge,omitempty"`
+	// NICs are the VM's network cards after the first, which the fields
+	// above and below describe. Omitted when there are none, so that VMs
+	// made before a VM could have several keep their hash.
+	NICs []NIC `json:"nics,omitempty"`
 	// MAC is set for every VM with a network card: the spec's, or one
 	// derived from the project and VM names. IP is the address reserved for it, if the
 	// spec has one.
@@ -139,6 +143,27 @@ type VM struct {
 	// Secrets maps a name to the encrypted file systemd decrypts for those
 	// commands.
 	Secrets map[string]string `json:"secrets,omitempty"`
+}
+
+// NIC is a network card of a VM beyond its first. Network and Bridge are set
+// for one on a network of the spec's, HostBridge for one on a bridge of the
+// host's. Tap is the host's end of it.
+type NIC struct {
+	Network    string `json:"network,omitempty"`
+	Bridge     string `json:"bridge,omitempty"`
+	HostBridge string `json:"host_bridge,omitempty"`
+	MAC        string `json:"mac"`
+	Tap        string `json:"tap"`
+}
+
+// ExtraTap is the host's interface for a VM's card, beyond its first, on the
+// named network or host bridge: stable, and within the kernel's 15
+// characters whatever the names are. It starts "vt-" as vmspawn's own taps
+// do, so that a network's rules for VMs' ports hold it too, and cannot be
+// one of those: a machine's name always has a "-" in it.
+func ExtraTap(project, vm, card string) string {
+	sum := sha256.Sum256([]byte(project + "/" + vm + "/" + card))
+	return "vt-" + hex.EncodeToString(sum[:])[:10]
 }
 
 // Install is how `bootc install` is asked to put the image on the disk.
@@ -303,15 +328,23 @@ func FromConfig(c *config.Config) []Resource {
 				Composefs: in.Composefs, KernelArgs: in.KernelArgs,
 			}
 		}
-		if v.Bridge != "" {
-			spec.HostBridge = v.Bridge
-			spec.MAC = v.MAC
-		}
-		if len(v.Networks) > 0 {
-			spec.Network = v.Networks[0]
-			spec.Bridge = BridgeName(c.Project, spec.Network)
-			spec.MAC = v.MAC
-			spec.IP = v.IP
+		for i, card := range v.Cards() {
+			switch {
+			case i == 0 && card.Bridge != "":
+				spec.HostBridge = card.Bridge
+				spec.MAC = v.MAC
+			case i == 0:
+				spec.Network = card.Network
+				spec.Bridge = BridgeName(c.Project, card.Network)
+				spec.MAC = v.MAC
+				spec.IP = v.IP
+			case card.Bridge != "":
+				spec.NICs = append(spec.NICs, NIC{HostBridge: card.Bridge, MAC: v.ExtraMACs[i-1],
+					Tap: ExtraTap(c.Project, name, "bridge "+card.Bridge)})
+			default:
+				spec.NICs = append(spec.NICs, NIC{Network: card.Network, Bridge: BridgeName(c.Project, card.Network),
+					MAC: v.ExtraMACs[i-1], Tap: ExtraTap(c.Project, name, "network "+card.Network)})
+			}
 		}
 		out = append(out, Resource{
 			Project: c.Project, Kind: KindVM, Name: name,
