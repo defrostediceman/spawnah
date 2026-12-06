@@ -469,8 +469,8 @@ func checkCommand(name string, argv []string) error {
 		return fmt.Errorf("%q: needs a command, as a list of its words", name)
 	}
 	// The unit runs it with no shell and no search path to speak of.
-	if !filepath.IsAbs(argv[0]) {
-		return fmt.Errorf("%q: %s: name the program by its full path", name, argv[0])
+	if !filepath.IsAbs(argv[0]) || filepath.Clean(argv[0]) != argv[0] {
+		return fmt.Errorf("%q: %s: name the program by its full path, with no \"..\" in it", name, argv[0])
 	}
 	for _, arg := range argv {
 		if strings.ContainsFunc(arg, func(r rune) bool { return r < ' ' || r == 0x7f }) {
