@@ -39,6 +39,9 @@ type Container struct {
 	NICs []NIC `json:"nics,omitempty"`
 	// IP is the address reserved for the first interface.
 	IP string `json:"ip,omitempty"`
+	// Isolated is set for one whose networks have no way out, which is
+	// given no DNS servers: it could reach none.
+	Isolated bool `json:"isolated,omitempty"`
 }
 
 // Netns is the network namespace of a container with interfaces of its own,
@@ -63,6 +66,12 @@ func containerResource(c *config.Config, name string, ct config.Container) Resou
 		DependsOn:    ct.DependsOn,
 		After:        afterUnits(c, ct.DependsOn),
 		IP:           ct.IP,
+	}
+	spec.Isolated = len(ct.Networks) > 0
+	for _, n := range ct.Networks {
+		if c.Networks[n].Mode != config.ModeIsolated {
+			spec.Isolated = false
+		}
 	}
 	for i, n := range ct.Networks {
 		mac := ct.MAC

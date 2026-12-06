@@ -379,20 +379,62 @@ func checkContainer(ct *resource.Container) error {
 		if _, err := os.Stat(host); err != nil {
 			return hint.New(fmt.Sprintf("binds: %s is not there", host), "create it, owned by the user the program runs as in the container")
 		}
-		// The root is read-only, so nspawn cannot make what it mounts on.
+		// The root is read-only, so nspawn cannot make what it mounts on,
+		// except under /etc, which has a layer over it.
 		target, _, _ := strings.Cut(rest, ":")
-		if _, err := os.Lstat(filepath.Join(ct.Root, target)); err != nil {
+		if target != "/etc" && !strings.HasPrefix(target, "/etc/") && !inRoot(ct.Root, target) {
 			return hint.New(fmt.Sprintf("binds: %s is not in the root, and the root is read-only", target),
 				"bind onto a directory or file the image has, or add it to the image")
 		}
 	}
-	if len(ct.NICs) > 0 {
+	if len(ct.NICs) > 0 && !ct.Isolated {
 		if _, err := os.Stat(uplinkResolvConf); err != nil {
 			return hint.New(fmt.Sprintf("networks: %s is not there, which a container on networks of its own takes its DNS servers from", uplinkResolvConf),
 				"run systemd-resolved on the host, or leave networks out to share the host's network")
 		}
 	}
 	return checkCredentials(&resource.VM{Credentials: ct.Credentials})
+}
+
+// inRoot reports whether path is there inside the container's root, its
+// symbolic links followed as they would be inside: an absolute one from the
+// root, not from the host's.
+func inRoot(root, path string) bool {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	cur := "/"
+	for hops := 0; len(parts) > 0; {
+		part := parts[0]
+		parts = parts[1:]
+		if part == "" || part == "." {
+			continue
+		}
+		if part == ".." {
+			cur = filepath.Dir(cur)
+			continue
+		}
+		next := filepath.Join(cur, part)
+		info, err := os.Lstat(filepath.Join(root, next))
+		if err != nil {
+			return false
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			cur = next
+			continue
+		}
+		if hops++; hops > 40 {
+			return false
+		}
+		link, err := os.Readlink(filepath.Join(root, next))
+		if err != nil {
+			return false
+		}
+		if !filepath.IsAbs(link) {
+			link = filepath.Join(cur, link)
+		}
+		parts = append(strings.Split(strings.Trim(filepath.Clean(link), "/"), "/"), parts...)
+		cur = "/"
+	}
+	return true
 }
 
 // uplinkResolvConf lists the DNS servers systemd-resolved itself uses.

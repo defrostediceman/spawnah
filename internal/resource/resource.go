@@ -83,6 +83,12 @@ type Network struct {
 	// IsolateGuests is omitted when off so that networks made before the
 	// setting existed keep their hash, and are not restarted for it.
 	IsolateGuests bool `json:"isolate_guests,omitempty"`
+	// Containers is set while a container is on the network. Its daemon
+	// knows containers' ports and reservations only from this version of
+	// spawnah on, so one started by an older spawnah is restarted for its
+	// first container, and the ones on it with it; a network with no
+	// container keeps its hash.
+	Containers bool `json:"containers,omitempty"`
 }
 
 type VM struct {
@@ -309,6 +315,11 @@ func FromConfig(c *config.Config) []Resource {
 			Gateway: n.Prefix.Addr().Next(),
 
 			IsolateGuests: n.IsolateGuests,
+		}
+		for _, ct := range c.Containers {
+			if slices.Contains(ct.Networks, name) {
+				spec.Containers = true
+			}
 		}
 		out = append(out, Resource{
 			Project: c.Project, Kind: KindNetwork, Name: name,

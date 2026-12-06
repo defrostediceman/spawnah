@@ -774,9 +774,12 @@ way a VM is:
   port of the network's bridge. The network's firewall and
   `isolate_guests` hold it as they hold a VM's card.
 - spawnah asks the network's DHCP server for each interface's address
-  before the program starts, as the program has nothing in it to ask. The
-  address stays the container's, as an address a VM does not renew stays
-  the VM's. With `ip` it waits for that address on the first interface.
+  before the program starts, as the program has nothing in it to ask, and
+  asks again at each start. Nothing renews it while it runs: after the
+  lease's hour the address stays the container's only for as long as the
+  network has others to give out. Give the container `ip` to keep its
+  first address whatever the network's pool does; with it, a start waits
+  for that address.
 - Each network with a way out gives it a default route; the first one's is
   preferred.
 - It has no address of the host's: it is reached at its own, as a VM is,
@@ -784,7 +787,11 @@ way a VM is:
   outside as the network's mode allows.
 - Its DNS servers are the ones the host's `systemd-resolved` uses, from
   `/run/systemd/resolve/resolv.conf`; `up` refuses one on networks without
-  that file.
+  that file. One on `isolated` networks only, which could reach no server,
+  is given none.
+- The first container on a network restarts the network, and the VMs on
+  it, once: a network that was started by an older spawnah would not hold
+  the container's port to its addresses.
 - The namespace lets an unprivileged program listen on ports below 1024 and
   ping. Root in the container is an unprivileged user on the host and has
   no say over the namespace otherwise: it cannot change its addresses or

@@ -37,7 +37,11 @@ func containerService(r resource.Resource, o Options) string {
 	// host's, so the host's stub resolver, at 127.0.0.53, is not one it can
 	// reach: it is given the servers the host's resolver uses, which are the
 	// ones the networks' DHCP servers give out too.
-	var netPre, netPost string
+	// The namespace is taken away after every stop, whatever the unit now
+	// says: the unit an update writes is read before the stop that comes
+	// with it, and one that has lost its networks must still lose its
+	// namespace. Down copes with one that is not there.
+	netPre, netPost := "", "ExecStopPost="+quoteArgs(o.Bin, "internal", "ct-net-down", "--netns", ct.Netns())+"\n"
 	if len(ct.NICs) > 0 {
 		netArgs := []string{"--netns", ct.Netns()}
 		for i, n := range ct.NICs {
@@ -48,8 +52,14 @@ func containerService(r resource.Resource, o Options) string {
 			netArgs = append(netArgs, "--link", link.String())
 		}
 		netPre = "ExecStartPre=" + quoteArgs(append([]string{o.Bin, "internal", "ct-net-up"}, netArgs...)...) + "\n"
-		netPost = "ExecStopPost=" + quoteArgs(append([]string{o.Bin, "internal", "ct-net-down"}, netArgs...)...) + "\n"
-		args = append(args, "--network-namespace-path="+ctnet.Path(ct.Netns()), "--resolv-conf=copy-uplink")
+		args = append(args, "--network-namespace-path="+ctnet.Path(ct.Netns()))
+		if ct.Isolated {
+			// Without one, a lookup fails at once rather than waiting on a
+			// server it cannot reach.
+			args = append(args, "--resolv-conf=off")
+		} else {
+			args = append(args, "--resolv-conf=copy-uplink")
+		}
 	} else {
 		args = append(args, "--resolv-conf=copy-host")
 	}
