@@ -129,6 +129,16 @@ A guest whose kernel panics normally halts, and the VM then stays running and
 unreachable. `reboot_on_panic = true` under `[vm.NAME.inject]` makes the guest
 reboot ten seconds after a panic instead.
 
+A guest has a watchdog, `iTCO_wdt` at `/dev/watchdog0`, which resets the VM
+when the guest stops feeding it: twice its timeout later, a minute by
+default. Nothing uses it unless the guest does, with `RuntimeWatchdogSec` in
+its systemd configuration for instance. A reset is a reboot inside the VM: the
+host's unit does not restart.
+
+A guest's CPU is the host's own model, with its virtualization extensions,
+and where the host's KVM allows nesting the guest has `/dev/kvm`: a VM can
+run VMs.
+
 ## Spec
 
 [`examples/lab.toml`](examples/lab.toml) is an example. Every key:
@@ -464,7 +474,9 @@ must not see what the last one left: a CI runner, for instance.
 - A guest that powers itself off is started again, with a new root.
   `spawnah down` and `systemctl stop` stop it and it stays stopped.
 - A reboot inside the guest keeps what was written: only a power-off, or a
-  stop from the host, gives a new root.
+  stop from the host, gives a new root. A reset by the guest's watchdog is
+  such a reboot: the guest comes back with the root, and the credentials, it
+  had.
 - `max_uptime = "7h"` has the host stop a VM that has run that long from one
   start, as `systemctl stop` would, and start it again with a new root. A data
   disk is kept, as at any stop. It is for a guest that is stuck where nothing
