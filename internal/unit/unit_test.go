@@ -161,6 +161,33 @@ func TestSecureBootUnit(t *testing.T) {
 	}
 }
 
+func TestBIOSUnit(t *testing.T) {
+	parse := func(rest string) resource.Resource {
+		t.Helper()
+		c, err := config.Parse("project = \"lab\"\n[vm.a]\nimage = \"os:1\"\n"+rest, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resource.FromConfig(c)[0]
+	}
+	uefi, spelt, bios := parse(""), parse("firmware = \"uefi\"\n"), parse("firmware = \"bios\"\n")
+	// Saying the default is not a change, and a BIOS is one to the VM and
+	// not to its disk.
+	if spelt.Hash != uefi.Hash {
+		t.Error("firmware = \"uefi\" is another VM than leaving it out")
+	}
+	if bios.Hash == uefi.Hash || bios.DiskHash != uefi.DiskHash {
+		t.Errorf("bios: hash %s (uefi %s), disk %s (uefi %s)", bios.Hash, uefi.Hash, bios.DiskHash, uefi.DiskHash)
+	}
+	content := Render(bios, opts(t)).Content
+	wantAll(t, "bios", content, "--tpm=no --firmware=bios")
+	for _, absent := range []string{"--secure-boot", "--efi-nvram"} {
+		if strings.Contains(content, absent) {
+			t.Errorf("a BIOS VM has %q:\n%s", absent, content)
+		}
+	}
+}
+
 // Every unit must be readable back by discovery.
 func TestMetadataRoundTrip(t *testing.T) {
 	rs, o := resources(t), opts(t)
