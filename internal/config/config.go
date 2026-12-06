@@ -291,6 +291,13 @@ func Parse(data, baseDir string) (*Config, error) {
 	}
 	errs = append(errs, addressClashes(c.VMs)...)
 	errs = append(errs, dependencyErrors(c.VMs)...)
+	// The order the names are given in means nothing, so it is not part of
+	// what the VM is.
+	for name, v := range c.VMs {
+		v.DependsOn = slices.Clone(v.DependsOn)
+		sort.Strings(v.DependsOn)
+		c.VMs[name] = v
+	}
 
 	if err := errors.Join(errs...); err != nil {
 		return nil, err

@@ -159,9 +159,10 @@ func vmService(r resource.Resource, o Options) string {
 		bridge = v.HostBridge
 	}
 	// Order only: a VM that is stopped by hand is not started again because
-	// another that names it is, and one that fails does not hold up the rest.
-	// It is the units that are ordered, at boot and at shutdown; when the
-	// guest inside is ready is not known here.
+	// another that names it is, and one that fails does not keep the rest
+	// from starting, though they wait for as long as its start takes. It is
+	// the units that are ordered, at boot and at shutdown; when the guest
+	// inside is ready is not known here.
 	for _, dep := range v.DependsOn {
 		deps += "After=" + resource.UnitName(r.Project, resource.KindVM, dep) + "\n"
 	}

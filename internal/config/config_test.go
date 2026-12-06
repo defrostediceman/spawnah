@@ -305,7 +305,7 @@ func TestDependsOn(t *testing.T) {
 	spec := func(a, b, c string) string {
 		return "project=\"lab\"\n[vm.a]\nimage=\"x\"\ndepends_on=[" + a + "]\n[vm.b]\nimage=\"x\"\ndepends_on=[" + b + "]\n[vm.c]\nimage=\"x\"\ndepends_on=[" + c + "]\n"
 	}
-	c, err := Parse(spec(`"b","c"`, `"c"`, ``), ".")
+	c, err := Parse(spec(`"c","b"`, `"c"`, ``), ".")
 	if err != nil || strings.Join(c.VMs["a"].DependsOn, ",") != "b,c" {
 		t.Errorf("depends_on = %v, %v", c.VMs["a"].DependsOn, err)
 	}
