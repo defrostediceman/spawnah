@@ -121,7 +121,7 @@ func vmService(r resource.Resource, o Options) string {
 	// it may be stopping a VM that was started while `ephemeral` was on.
 	overlay := resource.OverlayDir(r.Project, r.Name)
 	stop := []string{o.Bin, "internal", "vm-poweroff", "--machine", v.Machine, "--timeout", "90s", "--runtime", overlay}
-	restart := "on-failure"
+	restart := map[string]string{"": "on-failure", "always": "always", "never": "no"}[v.Restart]
 	if v.Ephemeral {
 		// And a new disk that is waiting is changed over to before vmspawn
 		// is started: see `spawnah refresh`.
