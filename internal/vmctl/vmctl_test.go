@@ -86,3 +86,47 @@ func TestPowerOffTimesOut(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+// A guest that did not hear the first request, early in its boot, is asked
+// again, and goes when it hears.
+func TestPowerOffAsksAgain(t *testing.T) {
+	old := Again
+	Again = 100 * time.Millisecond
+	t.Cleanup(func() { Again = old })
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "lab-web"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	socket := SocketPath(dir, "lab-web")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	calls := make(chan int, 1)
+	go func() {
+		for n := 1; ; n++ {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = bufio.NewReader(conn).ReadString(0)
+			_, _ = conn.Write([]byte(`{"parameters":{}}` + "\x00"))
+			conn.Close()
+			if n == 3 {
+				calls <- n
+				ln.Close()
+				os.Remove(socket)
+				return
+			}
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := PowerOff(ctx, "lab-web", dir); err != nil {
+		t.Fatal(err)
+	}
+	if n := <-calls; n != 3 {
+		t.Errorf("asked %d times", n)
+	}
+}
