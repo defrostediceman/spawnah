@@ -4,6 +4,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"github.com/defrostediceman/spawnah/internal/hint"
 	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/image"
+	"github.com/defrostediceman/spawnah/internal/resource"
 )
 
 // cmdImages lists the cached base disks, with "prune" removes the ones no VM
@@ -55,6 +57,11 @@ func cmdImages(e env, args []string) int {
 	users := map[string][]string{}
 	var unrecorded []string
 	for _, x := range vms {
+		// A VM whose disk is a copy of a file came from no cached disk.
+		var spec resource.VM
+		if json.Unmarshal([]byte(x.Spec), &spec) == nil && spec.DiskFrom != "" {
+			continue
+		}
 		if x.Base == "" {
 			unrecorded = append(unrecorded, x.Project+"/"+x.Name)
 			continue

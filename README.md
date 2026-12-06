@@ -727,6 +727,11 @@ disk      = "40G"
   Credentials only take effect in a guest with systemd that reads them.
 - `install` keys are refused: there is no image to install. There is no
   image to look up either, so `refresh` has nothing to do for the VM.
+- A qcow2 file that reads another file, a backing file or an external data
+  file, is refused: `up` runs as root, and would copy whatever that other
+  file is into the VM, and a guest can write such a header into a raw disk
+  of its own. Flatten such a file first, knowing what it reads:
+  `qemu-img convert -O qcow2 IN.qcow2 FLAT.qcow2`. Other formats are refused.
 - The copy needs room for the whole disk, holes kept as holes, and
   `qemu-img`, which comes with QEMU.
 

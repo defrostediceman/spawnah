@@ -255,7 +255,8 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 	if r.Kind == resource.KindVM {
 		// Which cached disk the VM's own came from is recorded likewise: the
 		// one just copied, or for a disk that is kept the one on record.
-		if act.Existing != nil {
+		// A VM whose disk is a copy of a file came from no cached disk.
+		if act.Existing != nil && r.VM.DiskFrom == "" {
 			r.Base = act.Existing.Base
 		}
 		from, err := a.prepareVM(ctx, r, act.Desired.ImageDigest != "")

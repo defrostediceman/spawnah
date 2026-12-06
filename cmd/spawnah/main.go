@@ -316,6 +316,40 @@ func cmdSpec(e env, name string, args []string) int {
 	return code
 }
 
+// diskFormat is the format of a disk file to be copied, raw or qcow2, as
+// qemu-img sees it. A qcow2 file that reads another file, a backing file or
+// an external data file, is refused: copying it as root would put that
+// other file in the VM's disk, whatever it is, and a guest can write such a
+// header into a raw disk of its own.
+func diskFormat(ctx context.Context, run image.Runner, path string) (string, error) {
+	out, err := run(ctx, "qemu-img", "info", "--output=json", path)
+	if err != nil {
+		return "", err
+	}
+	var info struct {
+		Format   string `json:"format"`
+		Backing  string `json:"backing-filename"`
+		Specific struct {
+			Data struct {
+				DataFile string `json:"data-file"`
+			} `json:"data"`
+		} `json:"format-specific"`
+	}
+	if err := json.Unmarshal(out, &info); err != nil {
+		return "", fmt.Errorf("qemu-img info: %w", err)
+	}
+	switch {
+	case info.Format != "raw" && info.Format != "qcow2":
+		return "", fmt.Errorf("%s is a %q disk; spawnah copies raw and qcow2", path, info.Format)
+	case info.Backing != "":
+		return "", hint.New(fmt.Sprintf("%s reads a backing file, %s", path, info.Backing),
+			"flatten it into a file of its own first: qemu-img convert -O qcow2 %s FLAT.qcow2", path)
+	case info.Specific.Data.DataFile != "":
+		return "", fmt.Errorf("%s keeps its data in another file, %s; flatten it first", path, info.Specific.Data.DataFile)
+	}
+	return info.Format, nil
+}
+
 // names is a flag that may be given more than once, each time with one name.
 type names []string
 
@@ -500,7 +534,11 @@ func (e env) applier(cfg *config.Config) *apply.Applier {
 			return builder.Base(ctx, vm.Image, vm.Disk, opts, mustPull)
 		},
 		Convert: func(ctx context.Context, src, dst string) error {
-			_, err := e.run(ctx, "qemu-img", "convert", "-q", "-O", "raw", src, dst)
+			format, err := diskFormat(ctx, e.run, src)
+			if err != nil {
+				return err
+			}
+			_, err = e.run(ctx, "qemu-img", "convert", "-q", "-f", format, "-O", "raw", src, dst)
 			return err
 		},
 		NetDown:  network.Down,

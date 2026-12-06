@@ -1261,3 +1261,24 @@ func TestLabelSelector(t *testing.T) {
 		t.Errorf("units left: %s", got)
 	}
 }
+
+func TestDiskFormat(t *testing.T) {
+	for _, tc := range []struct{ info, want, err string }{
+		{`{"format":"qcow2","format-specific":{"type":"qcow2","data":{}}}`, "qcow2", ""},
+		{`{"format":"raw"}`, "raw", ""},
+		{`{"format":"vmdk"}`, "", `is a "vmdk" disk`},
+		{`{"format":"qcow2","backing-filename":"/etc/shadow"}`, "", "reads a backing file, /etc/shadow"},
+		{`{"format":"qcow2","format-specific":{"type":"qcow2","data":{"data-file":"/dev/sda"}}}`, "", "keeps its data in another file, /dev/sda"},
+	} {
+		run := func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if name != "qemu-img" || args[0] != "info" {
+				t.Fatalf("ran %s %v", name, args)
+			}
+			return []byte(tc.info), nil
+		}
+		got, err := diskFormat(context.Background(), run, "/d.qcow2")
+		if got != tc.want || (tc.err == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.err) {
+			t.Errorf("%s: %q, %v", tc.info, got, err)
+		}
+	}
+}
