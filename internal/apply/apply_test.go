@@ -1227,3 +1227,20 @@ func TestContainer(t *testing.T) {
 		}
 	}
 }
+
+// A container that fails does not stop the VMs after it.
+func TestFailedContainerDoesNotStopTheRest(t *testing.T) {
+	f := newFixture(t)
+	f.sd.failOn = "restart spawnah-lab-ct-aaa"
+	withCt := spec + "\n[container.aaa]\nroot = \"" + t.TempDir() + "\"\ncommand = [\"/bin/x\"]\n"
+	c, err := config.Parse(withCt, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), nil)); err == nil {
+		t.Fatal("no error for the container that failed")
+	}
+	if !strings.Contains(strings.Join(f.sd.calls, ", "), "restart spawnah-lab-vm-web.service") {
+		t.Errorf("the VM after it was not made: %v", f.sd.calls)
+	}
+}

@@ -103,7 +103,11 @@ type VM struct {
 	// DependsOn names the VMs and containers whose units are started before
 	// this one's, and After is their units' names.
 	DependsOn []string `json:"depends_on,omitempty"`
-	After     []string `json:"-"`
+	// DependsOnContainers are those of DependsOn that are containers, so
+	// that one becoming a VM of the same name, or the other way, rewrites
+	// the unit. Omitted when there are none, so VMs keep their hash.
+	DependsOnContainers []string `json:"depends_on_containers,omitempty"`
+	After               []string `json:"-"`
 	// HostBridge is a bridge the host owns that the VM joins instead of one
 	// of the spec's networks.
 	HostBridge string `json:"host_bridge,omitempty"`
@@ -325,23 +329,24 @@ func FromConfig(c *config.Config) []Resource {
 		}
 		v := c.VMs[name]
 		spec := &VM{
-			DependsOn:         v.DependsOn,
-			After:             afterUnits(c, v.DependsOn),
-			Manual:            !v.Starts(),
-			Restart:           v.Restart,
-			Machine:           MachineName(c.Project, name),
-			Image:             v.Image,
-			DiskFrom:          v.DiskFrom,
-			CPUs:              v.CPUs,
-			Memory:            uint64(v.Memory),
-			Disk:              uint64(v.Disk),
-			TPM:               v.TPM,
-			SecureBoot:        v.SecureBoot,
-			SecureBootVars:    v.SecureBootVars,
-			SecureBootVarsSum: v.SecureBootVarsSum,
-			Firmware:          v.Firmware,
-			Hostname:          v.Inject.Hostname,
-			RootSSHKeys:       v.Inject.RootSSHKeys,
+			DependsOn:           v.DependsOn,
+			After:               afterUnits(c, v.DependsOn),
+			DependsOnContainers: containersOf(c, v.DependsOn),
+			Manual:              !v.Starts(),
+			Restart:             v.Restart,
+			Machine:             MachineName(c.Project, name),
+			Image:               v.Image,
+			DiskFrom:            v.DiskFrom,
+			CPUs:                v.CPUs,
+			Memory:              uint64(v.Memory),
+			Disk:                uint64(v.Disk),
+			TPM:                 v.TPM,
+			SecureBoot:          v.SecureBoot,
+			SecureBootVars:      v.SecureBootVars,
+			SecureBootVarsSum:   v.SecureBootVarsSum,
+			Firmware:            v.Firmware,
+			Hostname:            v.Inject.Hostname,
+			RootSSHKeys:         v.Inject.RootSSHKeys,
 
 			ConsoleAutologin:   v.Inject.ConsoleAutologin,
 			RebootOnPanic:      v.Inject.RebootOnPanic,
@@ -390,6 +395,17 @@ func FromConfig(c *config.Config) []Resource {
 			}{spec.Image, spec.Disk, spec.Install, spec.DiskFrom}),
 			VM: spec,
 		})
+	}
+	return out
+}
+
+// containersOf are those of the names that are containers.
+func containersOf(c *config.Config, names []string) []string {
+	var out []string
+	for _, n := range names {
+		if _, ok := c.Containers[n]; ok {
+			out = append(out, n)
+		}
 	}
 	return out
 }

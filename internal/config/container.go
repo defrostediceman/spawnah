@@ -140,6 +140,12 @@ func (ct *Container) validate(baseDir string) []error {
 			errs = append(errs, fmt.Errorf("binds: %q: both paths in plain characters with no spaces, quotes or colons, the second a full path", b))
 			continue
 		}
+		if parts[1] == "/" || slices.ContainsFunc([]string{"/proc", "/sys", "/dev"}, func(d string) bool {
+			return parts[1] == d || strings.HasPrefix(parts[1], d+"/")
+		}) {
+			errs = append(errs, fmt.Errorf("binds: %q: not onto /, /proc, /sys or /dev, which nspawn sets up itself", b))
+			continue
+		}
 		if slices.Contains(targets, parts[1]) {
 			errs = append(errs, fmt.Errorf("binds: %s is mounted on twice", parts[1]))
 		}

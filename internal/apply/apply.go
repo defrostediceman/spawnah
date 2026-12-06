@@ -139,7 +139,7 @@ func (a *Applier) Apply(ctx context.Context, actions []plan.Action) error {
 			first = err
 		}
 		failed = append(failed, act.ID())
-		if act.Kind() != resource.KindVM || act.Op == plan.Delete || ctx.Err() != nil {
+		if act.Kind() == resource.KindNetwork || act.Op == plan.Delete || ctx.Err() != nil {
 			break
 		}
 		if act.ID() != actions[len(actions)-1].ID() {

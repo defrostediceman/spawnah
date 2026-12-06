@@ -31,7 +31,9 @@ type Container struct {
 	Restart   string   `json:"restart,omitempty"`
 	Manual    bool     `json:"manual,omitempty"`
 	DependsOn []string `json:"depends_on,omitempty"`
-	After     []string `json:"-"`
+	// After is the units of DependsOn; hashed, so that a name that changes
+	// kind rewrites the unit.
+	After []string `json:"after,omitempty"`
 }
 
 func containerResource(c *config.Config, name string, ct config.Container) Resource {

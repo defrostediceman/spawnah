@@ -308,6 +308,16 @@ plain = "/etc/spawnah/plain"
 		"Kind=ct\nName=mqtt\n")
 	// A VM that depends on a container is ordered after its unit.
 	wantAll(t, "vm", Render(rs[1], opts(t)).Content, "After=spawnah-lab-ct-mqtt.service\n")
+	// A name that changes kind is a change to what depends on it.
+	c2, err := config.Parse("project = \"lab\"\n[vm.web]\nimage = \"os:1\"\ndepends_on = [\"mqtt\"]\n[vm.mqtt]\nimage = \"os:1\"\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range resource.FromConfig(c2) {
+		if r.Name == "web" && r.Hash == rs[1].Hash {
+			t.Error("web keeps its hash when what it depends on becomes a VM")
+		}
+	}
 }
 
 // Every unit must be readable back by discovery.
