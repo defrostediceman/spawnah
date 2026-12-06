@@ -300,7 +300,7 @@ plain = "/etc/spawnah/plain"
 		"LoadCredentialEncrypted=token:/etc/spawnah/token.cred\n",
 		"MemoryMax=268435456\nCPUQuota=50%\n",
 		"ExecStart=/usr/bin/systemd-nspawn --quiet --keep-unit --machine=lab-mqtt --directory=/srv/roots/mqtt --read-only "+
-			"--private-users=pick --private-users-ownership=map --as-pid2 --kill-signal=SIGRTMIN+3 --resolv-conf=bind-host "+
+			"--private-users=pick --private-users-ownership=map --as-pid2 --kill-signal=SIGRTMIN+3 --overlay=+/etc::/etc --resolv-conf=copy-host "+
 			"--uid=mqtt --chdir=/data \"--setenv=GREETING=hello world\" --bind-ro=/etc/m.conf:/etc/m.conf --bind=/var/lib/mqtt:/data:idmap "+
 			"--capability=CAP_NET_RAW,CAP_NET_ADMIN --load-credential=plain:/etc/spawnah/plain --load-credential=token:%d/token "+
 			"-- /usr/sbin/mosquitto -c /etc/m.conf\n",
@@ -317,6 +317,47 @@ plain = "/etc/spawnah/plain"
 		if r.Name == "web" && r.Hash == rs[1].Hash {
 			t.Error("web keeps its hash when what it depends on becomes a VM")
 		}
+	}
+}
+
+func TestContainerOnNetworksUnit(t *testing.T) {
+	c, err := config.Parse(`project = "lab"
+[network.lan]
+subnet = "10.9.0.0/24"
+[network.san]
+subnet = "10.8.0.0/24"
+[container.web]
+root = "/srv/web"
+command = ["/bin/httpd"]
+networks = ["lan", "san"]
+ip = "10.9.0.50"
+`, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs := resource.FromConfig(c)
+	ct := rs[len(rs)-1]
+	if len(ct.Container.NICs) != 2 {
+		t.Fatalf("nics = %+v", ct.Container.NICs)
+	}
+	lan, san := ct.Container.NICs[0], ct.Container.NICs[1]
+	if lan.Tap == san.Tap || !strings.HasPrefix(lan.Tap, "vt-") || len(lan.Tap) > 15 || lan.MAC == san.MAC {
+		t.Errorf("nics = %+v", ct.Container.NICs)
+	}
+	links := "--netns spawnah-lab-web --link " + lan.Tap + "," + lan.MAC + "," + lan.Bridge + ",10.9.0.50 --link " +
+		san.Tap + "," + san.MAC + "," + san.Bridge
+	o := opts(t)
+	wantAll(t, "container", Render(ct, o).Content,
+		"Requires=spawnah-lab-net-lan.service\nAfter=spawnah-lab-net-lan.service\n",
+		"Requires=spawnah-lab-net-san.service\nAfter=spawnah-lab-net-san.service\n",
+		"ExecStartPre="+o.Bin+" internal ct-net-up "+links+"\n",
+		"--overlay=+/etc::/etc --network-namespace-path=/run/netns/spawnah-lab-web --resolv-conf=copy-uplink -- /bin/httpd\n",
+		"ExecStopPost="+o.Bin+" internal ct-net-down --netns spawnah-lab-web\n")
+	// One on no network of its own is left as it was.
+	if c, err := config.Parse("project = \"lab\"\n[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\n", t.TempDir()); err != nil {
+		t.Fatal(err)
+	} else if got := Render(resource.FromConfig(c)[0], o).Content; strings.Contains(got, "ct-net-up") || strings.Contains(got, "network-namespace") {
+		t.Errorf("container on the host's network:\n%s", got)
 	}
 }
 
@@ -616,5 +657,29 @@ func TestRestartPolicy(t *testing.T) {
 		if _, err := config.Parse("project = \"lab\"\n[vm.a]\nimage = \"os:1\"\n"+in, t.TempDir()); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: err = %v; want %q", in, err, want)
 		}
+	}
+}
+
+func TestContainerNetworkDetails(t *testing.T) {
+	parse := func(spec string) []resource.Resource {
+		t.Helper()
+		c, err := config.Parse("project = \"lab\"\n[network.iso]\nsubnet = \"10.9.0.0/24\"\nmode = \"isolated\"\n"+
+			"[network.out]\nsubnet = \"10.8.0.0/24\"\n"+spec, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resource.FromConfig(c)
+	}
+	ct := "[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\n"
+	none := parse(ct)
+	iso := parse(ct + "networks = [\"iso\"]\n")
+	both := parse(ct + "networks = [\"iso\", \"out\"]\n")
+	o := opts(t)
+	// A container on isolated networks only gets no DNS servers.
+	wantAll(t, "isolated", Render(iso[2], o).Content, "--resolv-conf=off")
+	wantAll(t, "with a way out", Render(both[2], o).Content, "--resolv-conf=copy-uplink")
+	// A network is restarted for its first container, and only it.
+	if none[0].Hash == iso[0].Hash || none[1].Hash != iso[1].Hash || none[1].Hash == both[1].Hash {
+		t.Error("network hashes do not follow the containers on them")
 	}
 }

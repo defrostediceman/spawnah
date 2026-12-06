@@ -27,7 +27,7 @@ spawnah destroy -f examples/lab.toml   # remove everything, disks included
 ```
 
 ```
-   ~ network.lan  update: subnet (restarts the network and the VMs on it)
+   ~ network.lan  update: subnet (restarts the network and what is on it)
    ~ vm.db        update: cpus, memory (restarts the VM, disk kept)
  -/+ vm.web       replace: disk (disk rebuilt, DATA ON IT IS LOST)
 
@@ -728,15 +728,18 @@ cpus    = 0.5
 | `container.NAME.env` | none | Added to its environment |
 | `container.NAME.workdir` | `/` | Where it starts, inside the container |
 | `container.NAME.user` | root | Who it runs as, inside the container. nspawn looks the user up with the image's own `getent`, which many small images lack: `up` refuses one with none |
-| `container.NAME.binds` | none | `HOST:CONTAINER` or `HOST:CONTAINER:ro` |
+| `container.NAME.binds` | none | `HOST:CONTAINER` or `HOST:CONTAINER:ro`. The root is read-only, so `CONTAINER` must be in the image already |
 | `container.NAME.credentials` | none | Credential name to host file, read at each start, for the program to read from `$CREDENTIALS_DIRECTORY`. A file ending in `.cred` is decrypted with `systemd-creds` first |
 | `container.NAME.capabilities` | none | Added to nspawn's own set, such as `CAP_NET_RAW` |
 | `container.NAME.memory` | no limit | At least 16M |
 | `container.NAME.cpus` | no limit | CPU time, such as `0.5` |
 | `container.NAME.restart` | `always` | `always`, `on-failure` or `never`. Restarts come after 1 second at first and slow down to one every 5 minutes for as long as it keeps stopping |
 | `container.NAME.autostart`, `depends_on`, `labels` | | As for a VM. `depends_on` may name VMs and containers, and they theirs |
+| `container.NAME.networks` | none | Up to 16 of the spec's networks, an interface on each. See networks, below |
+| `container.NAME.ip`, `mac` | none, derived | As for a VM: the first interface's |
 
-- It shares the host's network: what it listens on, the host listens on.
+- With no `networks` it shares the host's network: what it listens on, the
+  host listens on.
 - Its users are its own, mapped onto an unprivileged range of the host's,
   root included, without a file of the root directory being changed.
 - A writable bind is mapped the same way, so a host file of user N is user
@@ -747,8 +750,53 @@ cpus    = 0.5
 - A container owns nothing but its unit: `destroy` leaves its root and its
   binds as they are. Changing a setting restarts it.
 - A VM and a container may not have the same name: both are machines.
-- Not yet: networks of the spec's own, devices such as GPUs, seccomp
+- `/etc` has a layer over it that goes when the container stops, so that
+  it can be given an `/etc/resolv.conf`, which an unpacked image seldom has.
+  The program cannot write there either.
+- Not yet: the host's own bridges and NICs, devices such as GPUs, seccomp
   changes.
+
+### Containers on networks
+
+```toml
+[container.web]
+root     = "/usr/share/homelab/oci/web"
+command  = ["/bin/httpd", "-f", "-p", "80", "-h", "/srv/www"]
+networks = ["lan"]
+ip       = "10.50.0.30"
+```
+
+A container with `networks` runs in a network namespace of its own, made
+before it starts and taken away when it stops, and is on those networks the
+way a VM is:
+
+- It has an interface on each, `eth0` on the first and so on, which is a
+  port of the network's bridge. The network's firewall and
+  `isolate_guests` hold it as they hold a VM's card.
+- spawnah asks the network's DHCP server for each interface's address
+  before the program starts, as the program has nothing in it to ask, and
+  asks again at each start. Nothing renews it while it runs: after the
+  lease's hour the address stays the container's only for as long as the
+  network has others to give out. Give the container `ip` to keep its
+  first address whatever the network's pool does; with it, a start waits
+  for that address.
+- Each network with a way out gives it a default route; the first one's is
+  preferred.
+- It has no address of the host's: it is reached at its own, as a VM is,
+  from the host, from VMs and containers on the same network, and from
+  outside as the network's mode allows.
+- Its DNS servers are the ones the host's `systemd-resolved` uses, from
+  `/run/systemd/resolve/resolv.conf`; `up` refuses one on networks without
+  that file. One on `isolated` networks only, which could reach no server,
+  is given none.
+- The first container on a network restarts the network, and the VMs on
+  it, once: a network that was started by an older spawnah would not hold
+  the container's port to its addresses.
+- The namespace lets an unprivileged program listen on ports below 1024 and
+  ping. Root in the container is an unprivileged user on the host and has
+  no say over the namespace otherwise: it cannot change its addresses or
+  routes, and `CAP_NET_ADMIN` or `CAP_NET_RAW` in `capabilities` do not
+  apply to it.
 
 ## Disks from elsewhere
 

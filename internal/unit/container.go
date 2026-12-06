@@ -5,8 +5,10 @@ package unit
 
 import (
 	"fmt"
+	"net/netip"
 	"strings"
 
+	"github.com/defrostediceman/spawnah/internal/ctnet"
 	"github.com/defrostediceman/spawnah/internal/resource"
 )
 
@@ -25,7 +27,42 @@ func containerService(r resource.Resource, o Options) string {
 	ct := r.Container
 	args := []string{"/usr/bin/systemd-nspawn", "--quiet", "--keep-unit", "--machine=" + ct.Machine,
 		"--directory=" + ct.Root, "--read-only", "--private-users=pick", "--private-users-ownership=map",
-		"--as-pid2", "--kill-signal=SIGRTMIN+3", "--resolv-conf=bind-host"}
+		"--as-pid2", "--kill-signal=SIGRTMIN+3",
+		// An image's root seldom has an /etc/resolv.conf, which the runtime
+		// that unpacks it adds; with the root read-only nspawn could not
+		// make one to put the DNS servers in. A layer over /etc that goes
+		// with the container gives it one, the root itself left as it is.
+		"--overlay=+/etc::/etc"}
+	// One on networks of its own has an address on each and none of the
+	// host's, so the host's stub resolver, at 127.0.0.53, is not one it can
+	// reach: it is given the servers the host's resolver uses, which are the
+	// ones the networks' DHCP servers give out too.
+	// The namespace is taken away after every stop, whatever the unit now
+	// says: the unit an update writes is read before the stop that comes
+	// with it, and one that has lost its networks must still lose its
+	// namespace. Down copes with one that is not there.
+	netPre, netPost := "", "ExecStopPost="+quoteArgs(o.Bin, "internal", "ct-net-down", "--netns", ct.Netns())+"\n"
+	if len(ct.NICs) > 0 {
+		netArgs := []string{"--netns", ct.Netns()}
+		for i, n := range ct.NICs {
+			link := ctnet.Link{Tap: n.Tap, MAC: n.MAC, Bridge: n.Bridge}
+			if i == 0 && ct.IP != "" {
+				link.IP, _ = netip.ParseAddr(ct.IP)
+			}
+			netArgs = append(netArgs, "--link", link.String())
+		}
+		netPre = "ExecStartPre=" + quoteArgs(append([]string{o.Bin, "internal", "ct-net-up"}, netArgs...)...) + "\n"
+		args = append(args, "--network-namespace-path="+ctnet.Path(ct.Netns()))
+		if ct.Isolated {
+			// Without one, a lookup fails at once rather than waiting on a
+			// server it cannot reach.
+			args = append(args, "--resolv-conf=off")
+		} else {
+			args = append(args, "--resolv-conf=copy-uplink")
+		}
+	} else {
+		args = append(args, "--resolv-conf=copy-host")
+	}
 	if ct.User != "" {
 		args = append(args, "--uid="+ct.User)
 	}
@@ -60,6 +97,10 @@ func containerService(r resource.Resource, o Options) string {
 	args = append(append(args, "--"), ct.Command...)
 
 	deps := "After=network-online.target\nWants=network-online.target\n"
+	for _, n := range ct.NICs {
+		netUnit := resource.UnitName(r.Project, resource.KindNetwork, n.Network)
+		deps += fmt.Sprintf("Requires=%s\nAfter=%s\n", netUnit, netUnit)
+	}
 	for _, after := range ct.After {
 		deps += "After=" + after + "\n"
 	}
@@ -82,12 +123,12 @@ Type=notify
 Delegate=yes
 KillMode=mixed
 TimeoutStopSec=60
-%s%sExecStart=%s
-Restart=%s
+%s%s%sExecStart=%s
+%sRestart=%s
 
 [Install]
 WantedBy=multi-user.target
 
-%s`, r.Project, r.Name, deps, load, limits,
-		strings.ReplaceAll(quoteArgs(args...), credsDir, "%d"), restart, metadata(r))
+%s`, r.Project, r.Name, deps, load, limits, netPre,
+		strings.ReplaceAll(quoteArgs(args...), credsDir, "%d"), netPost, restart, metadata(r))
 }
