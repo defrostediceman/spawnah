@@ -158,6 +158,7 @@ run VMs.
 | `vm.NAME.ip` | from the pool | An address on the VM's network that is kept for it. Not with `bridge` |
 | `vm.NAME.log_console` | `false` | Keep what the VM prints on its console in the host's journal. See the console, above |
 | `vm.NAME.tpm` | `false` | A virtual TPM whose state is kept with the disk |
+| `vm.NAME.firmware` | `uefi` | `uefi` or `bios`. A BIOS has no Secure Boot. Changing it restarts the VM on the disk it has, so the image must boot either way: a stock fedora-bootc disk does |
 | `vm.NAME.secure_boot` | `false` | Boot with Secure Boot enforced, using the firmware's vendor keys |
 | `vm.NAME.secure_boot_vars` | none | A file of firmware variables holding your own Secure Boot keys, in place of the vendor's. See Secure Boot, below |
 | `vm.NAME.ephemeral` | `false` | What the guest writes is thrown away at every stop. See ephemeral VMs, below |
