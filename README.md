@@ -78,7 +78,8 @@ guest as systemd credentials at boot, so the disk itself is never edited.
 `console` attaches your terminal to the VM's serial console. It needs no
 network or SSH in the guest, only a serial getty, and shows the console's
 recent output first, boot messages included. Ctrl-] detaches and leaves the VM
-running. Only root on the host can reach a VM's console.
+running; `--escape '^A'` makes it another key, for a terminal that keeps Ctrl-]
+to itself. Ctrl-] is never sent on to the guest, whichever key detaches. Only root on the host can reach a VM's console.
 
 What you meet there is the image's own login prompt. An image with no account
 you can log in to, such as a stock `fedora-bootc`, needs
