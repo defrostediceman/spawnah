@@ -34,15 +34,15 @@ type dhcpServer struct {
 	granted func()
 }
 
-func newDHCPServer(pool *Pool, nat bool, logf func(string, ...any)) *dhcpServer {
+func newDHCPServer(pool *Pool, out bool, logf func(string, ...any)) *dhcpServer {
 	s := &dhcpServer{
 		pool:   pool,
 		mask:   net.CIDRMask(pool.subnet.Bits(), 32),
-		router: nat,
+		router: out,
 		logf:   logf,
 		busy:   make(chan struct{}, 8),
 	}
-	if nat {
+	if out {
 		s.dns = hostResolvers()
 	}
 	return s

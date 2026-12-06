@@ -18,9 +18,8 @@ import (
 type Config struct {
 	Bridge string
 	Subnet netip.Prefix
-	// NAT gives guests a route out through the host; without it the network
-	// is isolated.
-	NAT bool
+	// Mode is what the guests reach beyond the network.
+	Mode Mode
 	// LeaseFile is where DHCP leases are kept.
 	LeaseFile string
 	// Reserved returns the addresses kept for particular clients, by MAC.
@@ -35,6 +34,25 @@ type Config struct {
 	// It needs Guests.
 	IsolateGuests bool
 	Logf          func(format string, args ...any)
+}
+
+// Mode is what a network's guests reach beyond it, and what reaches them.
+type Mode int
+
+const (
+	// Isolated guests reach each other and nothing else.
+	Isolated Mode = iota
+	// NAT guests reach the outside through the host, as the host: the
+	// outside sees the host's address and cannot open a connection to them.
+	NAT
+	// Routed guests reach the outside through the host with their own
+	// addresses, and the outside reaches them: whatever is to answer them
+	// needs a route to the network by way of the host.
+	Routed
+)
+
+func (m Mode) String() string {
+	return map[Mode]string{Isolated: "isolated", NAT: "nat", Routed: "routed"}[m]
 }
 
 func (c Config) validate() error {
@@ -68,12 +86,12 @@ func Run(ctx context.Context, c Config) error {
 	if err := ensureBridge(c.Bridge, pool.Gateway(), c.Subnet.Bits()); err != nil {
 		return err
 	}
-	if c.NAT {
+	if c.Mode != Isolated {
 		if err := enableForwarding(); err != nil {
 			return fmt.Errorf("enabling IPv4 forwarding: %w", err)
 		}
 	}
-	if err := applyFirewall(c.Bridge, c.Subnet, c.NAT, c.IsolateGuests); err != nil {
+	if err := applyFirewall(c.Bridge, c.Subnet, c.Mode, c.IsolateGuests); err != nil {
 		return err
 	}
 	g := &guard{bridge: c.Bridge, pool: pool, guests: c.Guests, apart: c.IsolateGuests, logf: c.Logf}
@@ -86,7 +104,7 @@ func Run(ctx context.Context, c Config) error {
 	if c.IsolateGuests && !g.working() {
 		return fmt.Errorf("network %s: the rules that keep its guests apart could not be installed", c.Bridge)
 	}
-	dhcp := newDHCPServer(pool, c.NAT, c.Logf)
+	dhcp := newDHCPServer(pool, c.Mode != Isolated, c.Logf)
 	dhcp.granted = func() { g.sync(false) }
 	srv, stopped, err := dhcp.serve(c.Bridge)
 	if err != nil {
@@ -94,7 +112,7 @@ func Run(ctx context.Context, c Config) error {
 	}
 	defer srv.Close()
 
-	c.Logf("network %s up: %s, gateway %s, nat %v", c.Bridge, c.Subnet, pool.Gateway(), c.NAT)
+	c.Logf("network %s up: %s, gateway %s, %s", c.Bridge, c.Subnet, pool.Gateway(), c.Mode)
 	if err := notifyReady(); err != nil {
 		c.Logf("sd_notify: %v", err)
 	}
@@ -103,7 +121,7 @@ func Run(ctx context.Context, c Config) error {
 	watch, watched := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(watched)
-		keepFirewall(watch, c.Bridge, c.Subnet, c.NAT, c.IsolateGuests, c.Logf, func() { g.refresh(); g.sync(true) })
+		keepFirewall(watch, c.Bridge, c.Subnet, c.Mode, c.IsolateGuests, c.Logf, func() { g.refresh(); g.sync(true) })
 	}()
 	stopWatch := func() { close(watch); <-watched }
 
