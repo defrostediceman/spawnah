@@ -69,6 +69,7 @@ From the same operators, once their runners were on spawnah.
 | A guest that boots, fails at its work and powers off, over and over, is slowed down | Built. `vm.NAME.healthy_status`: the guest reports when it is in working order, and a start that ends without that counts as trouble. Counting starts would not do: a runner on a queue of short jobs restarts as often as a broken one |
 | A unit changed by hand, or disabled, shows in the plan | Built. Each unit records a sum of what spawnah wrote, and `up` puts it back |
 | One VM's disk built again on demand | Built. `up --replace VM` plans a replace for the VM named, whatever else has or has not changed. Not a command of its own: it is the same plan and the same question as any replace |
+| Secure Boot with the operator's own keys | Built. `vm.NAME.secure_boot_vars` names a file of firmware variables holding those keys, and the VM's variables start as a copy of it. The firmware itself stays the host's |
 | A VM's console kept on the host | Built. `vm.NAME.log_console` copies it to the journal under the VM's unit, so a boot that failed can be read after the VM has cycled |
 
 ### Later
@@ -84,7 +85,6 @@ In scope, not needed yet.
 | Ephemeral VMs sharing one disk instead of a copy each | vmspawn allows it; needs base-disk pruning to know about them first |
 | BIOS guests | vmspawn has `--firmware=bios`; untested |
 | Using an existing qcow2 disk | vmspawn reads qcow2; adopting a disk spawnah did not build needs its own rules |
-| Secure Boot with the operator's own keys | A firmware-variables template per VM, holding those keys. The firmware itself stays the host's |
 | Containers under `systemd-nspawn` | The same spec, plan and unit model, for OCI images |
 | Networks rendered as systemd-networkd files | An alternative to the built-in netlink path, for hosts that already run networkd. Netlink stays the default |
 | Units generated at boot from a spec shipped in the host image | For image-based hosts. A generator cannot build disks, so that work would move into the units |

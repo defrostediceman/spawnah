@@ -95,12 +95,17 @@ type VM struct {
 	// MAC is set for every VM with a network card: the spec's, or one
 	// derived from the project and VM names. IP is the address reserved for it, if the
 	// spec has one.
-	MAC         string   `json:"mac,omitempty"`
-	IP          string   `json:"ip,omitempty"`
-	TPM         bool     `json:"tpm"`
-	SecureBoot  bool     `json:"secure_boot"`
-	Hostname    string   `json:"hostname,omitempty"`
-	RootSSHKeys []string `json:"root_ssh_keys,omitempty"`
+	MAC        string `json:"mac,omitempty"`
+	IP         string `json:"ip,omitempty"`
+	TPM        bool   `json:"tpm"`
+	SecureBoot bool   `json:"secure_boot"`
+	// SecureBootVars is the file the VM's firmware variables start as a copy
+	// of, for Secure Boot with the operator's own keys, and SecureBootVarsSum
+	// a sum of its content. Empty for the firmware's vendor keys.
+	SecureBootVars    string   `json:"secure_boot_vars,omitempty"`
+	SecureBootVarsSum string   `json:"secure_boot_vars_content,omitempty"`
+	Hostname          string   `json:"hostname,omitempty"`
+	RootSSHKeys       []string `json:"root_ssh_keys,omitempty"`
 	// ConsoleAutologin is omitted when off so that VMs made before the
 	// setting existed keep their hash.
 	ConsoleAutologin bool `json:"console_autologin,omitempty"`
@@ -260,15 +265,17 @@ func FromConfig(c *config.Config) []Resource {
 	for _, name := range sortedKeys(c.VMs) {
 		v := c.VMs[name]
 		spec := &VM{
-			Machine:     MachineName(c.Project, name),
-			Image:       v.Image,
-			CPUs:        v.CPUs,
-			Memory:      uint64(v.Memory),
-			Disk:        uint64(v.Disk),
-			TPM:         v.TPM,
-			SecureBoot:  v.SecureBoot,
-			Hostname:    v.Inject.Hostname,
-			RootSSHKeys: v.Inject.RootSSHKeys,
+			Machine:           MachineName(c.Project, name),
+			Image:             v.Image,
+			CPUs:              v.CPUs,
+			Memory:            uint64(v.Memory),
+			Disk:              uint64(v.Disk),
+			TPM:               v.TPM,
+			SecureBoot:        v.SecureBoot,
+			SecureBootVars:    v.SecureBootVars,
+			SecureBootVarsSum: v.SecureBootVarsSum,
+			Hostname:          v.Inject.Hostname,
+			RootSSHKeys:       v.Inject.RootSSHKeys,
 
 			ConsoleAutologin:   v.Inject.ConsoleAutologin,
 			RebootOnPanic:      v.Inject.RebootOnPanic,

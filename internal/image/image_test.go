@@ -227,6 +227,8 @@ func TestTakeNext(t *testing.T) {
 	}
 	write("disk.raw", "old")
 	write("efi-vars", "vars")
+	write("efi-vars-secure-boot", "vars")
+	write("efi-vars-own-0123456789abcdef", "vars")
 	if err := os.Mkdir(filepath.Join(dir, "tpm"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +249,7 @@ func TestTakeNext(t *testing.T) {
 	if string(data) != "new" {
 		t.Errorf("disk.raw = %q", data)
 	}
-	for _, gone := range []string{"disk.next", "tpm", "efi-vars"} {
+	for _, gone := range []string{"disk.next", "tpm", "efi-vars", "efi-vars-secure-boot", "efi-vars-own-0123456789abcdef"} {
 		if _, err := os.Stat(filepath.Join(dir, gone)); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s is still there: %v", gone, err)
 		}

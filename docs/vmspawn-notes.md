@@ -42,6 +42,7 @@ Checked by hand on Fedora 45, systemd 262.1, bootc 1.17.1, with `quay.io/fedora/
 - `--secure-boot=yes` alone only selects firmware capable of Secure Boot. With no keys enrolled the guest boots in setup mode (`Secure Boot: disabled (setup)`), enforcing nothing.
 - Adding `--firmware-features=enrolled-keys` selects firmware with the vendor keys enrolled; fedora-bootc 45 then boots with `SecureBoot enabled`.
 - The firmware's variables are kept in a file next to the disk by default. Variables made for one mode carry over to the other, so spawnah names the file by mode with `--efi-nvram-state=`.
+- `--efi-nvram-template=` names the file the variables start as a copy of, used only when the state file is not there yet. With `--secure-boot=yes` and no `enrolled-keys` feature vmspawn picks firmware with an empty variable store (4M, qcow2 on Fedora 45), and the template must be in that format. Given the distribution's enrolled variables as the template the guest boots with `SecureBoot` 1 and `SetupMode` 0; given the empty ones, `SecureBoot` 0 and `SetupMode` 1.
 
 ## Unit dependencies
 
