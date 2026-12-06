@@ -785,7 +785,12 @@ memory   = "256M"
   with its environment. `-u root`, or `-u 1000` or `-u 1000:1000`, runs it as
   another user. It ends with the command's exit status. A shell needs the
   image to have `/bin/sh`; a distroless one has none, but any program it has
-  runs.
+  runs. The command never gets your terminal: on one it gets a terminal of
+  its own whose bytes spawnah copies, so nothing left running in the
+  container can read what you type after it ends. It is not confined as the
+  program is: nspawn's limits on capabilities and system calls are not
+  applied to it, only the container's namespaces and its user mapping, so
+  root in the container is still not root on the host.
 - `destroy` leaves its binds as they are, and removes the unpacked image
   once no container runs from it. Changing a setting restarts it.
 - A VM and a container may not have the same name: both are machines.

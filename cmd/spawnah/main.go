@@ -132,7 +132,7 @@ type env struct {
 	root   bool
 	// proc is where the processes are, /proc outside tests.
 	proc string
-	// interact runs nsenter with the arguments on this terminal, in the
+	// interact runs a command for the one at this terminal, in the
 	// environment given, and returns its exit status.
 	interact func(args, environ []string) (int, error)
 	// verbose adds a failed command's own output to the error.

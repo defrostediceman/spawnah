@@ -37,8 +37,8 @@ func TestExec(t *testing.T) {
 		}
 	}
 	write("100/task/100/children", "102 ")
-	write("102/environ", "PATH=/usr/bin\x00container=systemd-nspawn\x00")
-	write("102/root/bin/sh", "")
+	write("102/status", "Name:\tcaddy\nPPid:\t100\nUid:\t0\n")
+	write("102/cgroup", "0::/system.slice/spawnah-lab-ct-web.service/payload\n")
 	var gotArgs, gotEnv []string
 	f.env.interact = func(args, environ []string) (int, error) {
 		gotArgs, gotEnv = args, environ
@@ -55,12 +55,22 @@ func TestExec(t *testing.T) {
 	if code, out := exec("web"); code != 3 {
 		t.Fatalf("code %d\n%s", code, out)
 	}
-	if got := strings.Join(gotArgs, " "); got != "--target 102 --all --join-cgroup --wd --setuid=follow --setgid=follow -- /bin/sh" {
+	want := "nsenter --target 102 --all --join-cgroup --wd --env --setuid=follow --setgid=follow -- /bin/sh -c"
+	if got := strings.Join(gotArgs, " "); got != want+" TERM=xterm exec /bin/sh" {
 		t.Errorf("args = %s", got)
 	}
-	if strings.Join(gotEnv, " ") != "PATH=/usr/bin container=systemd-nspawn TERM=xterm" {
+	// The container's environment is nsenter's to take once inside: the
+	// container must have no say in how nsenter itself runs on the host.
+	if strings.Join(gotEnv, " ") != "PATH=/usr/sbin:/usr/bin:/sbin:/bin" {
 		t.Errorf("env = %q", gotEnv)
 	}
+	// A terminal name that is not one is left out.
+	t.Setenv("TERM", "x; rm -rf /")
+	exec("web")
+	if got := strings.Join(gotArgs, " "); !strings.HasSuffix(got, "--setgid=follow -- /bin/sh") {
+		t.Errorf("args = %s", got)
+	}
+	t.Setenv("TERM", "xterm")
 	// A command, as root or a number, its arguments its own.
 	exec("-u", "root", "web", "--", "ls", "-la")
 	if got := strings.Join(gotArgs, " "); !strings.HasSuffix(got, "--setuid=0 --setgid=0 -- ls -la") {
@@ -81,13 +91,16 @@ func TestExec(t *testing.T) {
 		{[]string{"-u", "app", "web"}, nil, "not root or a user number"},
 		{[]string{"web"}, func() { write("100/task/100/children", "") }, "lab-web is not running"},
 		{[]string{"web"}, func() { leader = "" }, "lab-web is not running"},
+		// A number that has passed to another process is not the program.
 		{[]string{"web"}, func() {
 			leader = "100"
 			write("100/task/100/children", "102")
-			if err := os.Remove(filepath.Join(f.env.proc, "102/root/bin/sh")); err != nil {
-				t.Fatal(err)
-			}
-		}, "image has no /bin/sh"},
+			write("102/status", "PPid:\t1\n")
+		}, "lab-web is not running"},
+		{[]string{"web"}, func() {
+			write("102/status", "PPid:\t100\n")
+			write("102/cgroup", "0::/user.slice/session-1.scope\n")
+		}, "lab-web is not running"},
 	} {
 		if c.setup != nil {
 			c.setup()
@@ -97,7 +110,8 @@ func TestExec(t *testing.T) {
 			t.Errorf("%q: code %d, ran %v\n%s", c.args, code, gotArgs, out)
 		}
 	}
-	// Without a shell, a command still runs.
+	write("102/cgroup", "0::/system.slice/spawnah-lab-ct-web.service/payload\n")
+	// A command still runs.
 	if code, _ := exec("web", "/app", "--version"); code != 3 {
 		t.Errorf("command without a shell: code %d", code)
 	}
