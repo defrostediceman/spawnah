@@ -22,9 +22,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Detach is the byte that ends a client's session: Ctrl-], as in telnet and
-// `virsh console`. It is never passed on to the VM, because systemd-vmspawn
-// kills the VM when it sees it three times in a row.
+// Detach is the byte that ends a client's session unless the client chose
+// another: Ctrl-], as in telnet and `virsh console`. It is never passed on
+// to the VM whichever the client's is, because systemd-vmspawn kills the VM
+// when it sees it three times in a row.
 const Detach = 0x1d
 
 // scrollback is how much recent output a newly attached client is shown.

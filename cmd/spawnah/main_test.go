@@ -282,9 +282,10 @@ func TestConsoleArguments(t *testing.T) {
 	f := newFixture(t)
 	f.env.root = true
 	for args, want := range map[string]string{
-		"console":      "console takes one VM name\nhint: usage: spawnah console",
-		"console nope": "no VM \"nope\" in the spec\nhint: the spec's VMs are: web",
-		"console web":  "console needs a terminal",
+		"console":                "console takes one VM name\nhint: usage: spawnah console",
+		"console nope":           "no VM \"nope\" in the spec\nhint: the spec's VMs are: web",
+		"console web":            "console needs a terminal",
+		"console --escape x web": "--escape: \"x\" is not a control key",
 	} {
 		f.out.Reset()
 		full := append([]string{"console", "-f", f.specPath}, strings.Fields(args)[1:]...)

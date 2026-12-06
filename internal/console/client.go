@@ -17,10 +17,31 @@ import (
 // ErrNotRunning is returned by Attach when the VM has no console to attach to.
 var ErrNotRunning = errors.New("no console: the VM is not running")
 
+// ParseKey reads a control key written as "^]" or "^A": the detach key of a
+// client's own choosing, for a terminal that keeps the usual one to itself.
+func ParseKey(s string) (byte, error) {
+	if len(s) == 2 && s[0] == '^' {
+		c := s[1]
+		if c >= 'a' && c <= 'z' {
+			c -= 0x20 // ^a is ^A
+		}
+		switch {
+		case c == 'M', c == 'J', c == '[', c == 'I', c == 'H':
+			return 0, fmt.Errorf("%s is a key the guest needs: Enter, Escape, Tab or Backspace", s)
+		case c >= 'A' && c <= '_':
+			return c & 0x1f, nil
+		}
+	}
+	return 0, fmt.Errorf("%q is not a control key: write it as ^A or ^]", s)
+}
+
+// keyName is how a control key is written.
+func keyName(key byte) string { return "Ctrl-" + string(rune(key|0x40)) }
+
 // Attach connects in and out to the console served at socket until the
 // detach key is typed, in ends, or the VM goes away. When in is a terminal
-// it is put in raw mode for the session, so every key reaches the guest.
-func Attach(socket string, in *os.File, out io.Writer) error {
+// it is put in raw mode for the session, so every other key is sent on.
+func Attach(socket string, in *os.File, out io.Writer, detach byte) error {
 	conn, err := net.Dial("unix", socket)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -33,7 +54,7 @@ func Attach(socket string, in *os.File, out io.Writer) error {
 	restore, isTerminal := makeRaw(in)
 	defer restore()
 	if isTerminal {
-		fmt.Fprint(out, "Attached. Detach with Ctrl-].\r\n")
+		fmt.Fprintf(out, "Attached. Detach with %s.\r\n", keyName(detach))
 	}
 
 	gone := make(chan struct{})
@@ -43,7 +64,7 @@ func Attach(socket string, in *os.File, out io.Writer) error {
 	}()
 
 	typed := make(chan error, 1)
-	go func() { typed <- forward(conn, in) }()
+	go func() { typed <- forward(conn, in, detach) }()
 
 	select {
 	case <-gone:
@@ -61,13 +82,13 @@ func Attach(socket string, in *os.File, out io.Writer) error {
 
 // forward sends what is typed to the console and returns when the detach key
 // is typed or in ends.
-func forward(conn net.Conn, in io.Reader) error {
+func forward(conn net.Conn, in io.Reader, detach byte) error {
 	buf := make([]byte, 4<<10)
 	for {
 		n, err := in.Read(buf)
 		if n > 0 {
 			data := buf[:n]
-			i := bytes.IndexByte(data, Detach)
+			i := bytes.IndexByte(data, detach)
 			if i >= 0 {
 				data = data[:i]
 			}
