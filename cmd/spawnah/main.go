@@ -437,7 +437,7 @@ func (e env) render(actions []plan.Action, unchecked int) {
 			} else if a.Existing != nil {
 				name = a.Existing.Name
 			}
-			out.Actions = append(out.Actions, action{a.ID(), string(a.Kind()), name, a.Op.String(), a.Changes, a.Destructive()})
+			out.Actions = append(out.Actions, action{a.ID(), kindWord(a.ID()), name, a.Op.String(), a.Changes, a.Destructive()})
 		}
 		_ = writeJSON(e.stdout, out)
 		return
@@ -649,7 +649,7 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 	}
 	for _, r := range resource.FromConfig(cfg) {
 		st := "absent"
-		row := statusRow{ID: r.ID(), Kind: string(r.Kind), Name: r.Name}
+		row := statusRow{ID: r.ID(), Kind: kindWord(r.ID()), Name: r.Name}
 		if _, err := os.Stat(unit.Path(r.Project, r.Kind, r.Name, unit.Options{UnitDir: e.unitDir})); err == nil {
 			st = e.systemd.State(ctx, r.UnitName())
 			n, failed := e.systemd.Health(ctx, r.UnitName())
@@ -766,6 +766,13 @@ type statusRow struct {
 	Notes  []string `json:"notes,omitempty"`
 	// awaited: the VM is up on a network of the spec's and has no lease yet.
 	awaited bool
+}
+
+// kindWord is a resource's kind as the spec and the plan write it, "vm" or
+// "network": the first part of its ID.
+func kindWord(id string) string {
+	kind, _, _ := strings.Cut(id, ".")
+	return kind
 }
 
 func writeJSON(w io.Writer, v any) error {
