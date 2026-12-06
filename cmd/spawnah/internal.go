@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -235,6 +236,7 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 	await := fs.String("await", "", "file that tap-attach makes, without which the VM is not taken for settled")
 	stopping := fs.String("stopping", "", "file that vm-poweroff makes when the VM is told to stop")
 	runtime := fs.String("runtime", "", "where systemd-vmspawn makes its machine directory, instead of under /run")
+	healthy := fs.String("healthy", "", "the status the guest reports when it is in working order; a start that ends without it is trouble")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -295,15 +297,45 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 		defer lines.Close()
 		s.Log = lines
 	}
+	// A guest that says when it is in working order is listened to: vmspawn
+	// passes on what the guest reports to whatever started it, as systemd's
+	// own notifications.
+	var reported <-chan struct{}
+	if *healthy != "" {
+		heard, closeNotify, err := listenHealthy(e, filepath.Join(filepath.Dir(*socket), "notify"), *healthy)
+		if err != nil {
+			if *state != "" {
+				noteTrouble(e, *state, func(t *trouble) { t.went(time.Now(), err.Error()) })
+			}
+			return err
+		}
+		defer closeNotify()
+		reported = heard
+	}
 	// See trouble.go. A VM that stays up, attached to its network if it has
 	// one, is out of trouble; one that stops before it could have run
-	// anything, and was not told to, is in it.
+	// anything, and was not told to, is in it. A VM whose guest reports
+	// that it is in working order is held to that instead: out of trouble
+	// when it has said so, and in it if it stops without having said so.
 	started := time.Now()
 	finished := make(chan struct{})
 	watched := make(chan struct{})
+	well := false
 	go func() {
 		defer close(watched)
 		if *state == "" {
+			return
+		}
+		if reported != nil {
+			select {
+			case <-finished:
+				return
+			case <-reported:
+			}
+			well = true
+			if t, ok := readTrouble(*state); ok && !t.Since.IsZero() {
+				noteTrouble(e, *state, func(t *trouble) { t.over() })
+			}
 			return
 		}
 		select {
@@ -335,7 +367,14 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 			told = true
 		}
 	}
-	if lived := time.Since(started); *state != "" && lived < settled && !told {
+	lived := time.Since(started)
+	switch {
+	case *state == "" || told:
+	case reported != nil && !well:
+		noteTrouble(e, *state, func(t *trouble) {
+			t.went(time.Now(), fmt.Sprintf("the VM stopped after %s without its guest having reported %q", lived.Round(time.Second), *healthy))
+		})
+	case reported == nil && lived < settled:
 		noteTrouble(e, *state, func(t *trouble) {
 			t.went(time.Now(), fmt.Sprintf("the VM stopped %s after it started", lived.Round(time.Second)))
 		})
@@ -344,6 +383,45 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 		return err
 	}
 	return exitCode(code)
+}
+
+// guestStatus is what systemd-vmspawn puts before a status the guest
+// reports, when it passes it on.
+const guestStatus = "STATUS=VM running: "
+
+// listenHealthy makes the socket at path the place systemd-vmspawn sends its
+// notifications, and closes the channel it returns when the guest has
+// reported the status want. What else arrives is not kept.
+func listenHealthy(e env, path, want string) (<-chan struct{}, func(), error) {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) { //nolint:gosec // beside the socket the unit names
+		return nil, nil, err
+	}
+	conn, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: path, Net: "unixgram"})
+	if err != nil {
+		return nil, nil, fmt.Errorf("listening for the guest's status: %w", err)
+	}
+	if err := os.Setenv("NOTIFY_SOCKET", path); err != nil {
+		_ = conn.Close()
+		return nil, nil, err
+	}
+	heard := make(chan struct{})
+	go func() {
+		buf := make([]byte, 64<<10)
+		for said := false; ; {
+			n, err := conn.Read(buf)
+			if err != nil {
+				return
+			}
+			for _, line := range strings.Split(string(buf[:n]), "\n") {
+				if !said && line == guestStatus+want {
+					said = true
+					fmt.Fprintf(e.stderr, "spawnah: the guest reported %q\n", want)
+					close(heard)
+				}
+			}
+		}
+	}()
+	return heard, func() { _ = conn.Close() }, nil
 }
 
 // maxCredential is the most systemd takes for one credential.

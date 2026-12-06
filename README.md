@@ -152,6 +152,7 @@ reboot ten seconds after a panic instead.
 | `vm.NAME.secure_boot` | `false` | Boot with Secure Boot enforced, using the firmware's vendor keys |
 | `vm.NAME.ephemeral` | `false` | What the guest writes is thrown away at every stop. See ephemeral VMs, below |
 | `vm.NAME.max_uptime` | none | The longest an ephemeral VM runs from one start, such as `7h`; at least `1m`. See ephemeral VMs, below |
+| `vm.NAME.healthy_status` | none | What an ephemeral VM's guest reports when it is in working order. See ephemeral VMs, below |
 | `vm.NAME.data` | none | The size of a second, persistent disk, at least 64M. See data disks, below |
 | `vm.NAME.install.filesystem` | `xfs` | The root filesystem: `xfs`, `ext4` or `btrfs` |
 | `vm.NAME.install.bootloader` | bootc's choice | `grub` or `systemd`. Naming either is a different disk from leaving it out |
@@ -470,6 +471,31 @@ must not see what the last one left: a CI runner, for instance.
   kernel. Set it longer than the longest job. The journal says "Service
   reached runtime time limit" under the VM's unit, and `status` counts the
   restart.
+- `healthy_status = "runner registered"` holds the guest to saying when it is
+  in working order. A start that ends without the guest having reported that
+  status, other than by a stop from the host, counts as trouble, however long
+  it ran: the next starts wait, 15 seconds after a minute of it, a minute
+  after five and five minutes after half an hour, and `status` says since
+  when and why. A start whose guest does report it ends the trouble at once.
+  It is for a guest that boots, fails at what it is for and powers off, over
+  and over: a runner that cannot register, say, which would otherwise be
+  given a new token every half minute. A guest that works is never slowed,
+  however short its jobs.
+
+  The guest reports it by writing the line `STATUS=runner registered` to the
+  socket systemd names in the credential `vmm.notify_socket`
+  (`vsock-stream:2:PORT`: connect to CID 2 at that port). `systemd-notify
+  --status=` does that from a shell; from a service on Fedora, SELinux stops
+  `systemd-notify` opening the socket, and a few lines of Python or anything
+  else that connects and writes the line do instead:
+
+  ```python
+  import socket
+  _, cid, port = open("/run/credentials/@system/vmm.notify_socket").read().strip().split(":")
+  s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+  s.connect((int(cid), int(port)))
+  s.send(b"STATUS=runner registered\n")
+  ```
 - The TPM's state and the firmware's variables are kept across starts, until
   the VM moves to a new image (below). Credentials are passed in again at
   each start.

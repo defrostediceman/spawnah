@@ -87,6 +87,10 @@ type VM struct {
 	// then stops it, and it starts again with a new root: for a guest that
 	// is stuck where nothing inside it can tell.
 	MaxUptime Duration `toml:"max_uptime"`
+	// HealthyStatus is the status an ephemeral VM's guest reports once it
+	// is in working order. A start that ends without it counts as trouble,
+	// and the VM's starts are slowed while that lasts.
+	HealthyStatus string `toml:"healthy_status"`
 	// Data is the size of a second disk that outlives the first: it is kept
 	// when the VM's disk is rebuilt, and when the VM is ephemeral.
 	Data   Size   `toml:"data"`
@@ -362,6 +366,14 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 		errs = append(errs, errors.New("max_uptime: is for a VM with ephemeral = true, whose root is thrown away at every stop anyway"))
 	case v.MaxUptime < Duration(time.Minute):
 		errs = append(errs, fmt.Errorf("max_uptime %s: must be at least 1m", v.MaxUptime))
+	}
+	switch {
+	case v.HealthyStatus == "":
+	case !v.Ephemeral:
+		errs = append(errs, errors.New("healthy_status: is for a VM with ephemeral = true, which is started again whenever it stops"))
+	case len(v.HealthyStatus) > 64 || strings.ContainsFunc(v.HealthyStatus, func(r rune) bool { return r < ' ' || r > '~' }) ||
+		strings.TrimSpace(v.HealthyStatus) != v.HealthyStatus:
+		errs = append(errs, fmt.Errorf("healthy_status %q: must be at most 64 printable ASCII characters, with no space at either end", v.HealthyStatus))
 	}
 	// systemd-vmspawn creates a single tap device per VM.
 	if len(v.Networks) > 1 {
