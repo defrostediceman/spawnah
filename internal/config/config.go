@@ -244,6 +244,11 @@ func Parse(data, baseDir string) (*Config, error) {
 		if !nameRe.MatchString(name) {
 			errs = append(errs, fmt.Errorf("vm.%s: name "+nameRule, name))
 		}
+		// The VM's name ends its machine's, and systemd takes no machine
+		// name that ends so: the VM would be built and then never start.
+		if strings.HasSuffix(name, "-") {
+			errs = append(errs, fmt.Errorf(`vm.%s: name must not end with "-"`, name))
+		}
 		// systemd-vmspawn names the VM's tap "vt-<project>-<vm>" and shortens
 		// it unpredictably past the kernel's 15 characters, so the network
 		// configuration could no longer match it.
