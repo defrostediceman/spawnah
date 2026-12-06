@@ -20,8 +20,9 @@ func TestContainers(t *testing.T) {
 image = "x"
 depends_on = ["mqtt"]
 [container.mqtt]
-root = "roots/mqtt"
-command = ["/usr/sbin/mosquitto", "-c", "/etc/m.conf"]
+image = "docker.io/library/eclipse-mosquitto:2"
+entrypoint = ["mosquitto"]
+command = ["-c", "/etc/m.conf"]
 binds = ["conf/m.conf:/etc/m.conf:ro", "/var/lib/mqtt:/data"]
 env = { LANG = "C.UTF-8" }
 capabilities = ["CAP_NET_RAW"]
@@ -39,18 +40,19 @@ token = "token"
 	if ct.MAC != "" || len(ct.ExtraMACs) != 0 {
 		t.Errorf("a container on the host's network has addresses: %+v", ct)
 	}
-	if ct.Root != filepath.Join(dir, "roots/mqtt") || ct.Restart != "" || !ct.Starts() ||
+	if ct.Image != "docker.io/library/eclipse-mosquitto:2" || ct.Entrypoint[0] != "mosquitto" || ct.Restart != "" || !ct.Starts() ||
 		ct.Binds[0] != filepath.Join(dir, "conf/m.conf")+":/etc/m.conf:ro" || ct.Binds[1] != "/var/lib/mqtt:/data" ||
 		ct.Credentials["token"] != filepath.Join(dir, "token") {
 		t.Errorf("container = %+v", ct)
 	}
-	base := "project = \"lab\"\n[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\n"
+	base := "project = \"lab\"\n[container.a]\nimage = \"x\"\ncommand = [\"/bin/x\"]\n"
 	for in, want := range map[string]string{
-		"project = \"lab\"\n[container.a]\ncommand = [\"/bin/x\"]\n": "root is required",
-		"project = \"lab\"\n[container.a]\nroot = \"/r\"\n":          "command is required",
-		strings.Replace(base, "/bin/x", "x", 1):                      "a full path inside the container",
-		strings.Replace(base, "/r", "/", 1):                          "a directory other than /",
-		strings.Replace(base, "/r", "/my root", 1):                   "a directory other than /",
+		"project = \"lab\"\n[container.a]\ncommand = [\"/bin/x\"]\n": "image is required",
+		strings.Replace(base, `"x"`, `"my image"`, 1):                "contains whitespace",
+		strings.Replace(base, `"x"`, `"--root=/"`, 1):                "not an image reference",
+		base + "entrypoint = []\n":                                   "leave it out for the image's",
+		base + "entrypoint = [\"\"]\n":                               "an empty program",
+		strings.Replace(base, "/bin/x", "a\\nb", 1):                  "control character",
 		base + "binds = [\"/a\"]\n":                                  `want "HOST:CONTAINER"`,
 		base + "binds = [\"/a:b\"]\n":                                "the second a full path",
 		base + "binds = [\"/a:/b:rw\"]\n":                            `want "HOST:CONTAINER"`,
@@ -77,7 +79,7 @@ token = "token"
 
 func TestContainerNetworks(t *testing.T) {
 	nets := "project = \"lab\"\n[network.lan]\nsubnet = \"10.9.0.0/24\"\n[network.san]\nsubnet = \"10.8.0.0/24\"\n"
-	c, err := Parse(nets+"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nnetworks = [\"lan\", \"san\"]\nip = \"10.9.0.7\"\n", t.TempDir())
+	c, err := Parse(nets+"[container.a]\nimage = \"x\"\ncommand = [\"/bin/x\"]\nnetworks = [\"lan\", \"san\"]\nip = \"10.9.0.7\"\n", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,18 +88,18 @@ func TestContainerNetworks(t *testing.T) {
 		t.Errorf("container = %+v", ct)
 	}
 	for in, want := range map[string]string{
-		"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nnetworks = [\"lan\"]\nip = \"10.8.0.7\"\n": "outside network lan",
-		"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nnetworks = [\"lan\"]\nip = \"10.9.0.7\"\n" +
+		"[container.a]\nimage = \"x\"\ncommand = [\"/bin/x\"]\nnetworks = [\"lan\"]\nip = \"10.8.0.7\"\n": "outside network lan",
+		"[container.a]\nimage = \"x\"\ncommand = [\"/bin/x\"]\nnetworks = [\"lan\"]\nip = \"10.9.0.7\"\n" +
 			"[vm.b]\nimage = \"x\"\nnetworks = [\"lan\"]\nip = \"10.9.0.7\"\n": "ip 10.9.0.7 is also",
-		"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nnetworks = [\"lan\", \"lan\"]\n":                                           `"lan" listed twice`,
-		"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nbridge = \"br0\"\n":                                                        "address is required",
-		"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\naddress = \"10.1.0.2/24\"\n":                                               "is for the interface that",
-		"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nbridge = \"br0\"\nmacvlan = \"eno1\"\naddress = \"10.1.0.2/24\"\n":         "at most one of them",
-		"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nipvlan = \"eno1\"\naddress = \"10.1.0.2\"\n":                               "and its prefix length",
-		"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nipvlan = \"eno1\"\naddress = \"10.1.0.0/24\"\n":                            "and its prefix length",
-		"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\ninterface = \"eno1\"\naddress = \"10.1.0.2/24\"\ngateway = \"10.2.0.1\"\n": "not another address on 10.1.0.0/24",
-		"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nbridge = \"sp-0123456789\"\naddress = \"10.1.0.2/24\"\n":                   "spawnah's own",
-		"[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nmacvlan = \"lo\"\naddress = \"10.1.0.2/24\"\n":                             "not an interface name",
+		"[container.a]\nimage = \"x\"\ncommand = [\"/bin/x\"]\nnetworks = [\"lan\", \"lan\"]\n":                                           `"lan" listed twice`,
+		"[container.a]\nimage = \"x\"\ncommand = [\"/bin/x\"]\nbridge = \"br0\"\n":                                                        "address is required",
+		"[container.a]\nimage = \"x\"\ncommand = [\"/bin/x\"]\naddress = \"10.1.0.2/24\"\n":                                               "is for the interface that",
+		"[container.a]\nimage = \"x\"\ncommand = [\"/bin/x\"]\nbridge = \"br0\"\nmacvlan = \"eno1\"\naddress = \"10.1.0.2/24\"\n":         "at most one of them",
+		"[container.a]\nimage = \"x\"\ncommand = [\"/bin/x\"]\nipvlan = \"eno1\"\naddress = \"10.1.0.2\"\n":                               "and its prefix length",
+		"[container.a]\nimage = \"x\"\ncommand = [\"/bin/x\"]\nipvlan = \"eno1\"\naddress = \"10.1.0.0/24\"\n":                            "and its prefix length",
+		"[container.a]\nimage = \"x\"\ncommand = [\"/bin/x\"]\ninterface = \"eno1\"\naddress = \"10.1.0.2/24\"\ngateway = \"10.2.0.1\"\n": "not another address on 10.1.0.0/24",
+		"[container.a]\nimage = \"x\"\ncommand = [\"/bin/x\"]\nbridge = \"sp-0123456789\"\naddress = \"10.1.0.2/24\"\n":                   "spawnah's own",
+		"[container.a]\nimage = \"x\"\ncommand = [\"/bin/x\"]\nmacvlan = \"lo\"\naddress = \"10.1.0.2/24\"\n":                             "not an interface name",
 	} {
 		if _, err := Parse(nets+in, t.TempDir()); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: err = %v; want %q", in, err, want)
@@ -106,12 +108,12 @@ func TestContainerNetworks(t *testing.T) {
 }
 
 func TestContainerHostLink(t *testing.T) {
-	_, err := Parse("project = \"lab\"\n[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nbridge = \"br0\"\n"+
+	_, err := Parse("project = \"lab\"\n[container.a]\nimage = \"x\"\ncommand = [\"/bin/x\"]\nbridge = \"br0\"\n"+
 		"address = \"192.168.1.050/24\"\ngateway = \"192.168.1.1\"\n", t.TempDir())
 	if err == nil {
 		t.Fatal("a leading zero is read as an address")
 	}
-	c, err := Parse("project = \"lab\"\n[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nbridge = \"br0\"\n"+
+	c, err := Parse("project = \"lab\"\n[container.a]\nimage = \"x\"\ncommand = [\"/bin/x\"]\nbridge = \"br0\"\n"+
 		"address = \"192.168.1.50/24\"\ngateway = \"192.168.1.1\"\n", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -120,7 +122,7 @@ func TestContainerHostLink(t *testing.T) {
 	if kind, parent := ct.HostLink(); kind != "bridge" || parent != "br0" || ct.HostMAC == "" || ct.MAC != "" {
 		t.Errorf("container = %+v", ct)
 	}
-	c, err = Parse("project = \"lab\"\n[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nipvlan = \"eno1\"\naddress = \"10.1.0.2/24\"\n", t.TempDir())
+	c, err = Parse("project = \"lab\"\n[container.a]\nimage = \"x\"\ncommand = [\"/bin/x\"]\nipvlan = \"eno1\"\naddress = \"10.1.0.2/24\"\n", t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,8 +133,8 @@ func TestContainerHostLink(t *testing.T) {
 
 func TestContainerHostLinkErrors(t *testing.T) {
 	nets := "project = \"lab\"\n[network.lan]\nsubnet = \"10.9.0.0/24\"\n"
-	a := "[container.a]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\n"
-	b := "[container.b]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\n"
+	a := "[container.a]\nimage = \"x\"\ncommand = [\"/bin/x\"]\n"
+	b := "[container.b]\nimage = \"x\"\ncommand = [\"/bin/x\"]\n"
 	for in, want := range map[string]string{
 		a + "networks = [\"lan\"]\ninterface = \"eth0\"\naddress = \"192.168.1.5/24\"\n":                                      "is the name of the container's interface on network lan",
 		a + "macvlan = \"eno1\"\naddress = \"10.9.0.5/24\"\n":                                                                 "overlaps network lan",
@@ -149,7 +151,7 @@ func TestContainerHostLinkErrors(t *testing.T) {
 	}
 	// Two macvlans on one NIC, and interface eth1 beside one network, are fine.
 	ok := a + "macvlan = \"eno1\"\naddress = \"192.168.1.10/24\"\n" + b + "macvlan = \"eno1\"\naddress = \"192.168.1.11/24\"\n" +
-		"[container.c]\nroot = \"/r\"\ncommand = [\"/bin/x\"]\nnetworks = [\"lan\"]\ninterface = \"eth1\"\naddress = \"192.168.2.5/24\"\n"
+		"[container.c]\nimage = \"x\"\ncommand = [\"/bin/x\"]\nnetworks = [\"lan\"]\ninterface = \"eth1\"\naddress = \"192.168.2.5/24\"\n"
 	if _, err := Parse(nets+ok, t.TempDir()); err != nil {
 		t.Errorf("%v", err)
 	}

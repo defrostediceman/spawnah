@@ -77,7 +77,7 @@ From the same operators, once their runners were on spawnah.
 | Acting on some of the VMs | Built. `vm.NAME.labels` and `-l key=value` on every command that works from the spec. Nothing outside the VMs picked out is deleted or changed |
 | When a VM is started again | Built. `vm.NAME.restart`: `on-failure`, `always` or `never` |
 | A VM from a disk built elsewhere | Built. `vm.NAME.disk_from` copies a raw or qcow2 file to be the VM's disk, for VMs moved from libvirt |
-| Containers under `systemd-nspawn` | Built, first cut. `container.NAME` runs one program from a root directory already on the host, on the host's network, with binds mapped and not chowned |
+| Containers under `systemd-nspawn` | Built. `container.NAME` runs an OCI image as podman would, pulled and unpacked by `up`, with its program, environment, directory and user unless the spec says otherwise. Writes go to a throwaway layer, except in binds, which are mapped and not chowned |
 | Containers on the spec's networks | Built. A network namespace per container, made before it starts: a veth on each network's bridge, addressed from the network's DHCP server and held by its firewall as a VM's card is |
 | Containers on the host's networks | Built. One of a veth on the host's bridge, a macvlan, an ipvlan, or a NIC of the host's moved in, with a fixed address |
 | A VM that is only started by hand | Built. `vm.NAME.autostart = false` |
@@ -95,6 +95,8 @@ In scope, not needed yet.
 | Ephemeral VMs sharing one disk instead of a copy each | vmspawn allows it; needs base-disk pruning to know about them first |
 | Container GPUs and seccomp changes | After containers on networks |
 | DHCP on a container's interface on a network of the host's | Needs something to renew the lease for as long as the container runs |
+| Ports published from a container or VM on a `nat` network | Forwards from the host's ports to its address, as `podman run -p` does |
+| An image's `VOLUME`s made for it | Each needs a bind for now |
 | Networks rendered as systemd-networkd files | An alternative to the built-in netlink path, for hosts that already run networkd. Netlink stays the default |
 | Units generated at boot from a spec shipped in the host image | For image-based hosts. A generator cannot build disks, so that work would move into the units |
 

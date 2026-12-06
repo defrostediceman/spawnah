@@ -105,6 +105,15 @@ func DiffReplacing(desired []resource.Resource, existing []host.Existing, replac
 			a = Action{Op: Replace, Desired: d, Existing: e, Changes: append([]string{Asked}, changes(d.SpecJSON(), e.Spec)...)}
 		case d.Kind == resource.KindVM && e.DiskHash != d.DiskHash:
 			a = Action{Op: Replace, Desired: d, Existing: e, Changes: changes(d.SpecJSON(), e.Spec)}
+		case d.Kind == resource.KindContainer && d.ImageDigest != "" && d.ImageDigest != e.ImageDigest:
+			// A container keeps nothing of its own, so a moved tag, or one
+			// whose image was not on record, costs it only a restart onto the
+			// image as it now is.
+			why := "image (" + d.Container.Image + " has moved)"
+			if e.ImageDigest == "" {
+				why = "image (what it runs is not on record)"
+			}
+			a = Action{Op: Update, Desired: d, Existing: e, Changes: append([]string{why}, changes(d.SpecJSON(), e.Spec)...)}
 		case d.ImageDigest != "" && e.ImageDigest != "" && d.ImageDigest != e.ImageDigest:
 			// The name is the same and no longer means the same image.
 			a = Action{Op: Replace, Desired: d, Existing: e,

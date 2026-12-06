@@ -4,19 +4,27 @@
 package resource
 
 import (
+	"fmt"
+	"maps"
 	"math"
+	"slices"
+	"strings"
 
 	"github.com/defrostediceman/spawnah/internal/config"
+	"github.com/defrostediceman/spawnah/internal/hint"
 )
 
 // ctSchema is mixed into every container's Hash, as vmSchema is into VMs'.
-const ctSchema = "3"
+const ctSchema = "4"
 
-// Container is a program run under systemd-nspawn from a root directory on
-// the host. See config.Container for each setting.
+// Container is a program run under systemd-nspawn from an OCI image. See
+// config.Container for each setting.
 type Container struct {
-	Machine      string            `json:"machine"`
-	Root         string            `json:"root"`
+	Machine string `json:"machine"`
+	Image   string `json:"image"`
+	// Unset and empty differ: an empty command drops the image's. Either
+	// is null when unset.
+	Entrypoint   []string          `json:"entrypoint"`
 	Command      []string          `json:"command"`
 	Env          map[string]string `json:"env,omitempty"`
 	Workdir      string            `json:"workdir,omitempty"`
@@ -44,6 +52,79 @@ type Container struct {
 	Isolated bool `json:"isolated,omitempty"`
 	// HostLink is its interface on a network of the host's, if it has one.
 	HostLink *HostLink `json:"host_link,omitempty"`
+
+	// Run is how it is run: the image's settings with the spec's over them.
+	// Only `up` knows it, having unpacked the image, and it is in no hash or
+	// spec: the image's digest stands for it.
+	Run *Run `json:"-"`
+}
+
+// Run is what a container's unit runs.
+type Run struct {
+	// Root is the unpacked image.
+	Root string
+	Argv []string
+	Env  map[string]string
+	Dir  string
+	User string
+}
+
+// ImageConfig is the part of an image's configuration that says how to run
+// it.
+type ImageConfig struct {
+	Env        []string `json:"Env,omitempty"`
+	Entrypoint []string `json:"Entrypoint,omitempty"`
+	Cmd        []string `json:"Cmd,omitempty"`
+	WorkingDir string   `json:"WorkingDir,omitempty"`
+	User       string   `json:"User,omitempty"`
+}
+
+// Resolve is how the container runs from the image unpacked at root, whose
+// configuration is ic: as podman would run it. The spec's entrypoint
+// replaces the image's and drops its command; the spec's command replaces
+// the image's; the spec's environment, directory and user go over the
+// image's. Of the image's user only the name is taken, not a group.
+func (ct *Container) Resolve(root string, ic ImageConfig) (*Run, error) {
+	run := &Run{Root: root, Env: map[string]string{}, Dir: ic.WorkingDir, User: ic.User}
+	for _, kv := range ic.Env {
+		if name, value, ok := strings.Cut(kv, "="); ok && name != "" {
+			run.Env[name] = value
+		}
+	}
+	maps.Copy(run.Env, ct.Env)
+	entry, cmd := ic.Entrypoint, ic.Cmd
+	if ct.Entrypoint != nil {
+		entry, cmd = ct.Entrypoint, nil
+	}
+	if ct.Command != nil {
+		cmd = ct.Command
+	}
+	run.Argv = append(slices.Clone(entry), cmd...)
+	if len(run.Argv) == 0 || run.Argv[0] == "" {
+		return nil, hint.New("the image names no program to run", "give the container a command")
+	}
+	if ct.Workdir != "" {
+		run.Dir = ct.Workdir
+	}
+	if ct.User != "" {
+		run.User = ct.User
+	}
+	run.User, _, _ = strings.Cut(run.User, ":")
+	if run.User == "0" {
+		run.User = "root"
+	}
+	// What the image says goes into a unit file, where a line break would
+	// end the line.
+	all := append(slices.Clone(run.Argv), run.Dir, run.User)
+	for name, value := range run.Env {
+		all = append(all, name, value)
+	}
+	for _, s := range all {
+		if strings.ContainsFunc(s, func(r rune) bool { return r < ' ' || r == 0x7f }) {
+			return nil, fmt.Errorf("the image's configuration has a control character in %q", s)
+		}
+	}
+	return run, nil
 }
 
 // HostLink is a container's interface on a network of the host's: a veth on
@@ -70,7 +151,8 @@ func (ct *Container) Netns() string { return "spawnah-" + ct.Machine }
 func containerResource(c *config.Config, name string, ct config.Container) Resource {
 	spec := &Container{
 		Machine:      MachineName(c.Project, name),
-		Root:         ct.Root,
+		Image:        ct.Image,
+		Entrypoint:   ct.Entrypoint,
 		Command:      ct.Command,
 		Env:          ct.Env,
 		Workdir:      ct.Workdir,
