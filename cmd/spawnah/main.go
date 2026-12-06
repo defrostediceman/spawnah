@@ -421,8 +421,13 @@ func (e env) checkSelector(cfg *config.Config) error {
 			return nil
 		}
 	}
-	return hint.New(fmt.Sprintf("-l %s: no VM of the spec has those labels", strings.Join(e.selector, " -l ")),
-		"the VMs' labels are under vm.NAME.labels in the spec")
+	for _, ct := range cfg.Containers {
+		if ct.Matches(e.selector) {
+			return nil
+		}
+	}
+	return hint.New(fmt.Sprintf("-l %s: no VM or container of the spec has those labels", strings.Join(e.selector, " -l ")),
+		"labels are under vm.NAME.labels and container.NAME.labels in the spec")
 }
 
 // picked reports whether -l, if given, picks out a resource: a VM with all
@@ -432,9 +437,13 @@ func (e env) picked(cfg *config.Config, kind resource.Kind, name string) bool {
 	if len(e.selector) == 0 {
 		return true
 	}
-	if kind == resource.KindVM {
+	switch kind {
+	case resource.KindVM:
 		v, ok := cfg.VMs[name]
 		return ok && v.Matches(e.selector)
+	case resource.KindContainer:
+		ct, ok := cfg.Containers[name]
+		return ok && ct.Matches(e.selector)
 	}
 	for _, vm := range vmNames(cfg) {
 		v := cfg.VMs[vm]
@@ -453,7 +462,7 @@ func (e env) pickedVMs(cfg *config.Config, existing []host.Existing) []host.Exis
 	}
 	var out []host.Existing
 	for _, x := range existing {
-		if x.Kind == resource.KindVM && e.picked(cfg, x.Kind, x.Name) {
+		if x.Kind != resource.KindNetwork && e.picked(cfg, x.Kind, x.Name) {
 			out = append(out, x)
 		}
 	}
@@ -939,6 +948,8 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 		switch {
 		case r.Kind == resource.KindNetwork:
 			row.Subnet = r.Network.Subnet.String()
+		case r.Kind == resource.KindContainer:
+			// On the host's network: the host's address is its own.
 		case st == "active" && r.VM.Network != "":
 			row.MAC = installed[r.Name]
 			row.Address = vmAddress(r, installed[r.Name])

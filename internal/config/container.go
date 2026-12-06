@@ -1,0 +1,185 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
+package config
+
+import (
+	"errors"
+	"fmt"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// Container is a program run under systemd-nspawn from a root directory that
+// is already on the host, such as an OCI image unpacked when the host's own
+// image was built. spawnah neither fetches nor changes the directory.
+type Container struct {
+	// Root is the directory the container runs from. It is mounted
+	// read-only. Load makes the path absolute.
+	Root string `toml:"root"`
+	// Command is the program to run, as a path inside the container, and
+	// its arguments.
+	Command []string `toml:"command"`
+	// Env is added to the program's environment.
+	Env map[string]string `toml:"env"`
+	// Workdir is the directory, inside the container, it starts in.
+	Workdir string `toml:"workdir"`
+	// User is the user, inside the container, it runs as. Unset is root,
+	// which is an unprivileged user on the host. nspawn looks it up with
+	// the container's own getent, so the image must have one.
+	User string `toml:"user"`
+	// Binds are host paths mounted in the container, each
+	// "HOST:CONTAINER" or "HOST:CONTAINER:ro". A writable one is mounted so
+	// that a file the host's user N owns is user N's in the container too:
+	// nothing is chowned.
+	Binds []string `toml:"binds"`
+	// Credentials maps a systemd credential's name to the host file it is
+	// read from at each start, for the program to read from
+	// $CREDENTIALS_DIRECTORY. Load makes the paths absolute.
+	Credentials map[string]string `toml:"credentials"`
+	// Capabilities are added to the ones nspawn gives a container.
+	Capabilities []string `toml:"capabilities"`
+	// Memory is the most the container may use; unset is no limit.
+	Memory Size `toml:"memory"`
+	// CPUs is how many CPUs' time it may use, such as 0.5; unset is no
+	// limit.
+	CPUs float64 `toml:"cpus"`
+	// Restart is when systemd starts it again after it stops by itself:
+	// always (the default for a container), on-failure or never.
+	Restart   string            `toml:"restart"`
+	Autostart *bool             `toml:"autostart"`
+	DependsOn []string          `toml:"depends_on"`
+	Labels    map[string]string `toml:"labels"`
+}
+
+var (
+	userRe = regexp.MustCompile(`^([a-z_][a-z0-9_-]{0,31}|[0-9]{1,10})$`)
+	capRe  = regexp.MustCompile(`^CAP_[A-Z_]{2,40}$`)
+)
+
+// Starts reports whether the container is started at boot and by `up`.
+func (ct *Container) Starts() bool { return ct.Autostart == nil || *ct.Autostart }
+
+// Matches reports whether the container has every one of the labels.
+func (ct *Container) Matches(selector []string) bool { return matches(ct.Labels, selector) }
+
+// plainPath reports whether p is an absolute path that goes on a command
+// line as it is, and in a bind's HOST:CONTAINER form.
+func plainPath(p string) bool {
+	return path.IsAbs(p) && p == path.Clean(p) &&
+		!strings.ContainsFunc(p, func(r rune) bool { return r <= ' ' || r >= 0x7f || strings.ContainsRune(`"'\%$:,`, r) })
+}
+
+// printable reports whether s has nothing a unit file could take for
+// something else: no control character and no newline.
+func printable(s string) bool {
+	return !strings.ContainsFunc(s, func(r rune) bool { return r < ' ' || r == 0x7f })
+}
+
+func (ct *Container) validate(baseDir string) []error {
+	var errs []error
+	if ct.Root == "" {
+		errs = append(errs, errors.New("root is required: the directory the container runs from"))
+	} else {
+		root, err := expandHome(ct.Root)
+		if err == nil && !filepath.IsAbs(root) {
+			root = filepath.Join(baseDir, root)
+		}
+		if err == nil {
+			root, err = filepath.Abs(root)
+		}
+		switch {
+		case err != nil:
+			errs = append(errs, fmt.Errorf("root: %w", err))
+		case !plainPath(root) || root == "/":
+			errs = append(errs, fmt.Errorf("root %q: a directory other than /, in plain characters with no spaces, quotes or colons", root))
+		}
+		ct.Root = root
+	}
+	if len(ct.Command) == 0 {
+		errs = append(errs, errors.New("command is required: the program to run and its arguments"))
+	} else if !path.IsAbs(ct.Command[0]) {
+		errs = append(errs, fmt.Errorf("command %q: the program is a full path inside the container", ct.Command[0]))
+	}
+	for _, arg := range ct.Command {
+		if !printable(arg) {
+			errs = append(errs, fmt.Errorf("command: %q has a control character", arg))
+		}
+	}
+	for _, name := range sortedKeys(ct.Env) {
+		if !envRe.MatchString(name) || !printable(ct.Env[name]) {
+			errs = append(errs, fmt.Errorf("env.%s: a name of letters, digits and \"_\", and a value with no control characters", name))
+		}
+	}
+	if ct.Workdir != "" && !plainPath(ct.Workdir) {
+		errs = append(errs, fmt.Errorf("workdir %q: a full path inside the container", ct.Workdir))
+	}
+	if ct.User != "" && !userRe.MatchString(ct.User) {
+		errs = append(errs, fmt.Errorf("user %q: a user name or number", ct.User))
+	}
+	var targets []string
+	for i, b := range ct.Binds {
+		parts := strings.Split(b, ":")
+		if len(parts) == 3 && parts[2] == "ro" {
+			parts = parts[:2]
+		} else if len(parts) != 2 {
+			errs = append(errs, fmt.Errorf(`binds: %q: want "HOST:CONTAINER" or "HOST:CONTAINER:ro"`, b))
+			continue
+		}
+		host, err := expandHome(parts[0])
+		if err == nil && !filepath.IsAbs(host) {
+			host = filepath.Join(baseDir, host)
+		}
+		if err == nil {
+			host, err = filepath.Abs(host)
+		}
+		if err != nil || !plainPath(host) || !plainPath(parts[1]) {
+			errs = append(errs, fmt.Errorf("binds: %q: both paths in plain characters with no spaces, quotes or colons, the second a full path", b))
+			continue
+		}
+		if parts[1] == "/" || slices.ContainsFunc([]string{"/proc", "/sys", "/dev"}, func(d string) bool {
+			return parts[1] == d || strings.HasPrefix(parts[1], d+"/")
+		}) {
+			errs = append(errs, fmt.Errorf("binds: %q: not onto /, /proc, /sys or /dev, which nspawn sets up itself", b))
+			continue
+		}
+		if slices.Contains(targets, parts[1]) {
+			errs = append(errs, fmt.Errorf("binds: %s is mounted on twice", parts[1]))
+		}
+		targets = append(targets, parts[1])
+		ct.Binds[i] = host + ":" + strings.Join(parts[1:], ":")
+		if strings.HasSuffix(b, ":ro") {
+			ct.Binds[i] += ":ro"
+		}
+	}
+	for name, entry := range ct.Credentials {
+		p, err := resolveCredential(name, entry, baseDir)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("credentials: %w", err))
+			continue
+		}
+		ct.Credentials[name] = p
+	}
+	for _, c := range ct.Capabilities {
+		if !capRe.MatchString(c) {
+			errs = append(errs, fmt.Errorf("capabilities: %q: a name such as CAP_NET_RAW", c))
+		}
+	}
+	if ct.Memory != 0 && ct.Memory < 16*MiB {
+		errs = append(errs, fmt.Errorf("memory %s: at least 16M", ct.Memory))
+	}
+	if ct.CPUs < 0 || ct.CPUs > 1024 || ct.CPUs != 0 && ct.CPUs < 0.01 {
+		errs = append(errs, fmt.Errorf("cpus %v: from 0.01 up", ct.CPUs))
+	}
+	switch ct.Restart {
+	case "", "always":
+		ct.Restart = ""
+	case "on-failure", "never":
+	default:
+		errs = append(errs, fmt.Errorf("restart %q: want always, on-failure or never", ct.Restart))
+	}
+	return append(errs, labelErrors(ct.Labels)...)
+}

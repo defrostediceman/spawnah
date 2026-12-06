@@ -310,8 +310,8 @@ func TestDependsOn(t *testing.T) {
 		t.Errorf("depends_on = %v, %v", c.VMs["a"].DependsOn, err)
 	}
 	for name, tc := range map[string]struct{ a, b, c, want string }{
-		"itself":  {`"a"`, ``, ``, "vm.a: depends_on names the VM itself"},
-		"unknown": {`"d"`, ``, ``, `vm.a: depends_on "d": the spec has no VM of that name`},
+		"itself":  {`"a"`, ``, ``, "vm.a: depends_on names itself"},
+		"unknown": {`"d"`, ``, ``, `vm.a: depends_on "d": the spec has no VM or container of that name`},
 		"twice":   {`"b","b"`, ``, ``, `vm.a: depends_on names "b" twice`},
 		"a pair":  {`"b"`, `"a"`, ``, "depends_on: a -> b -> a wait for each other"},
 		"a ring":  {``, `"c"`, `"b"`, "depends_on: b -> c -> b wait for each other"},
