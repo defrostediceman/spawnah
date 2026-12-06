@@ -87,7 +87,7 @@ In scope, not needed yet.
 
 | Item | Note |
 |---|---|
-| DHCP classless static routes | A VM has one network card, and a network with a way out already gives it a default route through the host, so there is nothing yet for such a route to add |
+| DHCP classless static routes | A network with a way out already gives a VM a default route through the host, so there is nothing yet for such a route to add |
 | Reattaching a VM when the host's bridge is made again | Binding the VM's unit to the bridge's device unit would restart it; untested |
 | A limit on how much an ephemeral VM may write | Its throwaway layer grows with the guest's writes, up to the disk's size |
 | Ephemeral VMs sharing one disk instead of a copy each | vmspawn allows it; needs base-disk pruning to know about them first |
@@ -103,3 +103,4 @@ In scope, not needed yet.
 | Snapshots, export to other formats | Not part of making a host match a spec |
 | A libvirt backend | Not planned. spawnah replaces libvirt on a host; it does not drive it. To be looked at again if a UI becomes a requirement |
 | Imperative commands beside the spec | Two ways to change a host means two things to keep correct |
+| A rootless mode | Disks can be built without root (bcvk does it in a VM), but bridges, firewall rules, taps and system units cannot. A user's spawnah would support only part of the spec, so spawnah runs as root only |

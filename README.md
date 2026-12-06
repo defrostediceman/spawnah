@@ -803,6 +803,10 @@ disk      = "40G"
 
 ## Requirements
 
+spawnah runs as root only. It installs system units, builds disks, and makes
+bridges, firewall rules and taps, and a VM runs as a system service. There is
+no rootless mode.
+
 - systemd with `systemd-vmspawn`, and the QEMU, UEFI firmware and `swtpm` it runs
 - KVM
 - podman, to pull images and run `bootc install`; its `pull` must have `--policy` (6.1 is what is tested)
@@ -816,7 +820,7 @@ root can write, such as `/usr/local/bin`: its units call back into it as root.
 
 ## Limits
 
-- A VM joins at most one network.
+- A VM joins at most four of the spec's networks and one bridge of the host's.
 - For a VM with a network card, the project and VM names together are at most 11
   characters.
 - IPv4 only. IPv6 is turned off on spawnah's bridges. A bridge of the host's
