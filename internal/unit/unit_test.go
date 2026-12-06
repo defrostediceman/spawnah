@@ -262,6 +262,64 @@ func TestSeveralCardsUnit(t *testing.T) {
 	}
 }
 
+func TestContainerUnit(t *testing.T) {
+	c, err := config.Parse(`project = "lab"
+[vm.web]
+image = "os:1"
+depends_on = ["mqtt"]
+[container.mqtt]
+root = "/srv/roots/mqtt"
+command = ["/usr/sbin/mosquitto", "-c", "/etc/m.conf"]
+binds = ["/etc/m.conf:/etc/m.conf:ro", "/var/lib/mqtt:/data"]
+env = { GREETING = "hello world" }
+workdir = "/data"
+user = "mqtt"
+capabilities = ["CAP_NET_RAW", "CAP_NET_ADMIN"]
+memory = "256M"
+cpus = 0.5
+restart = "on-failure"
+[container.mqtt.credentials]
+token = "/etc/spawnah/token.cred"
+plain = "/etc/spawnah/plain"
+`, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs := resource.FromConfig(c)
+	// The container first: the VM depends on it.
+	if len(rs) != 2 || rs[0].ID() != "container.mqtt" || rs[1].ID() != "vm.web" {
+		t.Fatalf("resources = %v, %v", rs[0].ID(), rs[1].ID())
+	}
+	f := Render(rs[0], opts(t))
+	if !strings.HasSuffix(f.Path, "/spawnah-lab-ct-mqtt.service") {
+		t.Errorf("path = %s", f.Path)
+	}
+	wantAll(t, "container", f.Content,
+		"After=network-online.target\nWants=network-online.target\n",
+		"Type=notify\nDelegate=yes\nKillMode=mixed\n",
+		"LoadCredentialEncrypted=token:/etc/spawnah/token.cred\n",
+		"MemoryMax=268435456\nCPUQuota=50%\n",
+		"ExecStart=/usr/bin/systemd-nspawn --quiet --keep-unit --machine=lab-mqtt --directory=/srv/roots/mqtt --read-only "+
+			"--private-users=pick --private-users-ownership=map --as-pid2 --kill-signal=SIGRTMIN+3 --resolv-conf=bind-host "+
+			"--uid=mqtt --chdir=/data \"--setenv=GREETING=hello world\" --bind-ro=/etc/m.conf:/etc/m.conf --bind=/var/lib/mqtt:/data:idmap "+
+			"--capability=CAP_NET_RAW,CAP_NET_ADMIN --load-credential=plain:/etc/spawnah/plain --load-credential=token:%d/token "+
+			"-- /usr/sbin/mosquitto -c /etc/m.conf\n",
+		"Restart=on-failure\nRestartSec=1\nRestartSteps=10\nRestartMaxDelaySec=300\n",
+		"Kind=ct\nName=mqtt\n")
+	// A VM that depends on a container is ordered after its unit.
+	wantAll(t, "vm", Render(rs[1], opts(t)).Content, "After=spawnah-lab-ct-mqtt.service\n")
+	// A name that changes kind is a change to what depends on it.
+	c2, err := config.Parse("project = \"lab\"\n[vm.web]\nimage = \"os:1\"\ndepends_on = [\"mqtt\"]\n[vm.mqtt]\nimage = \"os:1\"\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range resource.FromConfig(c2) {
+		if r.Name == "web" && r.Hash == rs[1].Hash {
+			t.Error("web keeps its hash when what it depends on becomes a VM")
+		}
+	}
+}
+
 // Every unit must be readable back by discovery.
 func TestMetadataRoundTrip(t *testing.T) {
 	rs, o := resources(t), opts(t)

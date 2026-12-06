@@ -48,6 +48,8 @@ type Kind string
 const (
 	KindNetwork Kind = "net"
 	KindVM      Kind = "vm"
+	// KindContainer is a program run under systemd-nspawn.
+	KindContainer Kind = "ct"
 )
 
 type Resource struct {
@@ -68,8 +70,9 @@ type Resource struct {
 	// hash: it is a record of what was done, not part of what is asked for.
 	Base string
 
-	Network *Network
-	VM      *VM
+	Network   *Network
+	VM        *VM
+	Container *Container
 }
 
 type Network struct {
@@ -97,8 +100,14 @@ type VM struct {
 	Restart string `json:"restart,omitempty"`
 	// Manual is a VM that is not started at boot or by `up`.
 	Manual bool `json:"manual,omitempty"`
-	// DependsOn names the VMs whose units are started before this one's.
+	// DependsOn names the VMs and containers whose units are started before
+	// this one's, and After is their units' names.
 	DependsOn []string `json:"depends_on,omitempty"`
+	// DependsOnContainers are those of DependsOn that are containers, so
+	// that one becoming a VM of the same name, or the other way, rewrites
+	// the unit. Omitted when there are none, so VMs keep their hash.
+	DependsOnContainers []string `json:"depends_on_containers,omitempty"`
+	After               []string `json:"-"`
 	// HostBridge is a bridge the host owns that the VM joins instead of one
 	// of the spec's networks.
 	HostBridge string `json:"host_bridge,omitempty"`
@@ -184,8 +193,11 @@ type Install struct {
 // ID is how a resource is addressed in plans, such as "vm.web".
 func (r Resource) ID() string {
 	kind := "network"
-	if r.Kind == KindVM {
+	switch r.Kind {
+	case KindVM:
 		kind = "vm"
+	case KindContainer:
+		kind = "container"
 	}
 	return kind + "." + r.Name
 }
@@ -194,8 +206,11 @@ func (r Resource) ID() string {
 // later plan can say which settings differ.
 func (r Resource) SpecJSON() string {
 	var v any = r.VM
-	if r.Kind == KindNetwork {
+	switch r.Kind {
+	case KindNetwork:
 		v = r.Network
+	case KindContainer:
+		v = r.Container
 	}
 	data, err := json.Marshal(v)
 	if err != nil {
@@ -300,25 +315,38 @@ func FromConfig(c *config.Config) []Resource {
 			Hash: hash(netSchema, spec), Network: spec,
 		})
 	}
-	for _, name := range startOrder(c.VMs) {
+	deps := map[string][]string{}
+	for name, v := range c.VMs {
+		deps[name] = v.DependsOn
+	}
+	for name, ct := range c.Containers {
+		deps[name] = ct.DependsOn
+	}
+	for _, name := range startOrder(deps) {
+		if ct, ok := c.Containers[name]; ok {
+			out = append(out, containerResource(c, name, ct))
+			continue
+		}
 		v := c.VMs[name]
 		spec := &VM{
-			DependsOn:         v.DependsOn,
-			Manual:            !v.Starts(),
-			Restart:           v.Restart,
-			Machine:           MachineName(c.Project, name),
-			Image:             v.Image,
-			DiskFrom:          v.DiskFrom,
-			CPUs:              v.CPUs,
-			Memory:            uint64(v.Memory),
-			Disk:              uint64(v.Disk),
-			TPM:               v.TPM,
-			SecureBoot:        v.SecureBoot,
-			SecureBootVars:    v.SecureBootVars,
-			SecureBootVarsSum: v.SecureBootVarsSum,
-			Firmware:          v.Firmware,
-			Hostname:          v.Inject.Hostname,
-			RootSSHKeys:       v.Inject.RootSSHKeys,
+			DependsOn:           v.DependsOn,
+			After:               afterUnits(c, v.DependsOn),
+			DependsOnContainers: containersOf(c, v.DependsOn),
+			Manual:              !v.Starts(),
+			Restart:             v.Restart,
+			Machine:             MachineName(c.Project, name),
+			Image:               v.Image,
+			DiskFrom:            v.DiskFrom,
+			CPUs:                v.CPUs,
+			Memory:              uint64(v.Memory),
+			Disk:                uint64(v.Disk),
+			TPM:                 v.TPM,
+			SecureBoot:          v.SecureBoot,
+			SecureBootVars:      v.SecureBootVars,
+			SecureBootVarsSum:   v.SecureBootVarsSum,
+			Firmware:            v.Firmware,
+			Hostname:            v.Inject.Hostname,
+			RootSSHKeys:         v.Inject.RootSSHKeys,
 
 			ConsoleAutologin:   v.Inject.ConsoleAutologin,
 			RebootOnPanic:      v.Inject.RebootOnPanic,
@@ -371,10 +399,34 @@ func FromConfig(c *config.Config) []Resource {
 	return out
 }
 
-// startOrder is the VMs' names with each after the ones it depends on, and
-// by name where that leaves a choice. The spec has no VMs that wait for each
-// other: config refuses them.
-func startOrder(vms map[string]config.VM) []string {
+// containersOf are those of the names that are containers.
+func containersOf(c *config.Config, names []string) []string {
+	var out []string
+	for _, n := range names {
+		if _, ok := c.Containers[n]; ok {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// afterUnits are the units of the VMs and containers named.
+func afterUnits(c *config.Config, names []string) []string {
+	var out []string
+	for _, n := range names {
+		kind := KindVM
+		if _, ok := c.Containers[n]; ok {
+			kind = KindContainer
+		}
+		out = append(out, UnitName(c.Project, kind, n))
+	}
+	return out
+}
+
+// startOrder is the names, of VMs and containers, with each after the ones
+// it depends on, and by name where that leaves a choice. The spec has none
+// that wait for each other: config refuses them.
+func startOrder(deps map[string][]string) []string {
 	var out []string
 	placed := map[string]bool{}
 	var place func(name string)
@@ -383,16 +435,16 @@ func startOrder(vms map[string]config.VM) []string {
 			return
 		}
 		placed[name] = true
-		deps := slices.Clone(vms[name].DependsOn)
-		sort.Strings(deps)
-		for _, dep := range deps {
-			if _, ok := vms[dep]; ok {
+		before := slices.Clone(deps[name])
+		sort.Strings(before)
+		for _, dep := range before {
+			if _, ok := deps[dep]; ok {
 				place(dep)
 			}
 		}
 		out = append(out, name)
 	}
-	for _, name := range sortedKeys(vms) {
+	for _, name := range sortedKeys(deps) {
 		place(name)
 	}
 	return out

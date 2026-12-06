@@ -166,7 +166,7 @@ func readUnit(path string) (Existing, error) {
 	// The names are used to build paths that get removed, so they must be
 	// the ones the unit's own file name was made from.
 	named := e.Project != "" && e.Name != "" && filepath.Base(path) == resource.UnitName(e.Project, e.Kind, e.Name)
-	if !named || (e.Kind != resource.KindNetwork && e.Kind != resource.KindVM) {
+	if !named || (e.Kind != resource.KindNetwork && e.Kind != resource.KindVM && e.Kind != resource.KindContainer) {
 		return Existing{}, hint.New(
 			fmt.Sprintf("%s: its [%s] section is missing, incomplete or names another unit, so spawnah did not create it", path, Section),
 			"spawnah owns the unit names spawnah-<project>-*; move this file out of the way")

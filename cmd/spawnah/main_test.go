@@ -1239,7 +1239,7 @@ func TestLabelSelector(t *testing.T) {
 		want string
 	}{
 		{[]string{"plan", "-l", "role"}, `-l "role": not a label`},
-		{[]string{"plan", "-l", "role=nope"}, "no VM of the spec has those labels"},
+		{[]string{"plan", "-l", "role=nope"}, "no VM or container of the spec has those labels"},
 		{[]string{"plan", "-l", "role=ci", "--replace", "web"}, "--replace web: the VM is not one that -l picks out"},
 	} {
 		if code, out := runIt(tc.args...); code != exitError || !strings.Contains(out, tc.want) {

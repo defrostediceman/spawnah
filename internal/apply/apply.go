@@ -76,6 +76,15 @@ func (a *Applier) Apply(ctx context.Context, actions []plan.Action) error {
 	// What can be found wrong beforehand is, for every action, before the
 	// first of them stops or removes anything.
 	for _, act := range actions {
+		if act.Desired != nil && act.Desired.Kind == resource.KindContainer {
+			if err := checkContainer(act.Desired.Container); err != nil {
+				return fmt.Errorf("%s: %w", act.ID(), err)
+			}
+			if err := a.checkEncrypted(ctx, &resource.VM{Credentials: act.Desired.Container.Credentials}); err != nil {
+				return fmt.Errorf("%s: %w", act.ID(), err)
+			}
+			continue
+		}
 		if act.Desired == nil || act.Desired.Kind != resource.KindVM {
 			continue
 		}
@@ -130,7 +139,7 @@ func (a *Applier) Apply(ctx context.Context, actions []plan.Action) error {
 			first = err
 		}
 		failed = append(failed, act.ID())
-		if act.Kind() != resource.KindVM || act.Op == plan.Delete || ctx.Err() != nil {
+		if act.Kind() == resource.KindNetwork || act.Op == plan.Delete || ctx.Err() != nil {
 			break
 		}
 		if act.ID() != actions[len(actions)-1].ID() {
@@ -277,7 +286,7 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 	if err := a.fresh(r); err != nil {
 		return err
 	}
-	if r.Kind == resource.KindVM && r.VM.Manual {
+	if r.Kind == resource.KindVM && r.VM.Manual || r.Kind == resource.KindContainer && r.Container.Manual {
 		// Kept from boot, and running again only if it was running.
 		if err := a.Systemd.Disable(ctx, r.UnitName()); err != nil {
 			return err
@@ -341,6 +350,37 @@ func (a *Applier) start(ctx context.Context, name string, restart bool) error {
 		err = a.Systemd.Start(ctx, name)
 	}
 	return hint.Wrap(err, "see why with: journalctl -e -u %s", name)
+}
+
+// checkContainer finds what a container needs on the host: its root, the
+// host's side of each bind and its credential files. nspawn would not start
+// without one, which is better said here than found in the journal.
+func checkContainer(ct *resource.Container) error {
+	if info, err := os.Stat(ct.Root); err != nil || !info.IsDir() {
+		return hint.New(fmt.Sprintf("root %s is not a directory that is there", ct.Root),
+			"unpack the container's image there first; spawnah does not fetch it")
+	}
+	// nspawn looks the user up inside the container with its getent, a
+	// number included, and does not start without one.
+	if ct.User != "" {
+		found := false
+		for _, dir := range []string{"usr/bin", "bin", "usr/sbin", "sbin"} {
+			if _, err := os.Stat(filepath.Join(ct.Root, dir, "getent")); err == nil {
+				found = true
+			}
+		}
+		if !found {
+			return hint.New(fmt.Sprintf("user %s: the root has no getent, which nspawn needs to look a user up", ct.User),
+				"leave user out: root in the container is an unprivileged user on the host; or have the program change user itself")
+		}
+	}
+	for _, b := range ct.Binds {
+		host, _, _ := strings.Cut(b, ":")
+		if _, err := os.Stat(host); err != nil {
+			return hint.New(fmt.Sprintf("binds: %s is not there", host), "create it, owned by the user the program runs as in the container")
+		}
+	}
+	return checkCredentials(&resource.VM{Credentials: ct.Credentials})
 }
 
 // checkCredentials finds the spec's credential files. vmspawn reads them at
@@ -630,14 +670,18 @@ func (a *Applier) remove(ctx context.Context, e host.Existing) error {
 	}
 	// The unit goes last: while it exists the resource is still found, so a
 	// removal that fails part-way is finished by the next run.
-	if e.Kind == resource.KindVM {
+	switch e.Kind {
+	case resource.KindContainer:
+		// A container owns nothing but its unit: its root and its binds
+		// are the host's.
+	case resource.KindVM:
 		if err := os.RemoveAll(a.path(resource.VMDir(e.Project, e.Name))); err != nil {
 			return err
 		}
 		if err := a.removeData(e.Project, e.Name); err != nil {
 			return err
 		}
-	} else {
+	default:
 		// The daemon removes its bridge and rules when stopped; this covers
 		// one that was killed instead.
 		if err := a.NetDown(resource.BridgeName(e.Project, e.Name)); err != nil {

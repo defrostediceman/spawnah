@@ -41,9 +41,12 @@ func (o Options) unitDir() string {
 // the record of the resource that discovery reads back.
 func Render(r resource.Resource, o Options) File {
 	var content string
-	if r.Kind == resource.KindNetwork {
+	switch r.Kind {
+	case resource.KindNetwork:
 		content = networkService(r, o)
-	} else {
+	case resource.KindContainer:
+		content = containerService(r, o)
+	default:
 		content = vmService(r, o)
 	}
 	// The record ends with a sum of the rest, so that a unit changed by
@@ -187,8 +190,8 @@ func vmService(r resource.Resource, o Options) string {
 	// from starting, though they wait for as long as its start takes. It is
 	// the units that are ordered, at boot and at shutdown; when the guest
 	// inside is ready is not known here.
-	for _, dep := range v.DependsOn {
-		deps += "After=" + resource.UnitName(r.Project, resource.KindVM, dep) + "\n"
+	for _, after := range v.After {
+		deps += "After=" + after + "\n"
 	}
 	// The first card's last: for a VM whose starts are slowed it is the one
 	// that says the VM is attached.

@@ -1,7 +1,7 @@
 # spawnah
 
-Declarative virtual machines and virtual networks on Linux, built on
-`systemd-vmspawn`.
+Declarative virtual machines, containers and virtual networks on Linux,
+built on `systemd-vmspawn` and `systemd-nspawn`.
 
 Describe VMs and networks in one TOML file; `spawnah` makes the host match it.
 There is no state file: everything spawnah creates is a systemd unit that
@@ -704,6 +704,51 @@ away with an ephemeral VM's root.
   `/var/lib/storage` is not mounted, and an empty disk made in its place
   would be formatted and used by the guest.
 - The disk is the file `/var/lib/storage/spawnah-PROJECT-NAME.volume`.
+
+## Containers
+
+A container runs one program under `systemd-nspawn`, from a root directory
+that is already on the host, such as an OCI image unpacked when the host's
+own image was built. spawnah neither fetches nor changes it.
+
+```toml
+[container.mqtt]
+root    = "/usr/share/homelab/oci/mosquitto"
+command = ["/usr/sbin/mosquitto", "-c", "/mosquitto/config/mosquitto.conf"]
+binds   = ["/etc/homelab/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro",
+           "/var/lib/mqtt:/mosquitto/data"]
+memory  = "256M"
+cpus    = 0.5
+```
+
+| Key | Default | |
+|---|---|---|
+| `container.NAME.root` | required | The directory it runs from, mounted read-only |
+| `container.NAME.command` | required | The program, as a full path inside the container, and its arguments |
+| `container.NAME.env` | none | Added to its environment |
+| `container.NAME.workdir` | `/` | Where it starts, inside the container |
+| `container.NAME.user` | root | Who it runs as, inside the container. nspawn looks the user up with the image's own `getent`, which many small images lack: `up` refuses one with none |
+| `container.NAME.binds` | none | `HOST:CONTAINER` or `HOST:CONTAINER:ro` |
+| `container.NAME.credentials` | none | Credential name to host file, read at each start, for the program to read from `$CREDENTIALS_DIRECTORY`. A file ending in `.cred` is decrypted with `systemd-creds` first |
+| `container.NAME.capabilities` | none | Added to nspawn's own set, such as `CAP_NET_RAW` |
+| `container.NAME.memory` | no limit | At least 16M |
+| `container.NAME.cpus` | no limit | CPU time, such as `0.5` |
+| `container.NAME.restart` | `always` | `always`, `on-failure` or `never`. Restarts come after 1 second at first and slow down to one every 5 minutes for as long as it keeps stopping |
+| `container.NAME.autostart`, `depends_on`, `labels` | | As for a VM. `depends_on` may name VMs and containers, and they theirs |
+
+- It shares the host's network: what it listens on, the host listens on.
+- Its users are its own, mapped onto an unprivileged range of the host's,
+  root included, without a file of the root directory being changed.
+- A writable bind is mapped the same way, so a host file of user N is user
+  N's inside. Give the host's side to the user the program runs as in the
+  container, with tmpfiles.d for instance: spawnah chowns nothing.
+- nspawn's small init is PID 1 and the program PID 2, so that stopping the
+  unit stops the program with SIGTERM, as for any service, and waits for it.
+- A container owns nothing but its unit: `destroy` leaves its root and its
+  binds as they are. Changing a setting restarts it.
+- A VM and a container may not have the same name: both are machines.
+- Not yet: networks of the spec's own, devices such as GPUs, seccomp
+  changes.
 
 ## Disks from elsewhere
 
