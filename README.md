@@ -20,6 +20,7 @@ spawnah up      -f examples/lab.toml   # make the host match the spec
 spawnah refresh -f examples/lab.toml   # only: new disks for ephemeral VMs whose image has moved
 spawnah status  -f examples/lab.toml   # state and addresses
 spawnah console -f examples/lab.toml web   # the VM's console
+spawnah exec    -f spawnah.toml caddy      # a shell in a container; or a command after its name
 spawnah check                          # does this host have what spawnah needs?
 spawnah images                         # the disks kept for making VMs; "images prune" and "images rm" remove them
 spawnah down    -f examples/lab.toml   # stop everything, keep disks
@@ -777,6 +778,14 @@ memory   = "256M"
   container, with tmpfiles.d for instance: spawnah chowns nothing.
 - nspawn's small init is PID 1 and the program PID 2, so that stopping the
   unit stops the program with SIGTERM, as for any service, and waits for it.
+- `sudo spawnah exec NAME` runs a shell in the running container, and
+  `sudo spawnah exec NAME COMMAND ARG...` a command, as `podman exec` does:
+  in its namespaces and its cgroup, so its memory limit holds and a stop
+  ends it, as the user its program runs as, in the program's directory and
+  with its environment. `-u root`, or `-u 1000` or `-u 1000:1000`, runs it as
+  another user. It ends with the command's exit status. A shell needs the
+  image to have `/bin/sh`; a distroless one has none, but any program it has
+  runs.
 - `destroy` leaves its binds as they are, and removes the unpacked image
   once no container runs from it. Changing a setting restarts it.
 - A VM and a container may not have the same name: both are machines.
