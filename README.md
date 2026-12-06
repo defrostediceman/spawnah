@@ -108,9 +108,6 @@ A guest whose kernel panics normally halts, and the VM then stays running and
 unreachable. `reboot_on_panic = true` under `[vm.NAME.inject]` makes the guest
 reboot ten seconds after a panic instead.
 
-A guest has the host's own CPU model, with its virtualization extensions, and
-`/dev/kvm` where the host's KVM allows nesting: a VM can run VMs.
-
 ## Spec
 
 [`examples/lab.toml`](examples/lab.toml) is an example. Every key:
@@ -443,16 +440,14 @@ must not see what the last one left: a CI runner, for instance.
 - A guest that powers itself off is started again, with a new root.
   `spawnah down` and `systemctl stop` stop it and it stays stopped.
 - A reboot inside the guest keeps what was written: only a power-off, or a
-  stop from the host, gives a new root. That goes for a reset by the guest's
-  watchdog too: the guest has the machine's own (`iTCO_wdt`, which resets it)
-  if it sets `RuntimeWatchdogSec`, and comes back with the root, and the
-  credentials, it had.
+  stop from the host, gives a new root.
 - `max_uptime = "7h"` has the host stop a VM that has run that long from one
-  start, as `systemctl stop` would, and start it again with a new root. It is
-  for a guest that is stuck where nothing inside it can tell: one that never
-  finished booting, or hangs outside its kernel. Set it longer than the
-  longest job. The journal says "Service reached runtime time limit" under
-  the VM's unit, and `status` counts the restart.
+  start, as `systemctl stop` would, and start it again with a new root. A data
+  disk is kept, as at any stop. It is for a guest that is stuck where nothing
+  inside it can tell: one that never finished booting, or hangs outside its
+  kernel. Set it longer than the longest job. The journal says "Service
+  reached runtime time limit" under the VM's unit, and `status` counts the
+  restart.
 - The TPM's state and the firmware's variables are kept across starts, until
   the VM moves to a new image (below). Credentials are passed in again at
   each start.

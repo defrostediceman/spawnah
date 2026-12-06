@@ -14,7 +14,7 @@ type Duration time.Duration
 
 func (d *Duration) UnmarshalText(b []byte) error {
 	v, err := time.ParseDuration(string(b))
-	if err != nil || v < 0 || v%time.Second != 0 {
+	if err != nil || v <= 0 || v%time.Second != 0 {
 		return fmt.Errorf("invalid time %q: want whole hours, minutes or seconds, such as 7h or 90m", string(b))
 	}
 	*d = Duration(v)

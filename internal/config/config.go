@@ -354,7 +354,7 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 	switch {
 	case v.MaxUptime == 0:
 	case !v.Ephemeral:
-		errs = append(errs, errors.New("max_uptime: is for a VM with ephemeral = true, which loses nothing by being stopped"))
+		errs = append(errs, errors.New("max_uptime: is for a VM with ephemeral = true, whose root is thrown away at every stop anyway"))
 	case v.MaxUptime < Duration(time.Minute):
 		errs = append(errs, fmt.Errorf("max_uptime %s: must be at least 1m", v.MaxUptime))
 	}

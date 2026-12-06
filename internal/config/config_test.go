@@ -97,6 +97,7 @@ func TestParseErrors(t *testing.T) {
 		"long ephemeral":        {`project="buildfarm2026"` + "\n[vm.runner-almalinux-10-x86]\nimage=\"x\"\nephemeral=true", "an ephemeral VM allows 32"},
 		"uptime, not ephemeral": {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nmax_uptime=\"7h\"", "ephemeral = true"},
 		"short uptime":          {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nephemeral=true\nmax_uptime=\"30s\"", "at least 1m"},
+		"no uptime":             {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nephemeral=true\nmax_uptime=\"0s\"", "invalid time"},
 		"bad uptime":            {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nephemeral=true\nmax_uptime=\"soon\"", "invalid time"},
 		"small data":            {`project="lab"` + "\n[vm.a]\nimage=\"x\"\ndata=\"1M\"", "at least 64M"},
 		"ragged data":           {`project="lab"` + "\n[vm.a]\nimage=\"x\"\ndata=\"67108865\"", "512-byte sectors"},
