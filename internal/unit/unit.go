@@ -172,7 +172,13 @@ func vmService(r resource.Resource, o Options) string {
 	// commands that follow, and the ones that attach and stop the VM, each
 	// say what they know of it.
 	note := resource.TroubleFile(r.Project, r.Name)
-	if len(v.CredentialCommands) > 0 {
+	// A VM whose guest reports when it is in working order keeps the same
+	// note, and is slowed by it the same way.
+	slowed := len(v.CredentialCommands) > 0 || v.HealthyStatus != ""
+	if v.HealthyStatus != "" {
+		run = append(run, "--healthy", v.HealthyStatus)
+	}
+	if slowed {
 		rundir := filepath.Dir(console.SocketPath(v.Machine))
 		mac += "ExecStartPre=" + quoteArgs(o.Bin, "internal", "cred-wait", "--state", note) + "\n"
 		run = append(run, "--trouble", note, "--stopping", filepath.Join(rundir, "stopping"))
@@ -210,7 +216,7 @@ func vmService(r resource.Resource, o Options) string {
 	// commands that long. The restart itself is not immediate either, so
 	// the first minute of trouble is a try every few seconds and not a busy
 	// loop.
-	if len(v.CredentialCommands) > 0 {
+	if slowed {
 		restart += "\nRestartSec=5\nTimeoutStartSec=400"
 	}
 

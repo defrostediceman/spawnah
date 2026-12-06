@@ -218,6 +218,16 @@ func TestEphemeralVMUnit(t *testing.T) {
 	}
 	wantAll(t, "max_uptime", Render(resource.FromConfig(c)[0], opts(t)).Content, "Restart=always\nRuntimeMaxSec=25200\n")
 
+	c, err = config.Parse("project = \"lab\"\n[vm.job]\nimage = \"x\"\nephemeral = true\nhealthy_status = \"runner registered\"\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAll(t, "healthy_status", Render(resource.FromConfig(c)[0], opts(t)).Content,
+		"ExecStartPre=/usr/local/bin/spawnah internal cred-wait --state /var/lib/spawnah/lab/vms/job/trouble.json\n",
+		` --next /var/lib/spawnah/lab/vms/job/disk.next --healthy "runner registered" --trouble /var/lib/spawnah/lab/vms/job/trouble.json --stopping /run/spawnah/lab-job/stopping -- `,
+		" --mark /run/spawnah/lab-job/stopping\n",
+		"Restart=always\nRestartSec=5\nTimeoutStartSec=400\n")
+
 	plain := Render(resources(t)["vm.solo"], opts(t)).Content
 	for _, absent := range []string{"--ephemeral", "console --runtime", "Restart=always"} {
 		if strings.Contains(plain, absent) {

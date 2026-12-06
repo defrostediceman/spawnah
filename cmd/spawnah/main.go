@@ -715,7 +715,10 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 			// systemd says, above. A note is only news while the VM is
 			// down and still being tried.
 			if t, ok := readTrouble(resource.TroubleFile(r.Project, r.Name)); ok && r.Kind == resource.KindVM &&
-				!t.Since.IsZero() && st != "active" && st != "inactive" && time.Since(t.Last) < staleTrouble {
+				!t.Since.IsZero() && st != "inactive" &&
+				// A VM held to its guest's report is in trouble while it
+				// runs too, for as long as the guest has not said it is well.
+				(st == "active" && r.VM.HealthyStatus != "" || st != "active" && time.Since(t.Last) < staleTrouble) {
 				said = []string{fmt.Sprintf("%s has been in trouble since %s (%s); it is tried again, more slowly the longer this lasts",
 					r.ID(), t.Since.Local().Format("2006-01-02 15:04:05"), t.Error)}
 			}
