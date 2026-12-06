@@ -46,7 +46,9 @@ func Render(r resource.Resource, o Options) File {
 	} else {
 		content = vmService(r, o)
 	}
-	return File{Path: Path(r.Project, r.Kind, r.Name, o), Content: content}
+	// The record ends with a sum of the rest, so that a unit changed by
+	// hand since can be told from the one spawnah wrote.
+	return File{Path: Path(r.Project, r.Kind, r.Name, o), Content: content + "Sum=" + host.Sum(content) + "\n"}
 }
 
 // Path is where a resource's unit lives.

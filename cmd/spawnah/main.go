@@ -83,6 +83,8 @@ type state interface {
 	apply.Systemd
 	// State is the unit's ActiveState, such as "active", "inactive" or "failed".
 	State(ctx context.Context, unit string) string
+	// Disabled is whether the unit has been kept from starting at boot.
+	Disabled(ctx context.Context, unit string) bool
 	// Health is how often systemd has restarted the unit since it was last
 	// started by `up` or by hand (-1 if it does not say), and the
 	// credential commands whose last run failed.
@@ -302,6 +304,7 @@ func discover(ctx context.Context, e env, project string) ([]host.Existing, erro
 	}
 	for i := range existing {
 		existing[i].Active = e.systemd.State(ctx, existing[i].UnitName()) == "active"
+		existing[i].Disabled = e.systemd.Disabled(ctx, existing[i].UnitName())
 	}
 	return existing, nil
 }
