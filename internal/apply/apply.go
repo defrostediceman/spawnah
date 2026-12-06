@@ -190,8 +190,8 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 		}
 		// A VM that is running changes over when it next starts by itself.
 		// One that is not is started, as a plan with nothing else in it for
-		// the VM would have started it.
-		if act.Existing.Active {
+		// the VM would have started it, unless it is one started by hand.
+		if act.Existing.Active || act.Desired.VM.Manual {
 			return nil
 		}
 		if err := a.fresh(*act.Desired); err != nil {
@@ -269,6 +269,16 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 	}
 	if err := a.fresh(r); err != nil {
 		return err
+	}
+	if r.Kind == resource.KindVM && r.VM.Manual {
+		// Kept from boot, and running again only if it was running.
+		if err := a.Systemd.Disable(ctx, r.UnitName()); err != nil {
+			return err
+		}
+		if act.Existing == nil || !act.Existing.Active {
+			return nil
+		}
+		return hint.Wrap(a.Systemd.Restart(ctx, r.UnitName()), "see why with: journalctl -e -u %s", r.UnitName())
 	}
 	return a.start(ctx, r.UnitName(), true)
 }

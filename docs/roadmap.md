@@ -74,6 +74,8 @@ From the same operators, once their runners were on spawnah.
 | BIOS guests | Built. `vm.NAME.firmware = "bios"`. A fedora-bootc 45 disk boots with it, with its credentials and its TPM |
 | A start order between VMs | Built. `vm.NAME.depends_on` orders the VMs' units |
 | Several network cards per VM | Built. Up to four of the spec's networks and a host bridge. vmspawn makes the first card; the others are asked of QEMU through `SYSTEMD_VMSPAWN_QEMU_EXTRA` |
+| Acting on some of the VMs | Built. `vm.NAME.labels` and `-l key=value` on every command that works from the spec. Nothing outside the VMs picked out is deleted or changed |
+| A VM that is only started by hand | Built. `vm.NAME.autostart = false` |
 | A VM's console kept on the host | Built. `vm.NAME.log_console` copies it to the journal under the VM's unit, so a boot that failed can be read after the VM has cycled |
 
 ### Later

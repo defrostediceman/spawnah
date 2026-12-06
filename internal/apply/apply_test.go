@@ -865,6 +865,36 @@ func TestRefreshStartsAStoppedVM(t *testing.T) {
 	}
 }
 
+// One that is started by hand gets its new disk and stays stopped.
+func TestRefreshLeavesAStoppedManualVMStopped(t *testing.T) {
+	f := newFixture(t)
+	eph := strings.Replace(spec, "memory = \"4G\"", "memory = \"4G\"\nephemeral = true\nautostart = false", 1)
+	f.converge(eph)
+	c, err := config.Parse(eph, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	desired, existing := resource.FromConfig(c), f.existing()
+	for i := range desired {
+		if desired[i].Kind == resource.KindVM {
+			desired[i].ImageDigest = "sha256:new"
+			existing[i].ImageDigest = "sha256:old"
+			existing[i].Active = false
+		}
+	}
+	actions := plan.Diff(desired, existing)
+	if len(actions) != 1 || actions[0].Op != plan.Refresh {
+		t.Fatalf("actions = %v", actions)
+	}
+	f.sd.calls = nil
+	if err := f.a.Apply(context.Background(), actions); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(f.sd.calls, ", "); got != "reload" {
+		t.Errorf("systemd calls = %s", got)
+	}
+}
+
 // A file that will not decrypt as its credential stops `up` before the VM
 // that runs now is touched: at its next start systemd would refuse it.
 func TestEncryptedFileIsTriedBeforeAnyChange(t *testing.T) {
@@ -1069,5 +1099,44 @@ func TestOtherSecureBootKeysStartNewVariables(t *testing.T) {
 	}
 	if read(t, f.vmFile("disk.raw")) != "guest wrote this" {
 		t.Error("other keys replaced the disk")
+	}
+}
+
+func TestVMThatIsNotStartedByUp(t *testing.T) {
+	f := newFixture(t)
+	manual := strings.Replace(spec, "memory = \"4G\"\n", "memory = \"4G\"\nautostart = false\n", 1)
+	f.converge(manual)
+	// Made and kept from boot, and not started.
+	want := "reload, enable spawnah-lab-net-lan.service, restart spawnah-lab-net-lan.service, " +
+		"reload, disable spawnah-lab-vm-web.service"
+	if got := strings.Join(f.sd.calls, ", "); got != want {
+		t.Errorf("systemd calls:\n got %s\nwant %s", got, want)
+	}
+	if read(t, f.vmFile("disk.raw")) != "base disk" {
+		t.Error("the VM has no disk")
+	}
+	// Stopped is as it should be: there is nothing to do.
+	c, err := config.Parse(manual, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	existing := f.existing()
+	for i := range existing {
+		vm := existing[i].Kind == resource.KindVM
+		existing[i].Active, existing[i].Disabled = !vm, vm
+	}
+	if actions := plan.Diff(resource.FromConfig(c), existing); len(actions) != 0 {
+		t.Errorf("plan for a stopped VM that is not started by up: %d actions", len(actions))
+	}
+	// A change to one that runs, started by hand, restarts it; it stays
+	// kept from boot.
+	f.converge(strings.Replace(manual, `memory = "4G"`, `memory = "8G"`, 1))
+	if got := strings.Join(f.sd.calls, ", "); got != "reload, disable spawnah-lab-vm-web.service, restart spawnah-lab-vm-web.service" {
+		t.Errorf("systemd calls: %s", got)
+	}
+	// Turned back on, it is enabled and started like any other.
+	f.converge(spec)
+	if got := strings.Join(f.sd.calls, ", "); got != "reload, enable spawnah-lab-vm-web.service, restart spawnah-lab-vm-web.service" {
+		t.Errorf("systemd calls: %s", got)
 	}
 }
