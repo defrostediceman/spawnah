@@ -239,5 +239,10 @@ func TestUnrecordedImageOfEphemeralVMIsARefresh(t *testing.T) {
 		if !ephemeral && len(actions) != 0 {
 			t.Errorf("not ephemeral: %+v", actions)
 		}
+		// One that is stopped is started as ever, and not refreshed.
+		e.Active = false
+		if actions := Diff([]resource.Resource{d}, []host.Existing{e}); len(actions) != 1 || actions[0].Op != Start {
+			t.Errorf("stopped, ephemeral %v: %+v", ephemeral, actions)
+		}
 	}
 }
