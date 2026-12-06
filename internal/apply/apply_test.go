@@ -64,6 +64,8 @@ type fixture struct {
 	// mustPull is what the last disk build was told.
 	mustPull bool
 	downs    []string
+	// converts are the disk files copied.
+	converts []string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -82,6 +84,10 @@ func newFixture(t *testing.T) *fixture {
 			f.builds++
 			f.mustPull = mustPull
 			return base, nil
+		},
+		Convert: func(_ context.Context, src, dst string) error {
+			f.converts = append(f.converts, src)
+			return os.WriteFile(dst, []byte("copied disk"), 0o644)
 		},
 		NetDown: func(bridge string) error { f.downs = append(f.downs, bridge); return nil },
 		IsBridge: func(name string) error {
@@ -1138,5 +1144,40 @@ func TestVMThatIsNotStartedByUp(t *testing.T) {
 	f.converge(spec)
 	if got := strings.Join(f.sd.calls, ", "); got != "reload, enable spawnah-lab-vm-web.service, restart spawnah-lab-vm-web.service" {
 		t.Errorf("systemd calls: %s", got)
+	}
+}
+
+func TestDiskFromAFile(t *testing.T) {
+	f := newFixture(t)
+	old := filepath.Join(t.TempDir(), "old.qcow2")
+	if err := os.WriteFile(old, []byte("qcow2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	from := strings.Replace(spec, `image = "quay.io/example/os:1"`, `disk_from = "`+old+`"`, 1)
+	f.converge(from)
+	if f.builds != 0 || len(f.converts) != 1 || f.converts[0] != old {
+		t.Fatalf("builds %d, converts %v", f.builds, f.converts)
+	}
+	disk := f.vmFile("disk.raw")
+	info, err := os.Stat(disk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Grown to the spec's size, and root's alone.
+	if info.Size() != 10<<30 || info.Mode().Perm() != 0o600 {
+		t.Errorf("disk is %d bytes, mode %v", info.Size(), info.Mode().Perm())
+	}
+	// Kept as it is from then on.
+	f.converge(from)
+	if len(f.converts) != 1 {
+		t.Errorf("the disk was copied again: %v", f.converts)
+	}
+	// A file that has gone stops a replace before the VM is touched.
+	if err := os.Remove(old); err != nil {
+		t.Fatal(err)
+	}
+	c, err := config.Parse(strings.Replace(from, old, filepath.Join(t.TempDir(), "x"), 1), t.TempDir())
+	if err == nil {
+		t.Fatalf("a spec naming a file that is not there parsed: %+v", c)
 	}
 }

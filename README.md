@@ -184,7 +184,8 @@ run VMs.
 | `network.NAME.mode` | `nat` | `nat`: guests reach the outside through the host, as the host. `routed`: the same with their own addresses, and the outside reaches them. `isolated`: guests reach nothing but each other, and only the host reaches them |
 | `network.NAME.isolate_guests` | `false` | The VMs on the network cannot reach each other, only the host and what the mode allows beyond it |
 | `network.NAME.subnet` | required | An IPv4 network from /16 to /29. The host takes the first address |
-| `vm.NAME.image` | required | A bootc container image |
+| `vm.NAME.image` | required, or `disk_from` | A bootc container image |
+| `vm.NAME.disk_from` | none | A disk file, raw or qcow2, that the VM's disk is a copy of, in place of an image. See disks from elsewhere, below |
 | `vm.NAME.cpus` | `1` | |
 | `vm.NAME.memory` | `2G` | At least 256M |
 | `vm.NAME.disk` | `10G` | At least 4G |
@@ -703,6 +704,31 @@ away with an ephemeral VM's root.
   `/var/lib/storage` is not mounted, and an empty disk made in its place
   would be formatted and used by the guest.
 - The disk is the file `/var/lib/storage/spawnah-PROJECT-NAME.volume`.
+
+## Disks from elsewhere
+
+A VM can start from a disk that was not built from an image, such as one a
+libvirt VM ran on, by naming the file in place of `image`:
+
+```toml
+[vm.legacy]
+disk_from = "/var/lib/libvirt/images/legacy.qcow2"
+disk      = "40G"
+```
+
+- `up` copies the file, as raw, to be the VM's own disk, and grows the copy
+  to `disk` if it is smaller. The file itself is never written, and nothing
+  of it is shared with the VM.
+- Once made, the VM's disk is its own. Changing the file changes nothing;
+  `up --replace NAME` makes a new copy, losing what is on the VM's disk.
+  Naming another file is a replace too.
+- The guest has to boot as `systemd-vmspawn` runs it: with UEFI unless
+  `firmware = "bios"`, from a virtio disk, with a virtio network card.
+  Credentials only take effect in a guest with systemd that reads them.
+- `install` keys are refused: there is no image to install. There is no
+  image to look up either, so `refresh` has nothing to do for the VM.
+- The copy needs room for the whole disk, holes kept as holes, and
+  `qemu-img`, which comes with QEMU.
 
 ## Guest images
 
