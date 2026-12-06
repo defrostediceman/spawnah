@@ -300,3 +300,24 @@ func TestNetworkModes(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestDependsOn(t *testing.T) {
+	spec := func(a, b, c string) string {
+		return "project=\"lab\"\n[vm.a]\nimage=\"x\"\ndepends_on=[" + a + "]\n[vm.b]\nimage=\"x\"\ndepends_on=[" + b + "]\n[vm.c]\nimage=\"x\"\ndepends_on=[" + c + "]\n"
+	}
+	c, err := Parse(spec(`"b","c"`, `"c"`, ``), ".")
+	if err != nil || strings.Join(c.VMs["a"].DependsOn, ",") != "b,c" {
+		t.Errorf("depends_on = %v, %v", c.VMs["a"].DependsOn, err)
+	}
+	for name, tc := range map[string]struct{ a, b, c, want string }{
+		"itself":  {`"a"`, ``, ``, "vm.a: depends_on names the VM itself"},
+		"unknown": {`"d"`, ``, ``, `vm.a: depends_on "d": the spec has no VM of that name`},
+		"twice":   {`"b","b"`, ``, ``, `vm.a: depends_on names "b" twice`},
+		"a pair":  {`"b"`, `"a"`, ``, "depends_on: a -> b -> a wait for each other"},
+		"a ring":  {``, `"c"`, `"b"`, "depends_on: b -> c -> b wait for each other"},
+	} {
+		if _, err := Parse(spec(tc.a, tc.b, tc.c), "."); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v; want %q", name, err, tc.want)
+		}
+	}
+}

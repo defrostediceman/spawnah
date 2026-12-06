@@ -161,6 +161,33 @@ func TestSecureBootUnit(t *testing.T) {
 	}
 }
 
+func TestDependsOnUnit(t *testing.T) {
+	c, err := config.Parse("project = \"lab\"\n[network.lan]\nsubnet = \"10.9.0.0/24\"\n"+
+		"[vm.app]\nimage = \"os:1\"\nnetworks = [\"lan\"]\ndepends_on = [\"db\", \"zz\"]\n"+
+		"[vm.db]\nimage = \"os:1\"\ndepends_on = [\"zz\"]\n[vm.zz]\nimage = \"os:1\"\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs := resource.FromConfig(c)
+	var order []string
+	for _, r := range rs {
+		order = append(order, r.ID())
+	}
+	// Each after what it depends on, so `up` makes them in that order.
+	if got := strings.Join(order, " "); got != "network.lan vm.zz vm.db vm.app" {
+		t.Errorf("order = %s", got)
+	}
+	content := Render(rs[3], opts(t)).Content
+	wantAll(t, "app", content,
+		"Requires=spawnah-lab-net-lan.service\nAfter=spawnah-lab-net-lan.service\nAfter=spawnah-lab-vm-db.service\nAfter=spawnah-lab-vm-zz.service\n\n[Service]")
+	if strings.Contains(content, "Wants=") || strings.Contains(content, "Requires=spawnah-lab-vm") {
+		t.Errorf("a VM is started or stopped with the ones it is ordered after:\n%s", content)
+	}
+	if strings.Contains(Render(rs[1], opts(t)).Content, "After=") {
+		t.Error("a VM that depends on nothing is ordered after something")
+	}
+}
+
 // Every unit must be readable back by discovery.
 func TestMetadataRoundTrip(t *testing.T) {
 	rs, o := resources(t), opts(t)

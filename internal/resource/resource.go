@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -89,6 +90,8 @@ type VM struct {
 	Disk    uint64 `json:"disk"`
 	Network string `json:"network,omitempty"`
 	Bridge  string `json:"bridge,omitempty"`
+	// DependsOn names the VMs whose units are started before this one's.
+	DependsOn []string `json:"depends_on,omitempty"`
 	// HostBridge is a bridge the host owns that the VM joins instead of one
 	// of the spec's networks.
 	HostBridge string `json:"host_bridge,omitempty"`
@@ -243,8 +246,9 @@ func BridgeName(project, network string) string {
 
 func MachineName(project, vm string) string { return project + "-" + vm }
 
-// FromConfig returns the desired resources, networks first, each kind sorted
-// by name. That is also a valid creation order.
+// FromConfig returns the desired resources, networks first and sorted by
+// name, then VMs, each after the ones it depends on and otherwise by name.
+// That is also a valid creation order.
 func FromConfig(c *config.Config) []Resource {
 	var out []Resource
 	for _, name := range sortedKeys(c.Networks) {
@@ -262,9 +266,10 @@ func FromConfig(c *config.Config) []Resource {
 			Hash: hash(netSchema, spec), Network: spec,
 		})
 	}
-	for _, name := range sortedKeys(c.VMs) {
+	for _, name := range startOrder(c.VMs) {
 		v := c.VMs[name]
 		spec := &VM{
+			DependsOn:         v.DependsOn,
 			Machine:           MachineName(c.Project, name),
 			Image:             v.Image,
 			CPUs:              v.CPUs,
@@ -315,6 +320,33 @@ func FromConfig(c *config.Config) []Resource {
 			}{spec.Image, spec.Disk, spec.Install}),
 			VM: spec,
 		})
+	}
+	return out
+}
+
+// startOrder is the VMs' names with each after the ones it depends on, and
+// by name where that leaves a choice. The spec has no VMs that wait for each
+// other: config refuses them.
+func startOrder(vms map[string]config.VM) []string {
+	var out []string
+	placed := map[string]bool{}
+	var place func(name string)
+	place = func(name string) {
+		if placed[name] {
+			return
+		}
+		placed[name] = true
+		deps := slices.Clone(vms[name].DependsOn)
+		sort.Strings(deps)
+		for _, dep := range deps {
+			if _, ok := vms[dep]; ok {
+				place(dep)
+			}
+		}
+		out = append(out, name)
+	}
+	for _, name := range sortedKeys(vms) {
+		place(name)
 	}
 	return out
 }

@@ -68,6 +68,8 @@ type VM struct {
 	// host's own network instead of one of the spec's. spawnah attaches the
 	// VM to it and does nothing else to it.
 	Bridge string `toml:"bridge"`
+	// DependsOn names the VMs of the spec that are started before this one.
+	DependsOn []string `toml:"depends_on"`
 	// MAC is the address of the VM's network card. Left out of the spec,
 	// Load derives one from the project and VM names for a VM with a
 	// network card, so it is the same every time.
@@ -286,11 +288,67 @@ func Parse(data, baseDir string) (*Config, error) {
 		c.VMs[name] = v
 	}
 	errs = append(errs, addressClashes(c.VMs)...)
+	errs = append(errs, dependencyErrors(c.VMs)...)
 
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
 	return &c, nil
+}
+
+// dependencyErrors says what is wrong with the VMs' depends_on: a name that
+// is no VM of the spec, one given twice, a VM that names itself, and VMs
+// that wait for each other, which would never start.
+func dependencyErrors(vms map[string]VM) []error {
+	var errs []error
+	sound := true
+	for _, name := range sortedKeys(vms) {
+		seen := map[string]bool{}
+		for _, dep := range vms[name].DependsOn {
+			_, known := vms[dep]
+			switch {
+			case dep == name:
+				errs = append(errs, fmt.Errorf("vm.%s: depends_on names the VM itself", name))
+			case !known:
+				errs = append(errs, fmt.Errorf("vm.%s: depends_on %q: the spec has no VM of that name", name, dep))
+			case seen[dep]:
+				errs = append(errs, fmt.Errorf("vm.%s: depends_on names %q twice", name, dep))
+			default:
+				seen[dep] = true
+				continue
+			}
+			sound = false
+		}
+	}
+	if !sound {
+		return errs
+	}
+	// 1 is a VM being followed, 2 one that is done with.
+	state := map[string]int{}
+	var follow func(name string, path []string) error
+	follow = func(name string, path []string) error {
+		path = append(path, name)
+		switch state[name] {
+		case 1:
+			return fmt.Errorf("depends_on: %s wait for each other and would never start", strings.Join(path[slices.Index(path, name):], " -> "))
+		case 2:
+			return nil
+		}
+		state[name] = 1
+		for _, dep := range vms[name].DependsOn {
+			if err := follow(dep, path); err != nil {
+				return err
+			}
+		}
+		state[name] = 2
+		return nil
+	}
+	for _, name := range sortedKeys(vms) {
+		if err := follow(name, nil); err != nil {
+			return append(errs, err)
+		}
+	}
+	return errs
 }
 
 func (n *Network) validate() error {
