@@ -31,6 +31,11 @@ const (
 	Refresh
 )
 
+// String is the op's name, as `plan --json` gives it.
+func (o Op) String() string {
+	return map[Op]string{Create: "create", Update: "update", Replace: "replace", Delete: "delete", Start: "start", Refresh: "refresh"}[o]
+}
+
 type Action struct {
 	Op Op
 	// Desired is set for everything except Delete.
@@ -99,6 +104,15 @@ func Diff(desired []resource.Resource, existing []host.Existing) []Action {
 					a.Changes = append(a.Changes, "unit file (changed by hand; as spawnah wrote it again from the VM's next start)")
 				}
 			}
+		case d.Kind == resource.KindVM && d.VM != nil && d.VM.Ephemeral && d.ImageDigest != "" && e.ImageDigest == "" && e.Hash == d.Hash && e.Active && !e.Edited:
+			// A disk built while the image could not be looked up has
+			// nothing on record to tell a moved tag by. An ephemeral VM
+			// keeps nothing on its disk, so it is given one of the image as
+			// it now is, and that is recorded. Only one that is running: a
+			// refresh starts a VM that is not, and one that was stopped on
+			// purpose is not to be started by a timer for this.
+			a = Action{Op: Refresh, Desired: d, Existing: e,
+				Changes: []string{"image (what its disk was built from is not on record)"}}
 		case e.Hash != d.Hash:
 			a = Action{Op: Update, Desired: d, Existing: e, Changes: changes(d.SpecJSON(), e.Spec)}
 		case e.Edited:

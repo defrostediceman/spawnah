@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -878,12 +879,25 @@ func TestRefreshCommand(t *testing.T) {
 		"\n[vm.keep]\nimage = \"quay.io/fedora/fedora-bootc:45\"\n")
 	now := "sha256:" + strings.Repeat("a", 64)
 	f.env.digest = func(context.Context, string, string) (string, error) { return now, nil }
-	f.install()
+	// The units as an `up` that could ask the registry writes them: with
+	// the image on record.
+	c, err := config.Load(f.specPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range resource.FromConfig(c) {
+		if r.Kind == resource.KindVM {
+			r.ImageDigest = now
+		}
+		file := unit.Render(r, unit.Options{Bin: "/usr/local/bin/spawnah", UnitDir: f.env.unitDir})
+		if err := os.WriteFile(file.Path, []byte(file.Content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	refresh := func(args ...string) (int, string) {
 		f.out.Reset()
 		return run(f.env, append([]string{"refresh", "-f", f.specPath}, args...)), f.out.String()
 	}
-	// Units that record no image yet are not checked, so nothing has moved.
 	if code, out := refresh("-y"); code != exitOK || !strings.Contains(out, "No ephemeral VM's image has moved.") {
 		t.Fatalf("nothing moved: code %d\n%s", code, out)
 	}
@@ -918,8 +932,14 @@ func TestPlanSaysWhatItCouldNotCheck(t *testing.T) {
 	if code != exitOK || !strings.Contains(out, "No changes found, but 1 image(s) could not be checked") || strings.Contains(out, "matches the spec") {
 		t.Errorf("code %d\n%s", code, out)
 	}
+	// The VM was installed with no image on record, so once the registry
+	// answers the plan says that a move would not be seen.
+	f.env.digest = func(context.Context, string, string) (string, error) { return "sha256:now", nil }
+	if code, out := f.plan(); code != exitOK || !strings.Contains(out, "note: vm.web: what its disk was built from is not on record") {
+		t.Errorf("nothing on record: code %d\n%s", code, out)
+	}
 	f.env.digest = nil
-	if code, out := f.plan(); code != exitOK || !strings.Contains(out, "No changes. The host matches the spec.") {
+	if code, out := f.plan(); code != exitOK || !strings.Contains(out, "No changes. The host matches the spec.") || strings.Contains(out, "note:") {
 		t.Errorf("with nothing to look up: code %d\n%s", code, out)
 	}
 }
@@ -1058,5 +1078,49 @@ func TestPlanSeesAUnitChangedByHand(t *testing.T) {
 	code, out = f.plan()
 	if code != exitChanges || !strings.Contains(out, "> vm.web  enable (running, but kept from starting at boot)") {
 		t.Errorf("disabled: code %d\n%s", code, out)
+	}
+}
+
+// plan and status say the same as JSON, for a program to read.
+func TestJSONOutput(t *testing.T) {
+	f := newFixture(t)
+	f.out.Reset()
+	code := run(f.env, []string{"plan", "--json", "-f", f.specPath})
+	var p struct {
+		Actions []struct {
+			ID, Kind, Name, Op string
+			LosesData          bool `json:"loses_data"`
+		}
+		Unchecked *int `json:"unchecked_images"`
+	}
+	if err := json.Unmarshal(f.out.Bytes(), &p); err != nil || code != exitChanges {
+		t.Fatalf("plan --json: code %d, %v\n%s", code, err, f.out.String())
+	}
+	if len(p.Actions) != 2 || p.Unchecked == nil || p.Actions[1].ID != "vm.web" || p.Actions[1].Kind != "vm" ||
+		p.Actions[1].Name != "web" || p.Actions[1].Op != "create" || p.Actions[1].LosesData {
+		t.Errorf("plan --json: %+v", p)
+	}
+
+	f.install()
+	f.out.Reset()
+	if code := run(f.env, []string{"plan", "--json", "-f", f.specPath}); code != exitOK || !strings.Contains(f.out.String(), `"actions": []`) {
+		t.Errorf("plan --json with nothing to do: code %d\n%s", code, f.out.String())
+	}
+	f.out.Reset()
+	code = run(f.env, []string{"status", "--json", "-f", f.specPath})
+	var s struct {
+		Project   string
+		Resources []struct{ ID, Kind, Name, State, Subnet string }
+	}
+	if err := json.Unmarshal(f.out.Bytes(), &s); err != nil || code != exitOK {
+		t.Fatalf("status --json: code %d, %v\n%s", code, err, f.out.String())
+	}
+	if s.Project != "lab" || len(s.Resources) != 2 || s.Resources[0].Kind != "network" || s.Resources[0].Subnet == "" ||
+		s.Resources[1].ID != "vm.web" || s.Resources[1].State == "" {
+		t.Errorf("status --json: %+v", s)
+	}
+	f.out.Reset()
+	if code := run(f.env, []string{"up", "--json", "-f", f.specPath}); code != exitError {
+		t.Errorf("up --json: code %d\n%s", code, f.out.String())
 	}
 }

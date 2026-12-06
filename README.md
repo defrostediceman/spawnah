@@ -47,12 +47,24 @@ fails, or a VM that cannot be deleted, stops `up` there. What can be seen to
 be wrong before anything is changed, such as a credential file that is not
 there, stops `up` before it starts.
 
+<<<<<<< HEAD
 A unit that was changed by hand since spawnah wrote it is no longer what the
 spec asks for: the plan shows it as an update, and `up` writes it again and
 restarts what it runs. One that was kept from starting at boot with
 `systemctl disable` shows as `enable`, and `up` enables it without a restart.
 Units written by an older spawnah are not checked until they are next
 written.
+=======
+`plan --json` and `status --json` print the same as JSON, for a program to
+read. A plan has `actions`, each with its `id`, `kind`, `name`, `op`
+(`create`, `update`, `replace`, `refresh`, `delete` or `start`), the
+`changes` behind it if any, and whether it `loses_data`; and
+`unchecked_images`, how many images could not be looked up. A status has the
+`project` and its `resources`, each with its `id`, `kind`, `name` and `state`,
+and where there is one its `restarts`, `address`, `mac`, `subnet` and `notes`:
+a running VM with no `address` has no lease yet. Notes about a plan still go
+to stderr.
+>>>>>>> origin/main
 
 `status` shows each resource's state, how many times systemd has restarted it
 since it was last started by `up` or by hand, and its address. For an
@@ -249,7 +261,9 @@ VM whose disk was built from something else is planned as a replace:
   not looked up: rebuild its VM by changing the name or tag.
 - A VM is only checked once its disk has been built while the image could be
   looked up. One made before that is not checked until its disk is next
-  rebuilt.
+  rebuilt, and `plan` and `up` say so in a note whenever the registry
+  answers. An ephemeral VM is not left so: it is refreshed, since a new disk
+  costs it nothing.
 - Only a registry reached over HTTPS with a certificate the host trusts is
   asked, with the login `auth_file` holds for it as a user and password.
   podman's own registry settings, mirrors and credential helpers included,
