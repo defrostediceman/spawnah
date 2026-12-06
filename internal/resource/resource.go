@@ -105,10 +105,12 @@ type VM struct {
 	// SecureBootVars is the file the VM's firmware variables start as a copy
 	// of, for Secure Boot with the operator's own keys, and SecureBootVarsSum
 	// a sum of its content. Empty for the firmware's vendor keys.
-	SecureBootVars    string   `json:"secure_boot_vars,omitempty"`
-	SecureBootVarsSum string   `json:"secure_boot_vars_content,omitempty"`
-	Hostname          string   `json:"hostname,omitempty"`
-	RootSSHKeys       []string `json:"root_ssh_keys,omitempty"`
+	SecureBootVars    string `json:"secure_boot_vars,omitempty"`
+	SecureBootVarsSum string `json:"secure_boot_vars_content,omitempty"`
+	// Firmware is "bios" for a VM that boots with one; empty for UEFI.
+	Firmware    string   `json:"firmware,omitempty"`
+	Hostname    string   `json:"hostname,omitempty"`
+	RootSSHKeys []string `json:"root_ssh_keys,omitempty"`
 	// ConsoleAutologin is omitted when off so that VMs made before the
 	// setting existed keep their hash.
 	ConsoleAutologin bool `json:"console_autologin,omitempty"`
@@ -279,6 +281,7 @@ func FromConfig(c *config.Config) []Resource {
 			SecureBoot:        v.SecureBoot,
 			SecureBootVars:    v.SecureBootVars,
 			SecureBootVarsSum: v.SecureBootVarsSum,
+			Firmware:          v.Firmware,
 			Hostname:          v.Inject.Hostname,
 			RootSSHKeys:       v.Inject.RootSSHKeys,
 

@@ -71,6 +71,8 @@ From the same operators, once their runners were on spawnah.
 | One VM's disk built again on demand | Built. `up --replace VM` plans a replace for the VM named, whatever else has or has not changed. Not a command of its own: it is the same plan and the same question as any replace |
 | Secure Boot with the operator's own keys | Built. `vm.NAME.secure_boot_vars` names a file of firmware variables holding those keys, and the VM's variables start as a copy of it. The firmware itself stays the host's |
 | Forwarding without masquerade | Built. `network.NAME.mode = "routed"`: guests keep their own addresses and the outside reaches them |
+| BIOS guests | Built. `vm.NAME.firmware = "bios"`. A fedora-bootc 45 disk boots with it, with its credentials and its TPM |
+| A start order between VMs | Built. `vm.NAME.depends_on` orders the VMs' units |
 | A VM's console kept on the host | Built. `vm.NAME.log_console` copies it to the journal under the VM's unit, so a boot that failed can be read after the VM has cycled |
 
 ### Later
@@ -84,7 +86,6 @@ In scope, not needed yet.
 | Reattaching a VM when the host's bridge is made again | Binding the VM's unit to the bridge's device unit would restart it; untested |
 | A limit on how much an ephemeral VM may write | Its throwaway layer grows with the guest's writes, up to the disk's size |
 | Ephemeral VMs sharing one disk instead of a copy each | vmspawn allows it; needs base-disk pruning to know about them first |
-| BIOS guests | vmspawn has `--firmware=bios`; untested |
 | Using an existing qcow2 disk | vmspawn reads qcow2; adopting a disk spawnah did not build needs its own rules |
 | Containers under `systemd-nspawn` | The same spec, plan and unit model, for OCI images |
 | Networks rendered as systemd-networkd files | An alternative to the built-in netlink path, for hosts that already run networkd. Netlink stays the default |

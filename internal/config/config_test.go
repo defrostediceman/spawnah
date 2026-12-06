@@ -321,3 +321,23 @@ func TestDependsOn(t *testing.T) {
 		}
 	}
 }
+
+func TestFirmware(t *testing.T) {
+	spec := func(rest string) string { return "project=\"lab\"\n[vm.a]\nimage=\"x\"\n" + rest }
+	for in, want := range map[string]string{"": "", "firmware=\"uefi\"\n": "", "firmware=\"bios\"\n": "bios"} {
+		c, err := Parse(spec(in), ".")
+		if err != nil || c.VMs["a"].Firmware != want {
+			t.Errorf("%q: firmware = %q, %v; want %q", in, c.VMs["a"].Firmware, err, want)
+		}
+	}
+	for in, want := range map[string]string{
+		"firmware=\"seabios\"\n":                                      "want uefi or bios",
+		"firmware=\"bios\"\nsecure_boot=true\n":                       "has no Secure Boot",
+		"firmware=\"bios\"\nsecure_boot_vars=\"x\"\n":                 "is not for a VM with firmware",
+		"firmware=\"bios\"\n[vm.a.install]\nbootloader=\"systemd\"\n": "boots under UEFI only",
+	} {
+		if _, err := Parse(spec(in), "."); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: err = %v; want %q", in, err, want)
+		}
+	}
+}

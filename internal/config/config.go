@@ -83,6 +83,8 @@ type VM struct {
 	LogConsole bool `toml:"log_console"`
 	TPM        bool `toml:"tpm"`
 	SecureBoot bool `toml:"secure_boot"`
+	// Firmware is what the VM boots with: uefi (the default) or bios.
+	Firmware string `toml:"firmware"`
 	// SecureBootVars is a file of firmware variables that holds the
 	// operator's own Secure Boot keys. The VM's variables start as a copy of
 	// it instead of the firmware's vendor keys. Load makes the path absolute.
@@ -440,8 +442,25 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 		strings.TrimSpace(v.HealthyStatus) != v.HealthyStatus:
 		errs = append(errs, fmt.Errorf("healthy_status %q: must be at most 64 printable ASCII characters, with no space at either end", v.HealthyStatus))
 	}
+	switch v.Firmware {
+	case "", "uefi":
+		// The default is said one way, so a spec that spells it out is the
+		// same VM as one that does not.
+		v.Firmware = ""
+	case "bios":
+		if v.SecureBoot {
+			errs = append(errs, errors.New(`firmware "bios": has no Secure Boot; take out secure_boot`))
+		}
+		if v.Install.Bootloader == "systemd" {
+			errs = append(errs, errors.New(`firmware "bios": cannot start install.bootloader "systemd", which boots under UEFI only`))
+		}
+	default:
+		errs = append(errs, fmt.Errorf("firmware %q: want uefi or bios", v.Firmware))
+	}
 	switch {
 	case v.SecureBootVars == "":
+	case v.Firmware == "bios":
+		errs = append(errs, errors.New(`secure_boot_vars: is not for a VM with firmware "bios", which has no Secure Boot`))
 	case !v.SecureBoot:
 		errs = append(errs, errors.New("secure_boot_vars: is for a VM with secure_boot = true"))
 	default:
