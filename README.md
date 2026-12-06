@@ -184,9 +184,9 @@ run VMs.
 - On a `routed` network the host forwards between the guests and the outside
   in both directions and changes no address. The outside needs a route to
   the subnet by way of the host, or a guest's packets leave and nothing
-  comes back. spawnah's only rule there drops what a guest sends from an
-  address outside the subnet: what may reach the guests is the host's own
-  firewall's to say.
+  comes back. Guests are still held to their own addresses, as below, and
+  nothing of spawnah's stands between the outside and them: what may reach
+  the guests is the host's own firewall's to say.
 - On an `isolated` network guests reach each other and get addresses, and
   nothing else: not the outside, and not the host. The host can still open
   connections to them, so SSH from the host works.
