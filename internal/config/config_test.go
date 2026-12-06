@@ -373,3 +373,28 @@ func TestCards(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestAutostartAndLabels(t *testing.T) {
+	c, err := Parse(`project="lab"`+"\n[vm.a]\nimage=\"x\"\n[vm.b]\nimage=\"x\"\nautostart=false\n[vm.b.labels]\nrole=\"ci\"\ntier=\"Low_1.0\"\n", ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := c.VMs["a"], c.VMs["b"]
+	if !a.Starts() || b.Starts() {
+		t.Errorf("starts: a %v, b %v", a.Starts(), b.Starts())
+	}
+	if !b.Matches([]string{"role=ci"}) || !b.Matches([]string{"role=ci", "tier=Low_1.0"}) || b.Matches([]string{"role=ci", "tier=high"}) ||
+		a.Matches([]string{"role=ci"}) || !a.Matches(nil) {
+		t.Error("labels picked out the wrong VMs")
+	}
+	for in, want := range map[string]string{
+		"[vm.a.labels]\nRole=\"ci\"\n":    "a key starts with a letter",
+		"[vm.a.labels]\nrole=\"c i\"\n":   "a value is 1 to 63",
+		"[vm.a.labels]\nrole=\"\"\n":      "a value is 1 to 63",
+		"[vm.a.labels]\n\"a=b\"=\"ci\"\n": "a key starts with a letter",
+	} {
+		if _, err := Parse(`project="lab"`+"\n[vm.a]\nimage=\"x\"\n"+in, "."); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: err = %v; want %q", in, err, want)
+		}
+	}
+}

@@ -77,6 +77,9 @@ Flags:
   --replace VM
             plan, up: build the VM's disk again from its image, losing
             what is on it; may be given more than once
+  -l KEY=VALUE
+            Only the VMs with this label, and the networks they are on;
+            may be given more than once, and a VM needs all of them
   -y        up, destroy: do not ask before destroying data
   -v        Show the output of a command that failed
 `
@@ -101,6 +104,9 @@ type env struct {
 	json bool
 	// replace names the VMs whose disks plan and up build again.
 	replace []string
+	// selector, each key=value, limits a command to the VMs with all of
+	// those labels.
+	selector []string
 	// unitDir is where spawnah's systemd units live.
 	unitDir string
 	// cacheDir holds the base disks VMs' own are copied from.
@@ -211,6 +217,9 @@ func cmdSpec(e env, name string, args []string) int {
 	if name == "plan" || name == "status" {
 		fs.BoolVar(&e.json, "json", false, "print JSON, for a program to read")
 	}
+	if name != "console" {
+		fs.Var((*names)(&e.selector), "l", "only the VMs with this label, as key=value; may be given more than once")
+	}
 	if name == "plan" || name == "up" {
 		fs.Var((*names)(&e.replace), "replace", "a VM whose disk is built again, losing what is on it; may be given more than once")
 	}
@@ -271,6 +280,9 @@ func cmdSpec(e env, name string, args []string) int {
 				"encrypt it again on this host: (umask 077; systemd-creds encrypt --tpm2-pcrs= - %s)", cfg.AuthFile))
 		}
 	}
+	if err := e.checkSelector(cfg); err != nil {
+		return e.fail(err)
+	}
 	if name == "console" {
 		if err := cmdConsole(e, cfg, fs.Arg(0), *escape); err != nil {
 			return e.fail(err)
@@ -317,15 +329,101 @@ func (n *names) Set(v string) error {
 	return nil
 }
 
-// diff is the plan for the spec, with the VMs named by --replace replaced.
-func (e env) diff(cfg *config.Config, desired []resource.Resource, existing []host.Existing) ([]plan.Action, error) {
+// diff is the plan for the spec, with the VMs named by --replace replaced,
+// and only for the VMs that -l picks out, if it was given.
+func (e env) diff(cfg *config.Config, desired []resource.Resource, existing []host.Existing) (actions []plan.Action, held int, err error) {
 	for _, name := range e.replace {
 		if _, ok := cfg.VMs[name]; !ok {
-			return nil, hint.New(fmt.Sprintf("--replace %s: the spec has no VM of that name", name),
+			return nil, 0, hint.New(fmt.Sprintf("--replace %s: the spec has no VM of that name", name),
 				"its VMs are: %s", strings.Join(vmNames(cfg), ", "))
 		}
+		if !e.picked(cfg, resource.KindVM, name) {
+			return nil, 0, hint.New(fmt.Sprintf("--replace %s: the VM is not one that -l picks out", name), "give it the labels, or leave -l out")
+		}
 	}
-	return plan.DiffReplacing(desired, existing, e.replace), nil
+	if len(e.selector) == 0 {
+		return plan.DiffReplacing(desired, existing, e.replace), 0, nil
+	}
+	var want []resource.Resource
+	for _, r := range desired {
+		if e.picked(cfg, r.Kind, r.Name) {
+			want = append(want, r)
+		}
+	}
+	var have []host.Existing
+	for _, x := range existing {
+		if e.picked(cfg, x.Kind, x.Name) {
+			have = append(have, x)
+		}
+	}
+	// Nothing outside what is picked is deleted, since nothing outside it is
+	// planned for. A network is made or started for the VMs on it, but not
+	// changed: a change restarts every VM on it, picked or not.
+	for _, a := range plan.DiffReplacing(want, have, e.replace) {
+		if a.Kind() == resource.KindNetwork && a.Op != plan.Create && a.Op != plan.Start {
+			fmt.Fprintf(e.stderr, "note: %s is left as it is with -l: changing it restarts the VMs on it; run without -l for it\n", a.ID())
+			held++
+			continue
+		}
+		actions = append(actions, a)
+	}
+	return actions, held, nil
+}
+
+// checkSelector refuses a -l that is not key=value, or that picks out no VM
+// of the spec: a typo would otherwise plan nothing and look like a host that
+// matches.
+func (e env) checkSelector(cfg *config.Config) error {
+	if len(e.selector) == 0 {
+		return nil
+	}
+	for _, s := range e.selector {
+		if key, _, ok := strings.Cut(s, "="); !ok || key == "" {
+			return hint.New(fmt.Sprintf("-l %q: not a label", s), "give it as key=value, such as -l role=ci")
+		}
+	}
+	for _, name := range vmNames(cfg) {
+		if v := cfg.VMs[name]; v.Matches(e.selector) {
+			return nil
+		}
+	}
+	return hint.New(fmt.Sprintf("-l %s: no VM of the spec has those labels", strings.Join(e.selector, " -l ")),
+		"the VMs' labels are under vm.NAME.labels in the spec")
+}
+
+// picked reports whether -l, if given, picks out a resource: a VM with all
+// its labels, or a network such a VM is on. A VM the spec no longer has is
+// never picked.
+func (e env) picked(cfg *config.Config, kind resource.Kind, name string) bool {
+	if len(e.selector) == 0 {
+		return true
+	}
+	if kind == resource.KindVM {
+		v, ok := cfg.VMs[name]
+		return ok && v.Matches(e.selector)
+	}
+	for _, vm := range vmNames(cfg) {
+		v := cfg.VMs[vm]
+		if v.Matches(e.selector) && slices.Contains(v.Networks, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// pickedVMs is what exists of the VMs that -l picks out, or everything that
+// exists without it.
+func (e env) pickedVMs(cfg *config.Config, existing []host.Existing) []host.Existing {
+	if len(e.selector) == 0 {
+		return existing
+	}
+	var out []host.Existing
+	for _, x := range existing {
+		if x.Kind == resource.KindVM && e.picked(cfg, x.Kind, x.Name) {
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 // discover returns the project's resources on this host with their run state.
@@ -438,12 +536,12 @@ func cmdPlan(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 		return exitError, err
 	}
 	desired, unchecked := e.resolved(ctx, cfg)
-	actions, err := e.diff(cfg, desired, existing)
+	actions, held, err := e.diff(cfg, desired, existing)
 	if err != nil {
 		return exitError, err
 	}
 	e.noteUnrecorded(desired, existing)
-	e.render(actions, unchecked)
+	e.render(actions, unchecked, held)
 	if len(actions) > 0 {
 		return exitChanges, nil
 	}
@@ -472,7 +570,7 @@ func (e env) noteUnrecorded(desired []resource.Resource, existing []host.Existin
 
 // render prints a plan. One with nothing in it only says the host matches
 // the spec if every image could be looked up: otherwise that is not known.
-func (e env) render(actions []plan.Action, unchecked int) {
+func (e env) render(actions []plan.Action, unchecked, held int) {
 	if e.json {
 		type action struct {
 			ID      string   `json:"id"`
@@ -488,7 +586,10 @@ func (e env) render(actions []plan.Action, unchecked int) {
 			// Unchecked counts the images that could not be looked up: with
 			// any, no actions does not mean the host matches the spec.
 			Unchecked int `json:"unchecked_images"`
-		}{Actions: []action{}, Unchecked: unchecked}
+			// HeldBack counts the changes -l left out: with any, no actions
+			// does not mean the host matches the spec either.
+			HeldBack int `json:"held_back,omitempty"`
+		}{Actions: []action{}, Unchecked: unchecked, HeldBack: held}
 		for _, a := range actions {
 			name := ""
 			if a.Desired != nil {
@@ -499,6 +600,10 @@ func (e env) render(actions []plan.Action, unchecked int) {
 			out.Actions = append(out.Actions, action{a.ID(), kindWord(a.ID()), name, a.Op.String(), a.Changes, a.Destructive()})
 		}
 		_ = writeJSON(e.stdout, out)
+		return
+	}
+	if len(actions) == 0 && held > 0 {
+		fmt.Fprintf(e.stdout, "No changes for the VMs picked out. %d change(s) to their networks are left for a run without -l.\n", held)
 		return
 	}
 	if len(actions) == 0 && unchecked > 0 {
@@ -563,9 +668,13 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 		return exitError, err
 	}
 	desired, unchecked := e.resolved(ctx, cfg)
+	all, _, err := e.diff(cfg, desired, existing)
+	if err != nil {
+		return exitError, err
+	}
 	var actions []plan.Action
 	rest := 0
-	for _, a := range plan.Diff(desired, existing) {
+	for _, a := range all {
 		if a.Op == plan.Refresh {
 			actions = append(actions, a)
 		} else {
@@ -616,12 +725,12 @@ func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error
 			fmt.Sprintf("the spec defines no resources, but project %q has %d on this host; nothing was changed", cfg.Project, len(existing)),
 			"to remove them, run: spawnah destroy")
 	}
-	actions, err := e.diff(cfg, desired, existing)
+	actions, held, err := e.diff(cfg, desired, existing)
 	if err != nil {
 		return exitError, err
 	}
 	e.noteUnrecorded(desired, existing)
-	e.render(actions, unchecked)
+	e.render(actions, unchecked, held)
 	if len(actions) == 0 {
 		return exitOK, nil
 	}
@@ -647,7 +756,8 @@ func cmdDown(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 	if err != nil {
 		return exitError, err
 	}
-	if err := e.applier(cfg).Down(ctx, existing); err != nil {
+	// With -l only the VMs picked out are stopped, and no network.
+	if err := e.applier(cfg).Down(ctx, e.pickedVMs(cfg, existing)); err != nil {
 		return exitError, err
 	}
 	return exitOK, nil
@@ -658,7 +768,8 @@ func cmdDestroy(ctx context.Context, e env, cfg *config.Config, yes bool) (int, 
 	if err != nil {
 		return exitError, err
 	}
-	actions := plan.DestroyAll(existing)
+	// With -l only the VMs picked out go, and no network: others may be on it.
+	actions := plan.DestroyAll(e.pickedVMs(cfg, existing))
 	plan.Render(e.stdout, actions)
 	if len(actions) > 0 {
 		if !confirm(e, actions, yes) {
@@ -669,6 +780,9 @@ func cmdDestroy(ctx context.Context, e env, cfg *config.Config, yes bool) (int, 
 	a := e.applier(cfg)
 	if err := a.Apply(ctx, actions); err != nil {
 		return exitError, err
+	}
+	if len(e.selector) > 0 {
+		return exitOK, nil
 	}
 	return exitOK, a.CleanProject(cfg.Project)
 }
@@ -724,6 +838,9 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 		}
 	}
 	for _, r := range resource.FromConfig(cfg) {
+		if !e.picked(cfg, r.Kind, r.Name) {
+			continue
+		}
 		st := "absent"
 		row := statusRow{ID: r.ID(), Kind: kindWord(r.ID()), Name: r.Name}
 		if _, err := os.Stat(unit.Path(r.Project, r.Kind, r.Name, unit.Options{UnitDir: e.unitDir})); err == nil {

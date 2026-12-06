@@ -68,6 +68,13 @@ type VM struct {
 	// host's own network instead of one of the spec's. spawnah attaches the
 	// VM to it and does nothing else to it.
 	Bridge string `toml:"bridge"`
+	// Autostart off keeps the VM from being started at boot or by `up`: it
+	// is made, kept and put right like any other, and runs when it is
+	// started by hand. Unset is on.
+	Autostart *bool `toml:"autostart"`
+	// Labels are for picking VMs out with `-l key=value`. They change
+	// nothing about the VM.
+	Labels map[string]string `toml:"labels"`
 	// DependsOn names the VMs of the spec that are started before this one.
 	DependsOn []string `toml:"depends_on"`
 	// MAC is the address of the VM's network card. Left out of the spec,
@@ -184,13 +191,15 @@ type Inject struct {
 }
 
 var (
-	nameRe     = regexp.MustCompile(`^[a-z][a-z0-9-]{0,23}$`)
-	projectRe  = regexp.MustCompile(`^[a-z][a-z0-9]{0,23}$`)
-	hostnameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-	sshKeyRe   = regexp.MustCompile(`^(ssh-|ecdsa-|sk-)\S+ \S+`)
-	bridgeRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$`)
-	envRe      = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
-	credRe     = regexp.MustCompile(`^[A-Za-z0-9_@][A-Za-z0-9._@-]{0,127}$`)
+	nameRe       = regexp.MustCompile(`^[a-z][a-z0-9-]{0,23}$`)
+	projectRe    = regexp.MustCompile(`^[a-z][a-z0-9]{0,23}$`)
+	hostnameRe   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	sshKeyRe     = regexp.MustCompile(`^(ssh-|ecdsa-|sk-)\S+ \S+`)
+	bridgeRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$`)
+	envRe        = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
+	labelKeyRe   = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,62}$`)
+	labelValueRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,63}$`)
+	credRe       = regexp.MustCompile(`^[A-Za-z0-9_@][A-Za-z0-9._@-]{0,127}$`)
 )
 
 // ownCredentials are the credentials spawnah sets itself from other keys.
@@ -462,6 +471,14 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 		strings.TrimSpace(v.HealthyStatus) != v.HealthyStatus:
 		errs = append(errs, fmt.Errorf("healthy_status %q: must be at most 64 printable ASCII characters, with no space at either end", v.HealthyStatus))
 	}
+	for key, value := range v.Labels {
+		if !labelKeyRe.MatchString(key) {
+			errs = append(errs, fmt.Errorf("labels: %q: a key starts with a letter and has only a-z, 0-9, \"_\", \".\" and \"-\", at most 63 characters", key))
+		}
+		if !labelValueRe.MatchString(value) {
+			errs = append(errs, fmt.Errorf("labels.%s = %q: a value is 1 to 63 of a-z, A-Z, 0-9, \"_\", \".\" and \"-\"", key, value))
+		}
+	}
 	switch v.Firmware {
 	case "", "uefi":
 		// The default is said one way, so a spec that spells it out is the
@@ -677,7 +694,6 @@ func checkCredentialName(name string) error {
 	return nil
 }
 
-// connected reports whether the VM has a network card.
 // maxNetworks is how many of the spec's networks one VM may be on.
 const maxNetworks = 4
 
@@ -702,6 +718,22 @@ func (v *VM) Cards() []Card {
 	return out
 }
 
+// Starts reports whether the VM is started at boot and by `up`.
+func (v *VM) Starts() bool { return v.Autostart == nil || *v.Autostart }
+
+// Matches reports whether the VM has every one of the labels, each given
+// as key=value.
+func (v *VM) Matches(selector []string) bool {
+	for _, s := range selector {
+		key, value, _ := strings.Cut(s, "=")
+		if got, ok := v.Labels[key]; !ok || got != value {
+			return false
+		}
+	}
+	return true
+}
+
+// connected reports whether the VM has a network card.
 func (v *VM) connected() bool { return len(v.Networks) > 0 || v.Bridge != "" }
 
 // validateIP checks a fixed address against the network the VM is on.

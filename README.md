@@ -59,11 +59,47 @@ written.
 read. A plan has `actions`, each with its `id`, `kind`, `name`, `op`
 (`create`, `update`, `replace`, `refresh`, `delete` or `start`), the
 `changes` behind it if any, and whether it `loses_data`; and
-`unchecked_images`, how many images could not be looked up. A status has the
+`unchecked_images`, how many images could not be looked up; and with `-l`,
+`held_back`, how many changes it left out. A status has the
 `project` and its `resources`, each with its `id`, `kind`, `name` and `state`,
 and where there is one its `restarts`, `address`, `mac`, `subnet` and `notes`:
 a running VM with no `address` has no lease yet. Notes about a plan still go
 to stderr.
+
+### Picking out VMs with labels
+
+`-l key=value` limits `plan`, `up`, `refresh`, `down`, `destroy` and `status`
+to the VMs with that label, under `vm.NAME.labels`, and the networks they are
+on. Given more than once, a VM needs all of them.
+
+```toml
+[vm.runner1]
+image  = "quay.io/example/runner:1"
+labels = { role = "ci" }
+```
+
+```sh
+spawnah up -l role=ci         # only the CI VMs
+spawnah destroy -l role=ci    # only those, disks and all; never a network
+```
+
+- Nothing outside what is picked out is deleted, stopped or changed. A VM
+  taken out of the spec is not picked out by any label, so only a run
+  without `-l` deletes it.
+- A network the picked VMs are on is made or started if it has to be, and
+  otherwise left as it is: a change to it restarts every VM on it. The plan
+  says what it left out, and does not then say the host matches the spec.
+- `-l` that is not `key=value`, or that picks out no VM, is refused.
+- Labels change nothing about a VM: adding or changing one restarts nothing.
+
+### VMs started by hand
+
+`autostart = false` keeps a VM from being started at boot or by `up`. `up`
+still makes it, rebuilds it and puts its unit right, and a VM of that kind
+that is stopped is not a change in the plan. Start and stop it with
+`systemctl start` and `systemctl stop` on its unit
+(`spawnah-PROJECT-vm-NAME.service`). A change to one that is running
+restarts it, as for any VM; one that is stopped stays stopped.
 
 `status` shows each resource's state, how many times systemd has restarted it
 since it was last started by `up` or by hand, and its address. For an
@@ -154,6 +190,8 @@ run VMs.
 | `vm.NAME.disk` | `10G` | At least 4G |
 | `vm.NAME.bridge` | none | A bridge the host already has. See networks, below |
 | `vm.NAME.networks` | none | Up to four networks from the spec, a network card on each. See several network cards, below |
+| `vm.NAME.autostart` | `true` | `false`: not started at boot or by `up`, only by hand. See VMs started by hand, above |
+| `vm.NAME.labels` | none | Labels, such as `{ role = "ci" }`, for picking VMs out with `-l`. See picking out VMs with labels, above |
 | `vm.NAME.depends_on` | none | VMs of the spec whose units start before this one's, at boot and at `up`, and stop after it when the host shuts down. It orders the units only: it does not wait for a guest to be ready, or start a VM that was stopped by hand. A VM waits while one it names is still starting, which for one whose starts are slowed can be minutes, and starts whether or not that one then fails. Changing the list restarts the VM |
 | `vm.NAME.mac` | derived from the names | The first network card's MAC address. The same on every start either way |
 | `vm.NAME.ip` | from the pool | An address on the VM's first network that is kept for it. Not for a VM whose only card is on `bridge` |
