@@ -241,7 +241,9 @@ VM whose disk was built from something else is planned as a replace:
   not looked up: rebuild its VM by changing the name or tag.
 - A VM is only checked once its disk has been built while the image could be
   looked up. One made before that is not checked until its disk is next
-  rebuilt, and `plan` and `up` say so in a note each time.
+  rebuilt, and `plan` and `up` say so in a note whenever the registry
+  answers. An ephemeral VM is not left so: it is refreshed, since a new disk
+  costs it nothing.
 - Only a registry reached over HTTPS with a certificate the host trusts is
   asked, with the login `auth_file` holds for it as a user and password.
   podman's own registry settings, mirrors and credential helpers included,

@@ -875,12 +875,25 @@ func TestRefreshCommand(t *testing.T) {
 		"\n[vm.keep]\nimage = \"quay.io/fedora/fedora-bootc:45\"\n")
 	now := "sha256:" + strings.Repeat("a", 64)
 	f.env.digest = func(context.Context, string, string) (string, error) { return now, nil }
-	f.install()
+	// The units as an `up` that could ask the registry writes them: with
+	// the image on record.
+	c, err := config.Load(f.specPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range resource.FromConfig(c) {
+		if r.Kind == resource.KindVM {
+			r.ImageDigest = now
+		}
+		file := unit.Render(r, unit.Options{Bin: "/usr/local/bin/spawnah", UnitDir: f.env.unitDir})
+		if err := os.WriteFile(file.Path, []byte(file.Content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	refresh := func(args ...string) (int, string) {
 		f.out.Reset()
 		return run(f.env, append([]string{"refresh", "-f", f.specPath}, args...)), f.out.String()
 	}
-	// Units that record no image yet are not checked, so nothing has moved.
 	if code, out := refresh("-y"); code != exitOK || !strings.Contains(out, "No ephemeral VM's image has moved.") {
 		t.Fatalf("nothing moved: code %d\n%s", code, out)
 	}
@@ -918,7 +931,7 @@ func TestPlanSaysWhatItCouldNotCheck(t *testing.T) {
 	// The VM was installed with no image on record, so once the registry
 	// answers the plan says that a move would not be seen.
 	f.env.digest = func(context.Context, string, string) (string, error) { return "sha256:now", nil }
-	if code, out := f.plan(); code != exitOK || !strings.Contains(out, "note: vm.web: its disk was built while") {
+	if code, out := f.plan(); code != exitOK || !strings.Contains(out, "note: vm.web: what its disk was built from is not on record") {
 		t.Errorf("nothing on record: code %d\n%s", code, out)
 	}
 	f.env.digest = nil

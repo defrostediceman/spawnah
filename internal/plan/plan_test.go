@@ -224,3 +224,20 @@ func TestMovedImageOfEphemeralVMIsARefresh(t *testing.T) {
 		t.Errorf("a VM that keeps its disk: %+v", actions)
 	}
 }
+
+// An ephemeral VM whose disk was built with nothing on record of its image
+// is refreshed, which records it; any other VM is left alone.
+func TestUnrecordedImageOfEphemeralVMIsARefresh(t *testing.T) {
+	for _, ephemeral := range []bool{true, false} {
+		vm := &resource.VM{Image: "x:1", Ephemeral: ephemeral}
+		d := resource.Resource{Project: "lab", Kind: resource.KindVM, Name: "job", Hash: "h", DiskHash: "d", ImageDigest: "sha256:now", VM: vm}
+		e := host.Existing{Project: "lab", Kind: resource.KindVM, Name: "job", Hash: "h", DiskHash: "d", Active: true}
+		actions := Diff([]resource.Resource{d}, []host.Existing{e})
+		if ephemeral && (len(actions) != 1 || actions[0].Op != Refresh || actions[0].Destructive()) {
+			t.Errorf("ephemeral: %+v", actions)
+		}
+		if !ephemeral && len(actions) != 0 {
+			t.Errorf("not ephemeral: %+v", actions)
+		}
+	}
+}

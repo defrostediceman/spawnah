@@ -95,6 +95,13 @@ func Diff(desired []resource.Resource, existing []host.Existing) []Action {
 			if d.VM.Ephemeral && e.Hash == d.Hash {
 				a.Op = Refresh
 			}
+		case d.Kind == resource.KindVM && d.VM != nil && d.VM.Ephemeral && d.ImageDigest != "" && e.ImageDigest == "" && e.Hash == d.Hash:
+			// A disk built while the image could not be looked up has
+			// nothing on record to tell a moved tag by. An ephemeral VM
+			// keeps nothing on its disk, so it is given one of the image as
+			// it now is, and that is recorded.
+			a = Action{Op: Refresh, Desired: d, Existing: e,
+				Changes: []string{"image (what its disk was built from is not on record)"}}
 		case e.Hash != d.Hash:
 			a = Action{Op: Update, Desired: d, Existing: e, Changes: changes(d.SpecJSON(), e.Spec)}
 		case !e.Active:

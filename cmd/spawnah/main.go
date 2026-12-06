@@ -412,8 +412,10 @@ func (e env) noteUnrecorded(desired []resource.Resource, existing []host.Existin
 			continue
 		}
 		for _, x := range existing {
-			if x.Kind == resource.KindVM && x.Name == d.Name && x.ImageDigest == "" && x.DiskHash == d.DiskHash {
-				fmt.Fprintf(e.stderr, "note: vm.%s: its disk was built while %s could not be looked up, so a moved tag is not seen until the disk is next rebuilt\n", d.Name, d.VM.Image)
+			// An ephemeral VM is given a new disk instead: see plan.Diff.
+			if x.Kind == resource.KindVM && x.Name == d.Name && x.ImageDigest == "" && x.DiskHash == d.DiskHash &&
+				(d.VM == nil || !d.VM.Ephemeral || x.Hash != d.Hash) {
+				fmt.Fprintf(e.stderr, "note: vm.%s: what its disk was built from is not on record (%s could not be looked up then), so a moved tag is not seen until the disk is next rebuilt\n", d.Name, d.VM.Image)
 			}
 		}
 	}
