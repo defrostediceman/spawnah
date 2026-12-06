@@ -31,7 +31,7 @@ import (
 type trouble struct {
 	// Since is when the present trouble began; zero when there is none.
 	Since time.Time `json:"since"`
-	// Last is when a start was last begun.
+	// Last is when a start was last begun, or something last went wrong.
 	Last time.Time `json:"last"`
 	// Error is the latest thing that went wrong.
 	Error string `json:"error,omitempty"`
@@ -87,6 +87,10 @@ func (t *trouble) went(now time.Time, what string) {
 	if t.Since.IsZero() || t.Since.After(now) {
 		t.Since = now
 	}
+	// The note is fresh as of now, not as of the start that led here: a VM
+	// held to its guest's report may run for long before it stops without
+	// one, and the trouble is not to be forgotten for that.
+	t.Last = now
 	t.Error = what
 }
 

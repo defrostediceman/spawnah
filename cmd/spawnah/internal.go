@@ -329,7 +329,12 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 		if reported != nil {
 			select {
 			case <-finished:
-				return
+				// A report that came as the VM stopped still counts.
+				select {
+				case <-reported:
+				default:
+					return
+				}
 			case <-reported:
 			}
 			well = true
@@ -358,6 +363,14 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 		}
 	}()
 	code, err := s.Run(ctx)
+	// A guest that reports and powers off in one breath: what it said may
+	// still be on its way through the socket.
+	if reported != nil {
+		select {
+		case <-reported:
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 	// The watcher is done with the note before this looks at it.
 	close(finished)
 	<-watched

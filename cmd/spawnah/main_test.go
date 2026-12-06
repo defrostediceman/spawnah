@@ -774,7 +774,7 @@ func TestTrouble(t *testing.T) {
 	// Trouble ends when the VM stays up: the start after is not delayed.
 	tr = trouble{}
 	simulate(&tr, 0, true, 0)
-	now := start.Add(time.Hour)
+	now := tr.Last.Add(time.Second)
 	if wait := tr.begin(now); wait != 5*time.Minute {
 		t.Errorf("after an hour of failures the wait is %s", wait)
 	}
@@ -1136,6 +1136,7 @@ func TestGuestReportsItIsHealthy(t *testing.T) {
 	}
 	defer os.RemoveAll(dir)
 	state := filepath.Join(dir, "trouble.json")
+	t.Setenv("NOTIFY_SOCKET", "") // vm-run sets it for its child; put back after
 	var stderr bytes.Buffer
 	run := func(script string) int {
 		return cmdInternal(env{stderr: &stderr}, []string{"vm-run", "--socket", filepath.Join(dir, "console"),

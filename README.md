@@ -484,8 +484,12 @@ must not see what the last one left: a CI runner, for instance.
 
   The guest reports it by writing the line `STATUS=runner registered` to the
   socket systemd names in the credential `vmm.notify_socket`
-  (`vsock-stream:2:PORT`: connect to CID 2 at that port). `systemd-notify
-  --status=` does that from a shell; from a service on Fedora, SELinux stops
+  (`vsock-stream:2:PORT`: connect to CID 2 at that port). The text has to
+  be one that only the guest's own work sends, and is matched whole: the
+  guest's systemd reports statuses of its own the same way, `Ready.` among
+  them. From a root shell, `NOTIFY_SOCKET=$(cat
+  /run/credentials/@system/vmm.notify_socket) systemd-notify --status="runner
+  registered"` sends it. From a service on Fedora, SELinux stops
   `systemd-notify` opening the socket, and a few lines of Python or anything
   else that connects and writes the line do instead:
 
