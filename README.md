@@ -131,6 +131,7 @@ reboot ten seconds after a panic instead.
 | `vm.NAME.tpm` | `false` | A virtual TPM whose state is kept with the disk |
 | `vm.NAME.secure_boot` | `false` | Boot with Secure Boot enforced, using the firmware's vendor keys |
 | `vm.NAME.ephemeral` | `false` | What the guest writes is thrown away at every stop. See ephemeral VMs, below |
+| `vm.NAME.max_uptime` | none | The longest an ephemeral VM runs from one start, such as `7h`; at least `1m`. See ephemeral VMs, below |
 | `vm.NAME.data` | none | The size of a second, persistent disk, at least 64M. See data disks, below |
 | `vm.NAME.install.filesystem` | `xfs` | The root filesystem: `xfs`, `ext4` or `btrfs` |
 | `vm.NAME.install.bootloader` | bootc's choice | `grub` or `systemd`. Naming either is a different disk from leaving it out |
@@ -440,6 +441,13 @@ must not see what the last one left: a CI runner, for instance.
   `spawnah down` and `systemctl stop` stop it and it stays stopped.
 - A reboot inside the guest keeps what was written: only a power-off, or a
   stop from the host, gives a new root.
+- `max_uptime = "7h"` has the host stop a VM that has run that long from one
+  start, as `systemctl stop` would, and start it again with a new root. A data
+  disk is kept, as at any stop. It is for a guest that is stuck where nothing
+  inside it can tell: one that never finished booting, or hangs outside its
+  kernel. Set it longer than the longest job. The journal says "Service
+  reached runtime time limit" under the VM's unit, and `status` counts the
+  restart.
 - The TPM's state and the firmware's variables are kept across starts, until
   the VM moves to a new image (below). Credentials are passed in again at
   each start.

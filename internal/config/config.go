@@ -17,6 +17,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -82,6 +83,10 @@ type VM struct {
 	// Ephemeral makes every start begin from the VM's disk as it stands: what
 	// the guest writes is thrown away when the VM stops.
 	Ephemeral bool `toml:"ephemeral"`
+	// MaxUptime is the longest an ephemeral VM runs from one start. The host
+	// then stops it, and it starts again with a new root: for a guest that
+	// is stuck where nothing inside it can tell.
+	MaxUptime Duration `toml:"max_uptime"`
 	// Data is the size of a second disk that outlives the first: it is kept
 	// when the VM's disk is rebuilt, and when the VM is ephemeral.
 	Data   Size   `toml:"data"`
@@ -345,6 +350,13 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 		errs = append(errs, fmt.Errorf("data %s: is more than a disk can be", v.Data))
 	case v.Data%512 != 0:
 		errs = append(errs, fmt.Errorf("data %d: must be a whole number of 512-byte sectors", uint64(v.Data)))
+	}
+	switch {
+	case v.MaxUptime == 0:
+	case !v.Ephemeral:
+		errs = append(errs, errors.New("max_uptime: is for a VM with ephemeral = true, whose root is thrown away at every stop anyway"))
+	case v.MaxUptime < Duration(time.Minute):
+		errs = append(errs, fmt.Errorf("max_uptime %s: must be at least 1m", v.MaxUptime))
 	}
 	// systemd-vmspawn creates a single tap device per VM.
 	if len(v.Networks) > 1 {

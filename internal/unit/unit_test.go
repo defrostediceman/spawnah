@@ -209,6 +209,15 @@ func TestEphemeralVMUnit(t *testing.T) {
 		"vm-poweroff --machine lab-job --timeout 90s --runtime "+overlay+"\n",
 		"Restart=always\n")
 
+	if strings.Contains(content, "RuntimeMaxSec") {
+		t.Errorf("a VM with no max_uptime has a limit:\n%s", content)
+	}
+	c, err = config.Parse("project = \"lab\"\n[vm.job]\nimage = \"x\"\nephemeral = true\nmax_uptime = \"7h\"\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAll(t, "max_uptime", Render(resource.FromConfig(c)[0], opts(t)).Content, "Restart=always\nRuntimeMaxSec=25200\n")
+
 	plain := Render(resources(t)["vm.solo"], opts(t)).Content
 	for _, absent := range []string{"--ephemeral", "console --runtime", "Restart=always"} {
 		if strings.Contains(plain, absent) {
