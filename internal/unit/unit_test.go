@@ -114,6 +114,47 @@ func TestVMUnit(t *testing.T) {
 	wantAll(t, "solo", solo, "--tpm=no")
 }
 
+func TestSecureBootUnit(t *testing.T) {
+	keys := filepath.Join(t.TempDir(), "keys.fd")
+	if err := os.WriteFile(keys, []byte("keys"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	render := func(rest string) (resource.Resource, string) {
+		t.Helper()
+		c, err := config.Parse("project = \"lab\"\n[vm.a]\nimage = \"os:1\"\n"+rest, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := resource.FromConfig(c)[0]
+		return r, Render(r, opts(t)).Content
+	}
+	dir := "/var/lib/spawnah/lab/vms/a"
+	vendor, content := render("secure_boot = true\n")
+	wantAll(t, "vendor keys", content,
+		"--secure-boot=yes --firmware-features=enrolled-keys --efi-nvram-state="+dir+"/efi-vars-secure-boot")
+
+	// The operator's keys: no firmware with keys of its own, and variables
+	// that are kept under the sum of the file they start from.
+	own, content := render("secure_boot = true\nsecure_boot_vars = \"" + keys + "\"\n")
+	wantAll(t, "own keys", content,
+		"--secure-boot=yes --efi-nvram-template="+keys+" --efi-nvram-state="+dir+"/efi-vars-own-"+own.VM.SecureBootVarsSum)
+	if strings.Contains(content, "enrolled-keys") {
+		t.Errorf("a VM with its own keys asks for firmware with the vendor's:\n%s", content)
+	}
+	if own.Hash == vendor.Hash {
+		t.Error("the operator's keys do not change what the VM is")
+	}
+	if own.DiskHash != vendor.DiskHash {
+		t.Error("the operator's keys change the disk")
+	}
+	if err := os.WriteFile(keys, []byte("other keys"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if other, _ := render("secure_boot = true\nsecure_boot_vars = \"" + keys + "\"\n"); other.Hash == own.Hash {
+		t.Error("other keys in the file do not change what the VM is")
+	}
+}
+
 // Every unit must be readable back by discovery.
 func TestMetadataRoundTrip(t *testing.T) {
 	rs, o := resources(t), opts(t)
