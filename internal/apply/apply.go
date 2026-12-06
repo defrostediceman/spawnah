@@ -270,6 +270,16 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 	if err := a.fresh(r); err != nil {
 		return err
 	}
+	if r.Kind == resource.KindVM && r.VM.Manual {
+		// Kept from boot, and running again only if it was running.
+		if err := a.Systemd.Disable(ctx, r.UnitName()); err != nil {
+			return err
+		}
+		if act.Existing == nil || !act.Existing.Active {
+			return nil
+		}
+		return hint.Wrap(a.Systemd.Restart(ctx, r.UnitName()), "see why with: journalctl -e -u %s", r.UnitName())
+	}
 	return a.start(ctx, r.UnitName(), true)
 }
 

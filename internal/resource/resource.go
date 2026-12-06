@@ -90,6 +90,8 @@ type VM struct {
 	Disk    uint64 `json:"disk"`
 	Network string `json:"network,omitempty"`
 	Bridge  string `json:"bridge,omitempty"`
+	// Manual is a VM that is not started at boot or by `up`.
+	Manual bool `json:"manual,omitempty"`
 	// DependsOn names the VMs whose units are started before this one's.
 	DependsOn []string `json:"depends_on,omitempty"`
 	// HostBridge is a bridge the host owns that the VM joins instead of one
@@ -297,6 +299,7 @@ func FromConfig(c *config.Config) []Resource {
 		v := c.VMs[name]
 		spec := &VM{
 			DependsOn:         v.DependsOn,
+			Manual:            !v.Starts(),
 			Machine:           MachineName(c.Project, name),
 			Image:             v.Image,
 			CPUs:              v.CPUs,

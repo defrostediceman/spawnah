@@ -1204,3 +1204,60 @@ func TestReplaceFlag(t *testing.T) {
 		t.Errorf("destroy took --replace: code %d", code)
 	}
 }
+
+func TestLabelSelector(t *testing.T) {
+	f := newFixture(t)
+	f.env.root = true
+	both := spec + "[vm.web.labels]\nrole = \"web\"\n\n[vm.ci]\nimage = \"quay.io/fedora/fedora-bootc:45\"\nnetworks = [\"lan\"]\n[vm.ci.labels]\nrole = \"ci\"\n\n[vm.db]\nimage = \"quay.io/fedora/fedora-bootc:45\"\n"
+	f.writeSpec(both)
+	runIt := func(args ...string) (int, string) {
+		t.Helper()
+		f.out.Reset()
+		return run(f.env, append(args, "-f", f.specPath)), f.out.String()
+	}
+	// Only the VM picked out and the network it is on.
+	code, out := runIt("plan", "-l", "role=ci")
+	if code != exitChanges || !strings.Contains(out, "vm.ci") || !strings.Contains(out, "network.lan") ||
+		strings.Contains(out, "vm.web") || strings.Contains(out, "vm.db") {
+		t.Errorf("plan -l: code %d\n%s", code, out)
+	}
+	f.install()
+	// A VM taken out of the spec is not deleted with -l, nor is a network
+	// changed under VMs that were not picked.
+	f.writeSpec(strings.Replace(strings.Replace(both, "[vm.db]\nimage = \"quay.io/fedora/fedora-bootc:45\"\n", "", 1), "10.50.0.0/24", "10.51.0.0/24", 1))
+	code, out = runIt("plan", "-l", "role=ci")
+	if code != exitOK || strings.Contains(out, "vm.db") || strings.Contains(out, "~ network.lan") ||
+		!strings.Contains(out, "network.lan is left as it is with -l") || !strings.Contains(out, "1 change(s) to their networks are left for a run without -l") {
+		t.Errorf("plan -l after edits: code %d\n%s", code, out)
+	}
+	if code, out := runIt("status", "-l", "role=web"); code != exitOK || !strings.Contains(out, "vm.web") || strings.Contains(out, "vm.ci") {
+		t.Errorf("status -l: code %d\n%s", code, out)
+	}
+	// Mistakes are said, not taken for a host that matches.
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"plan", "-l", "role"}, `-l "role": not a label`},
+		{[]string{"plan", "-l", "role=nope"}, "no VM of the spec has those labels"},
+		{[]string{"plan", "-l", "role=ci", "--replace", "web"}, "--replace web: the VM is not one that -l picks out"},
+	} {
+		if code, out := runIt(tc.args...); code != exitError || !strings.Contains(out, tc.want) {
+			t.Errorf("%v: code %d\n%s", tc.args, code, out)
+		}
+	}
+	// destroy -l takes the VMs picked out and nothing else.
+	f.writeSpec(both)
+	f.env.stdin = strings.NewReader("yes\n")
+	if code, out := runIt("destroy", "-l", "role=ci"); code != exitOK || !strings.Contains(out, "This destroys the disk of 1 VM (vm.ci)") || strings.Contains(out, "network.lan") {
+		t.Errorf("destroy -l: code %d\n%s", code, out)
+	}
+	left, _ := os.ReadDir(f.env.unitDir)
+	var names []string
+	for _, l := range left {
+		names = append(names, l.Name())
+	}
+	if got := strings.Join(names, " "); got != "spawnah-lab-net-lan.service spawnah-lab-vm-db.service spawnah-lab-vm-web.service" {
+		t.Errorf("units left: %s", got)
+	}
+}

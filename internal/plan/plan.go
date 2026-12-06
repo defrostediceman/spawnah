@@ -131,6 +131,10 @@ func DiffReplacing(desired []resource.Resource, existing []host.Existing, replac
 			// The spec is the same and the unit is not what was written
 			// from it: it is written again.
 			a = Action{Op: Update, Desired: d, Existing: e, Changes: []string{"unit file (changed by hand since spawnah wrote it)"}}
+		case d.Kind == resource.KindVM && d.VM != nil && d.VM.Manual:
+			// Neither stopped nor kept from boot is anything to put right
+			// for a VM that is started by hand.
+			continue
 		case !e.Active || e.Disabled:
 			a = Action{Op: Start, Desired: d, Existing: e}
 		default:
