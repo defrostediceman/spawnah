@@ -93,6 +93,8 @@ type VM struct {
 	Disk     uint64 `json:"disk"`
 	Network  string `json:"network,omitempty"`
 	Bridge   string `json:"bridge,omitempty"`
+	// Restart is "always" or "never"; empty for systemd's on-failure.
+	Restart string `json:"restart,omitempty"`
 	// Manual is a VM that is not started at boot or by `up`.
 	Manual bool `json:"manual,omitempty"`
 	// DependsOn names the VMs whose units are started before this one's.
@@ -303,6 +305,7 @@ func FromConfig(c *config.Config) []Resource {
 		spec := &VM{
 			DependsOn:         v.DependsOn,
 			Manual:            !v.Starts(),
+			Restart:           v.Restart,
 			Machine:           MachineName(c.Project, name),
 			Image:             v.Image,
 			DiskFrom:          v.DiskFrom,
