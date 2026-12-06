@@ -786,3 +786,11 @@ a PR with the result. The repository has to allow GitHub Actions to create
 pull requests for that last step. A PR opened that way shows no checks of its
 own, since GitHub starts none for it: they ran in the workflow, before it was
 opened. Closing and reopening it runs them on the PR itself.
+
+A release is made by pushing a tag `vMAJOR.MINOR.PATCH`, with an optional
+prerelease part such as `v0.1.0-rc.1`, on a commit that is on `main`. A
+workflow runs `just ci` and the end to end test, builds both binaries with
+`just release-assets TAG`, stamped with the tag, and publishes them with
+their sums as a GitHub release; a tag with a prerelease part makes a
+prerelease. `just release-assets TAG DIR` builds the same files locally, into
+a directory that is new or empty.
