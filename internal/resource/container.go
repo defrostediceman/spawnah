@@ -42,7 +42,26 @@ type Container struct {
 	// Isolated is set for one whose networks have no way out, which is
 	// given no DNS servers: it could reach none.
 	Isolated bool `json:"isolated,omitempty"`
+	// HostLink is its interface on a network of the host's, if it has one.
+	HostLink *HostLink `json:"host_link,omitempty"`
 }
+
+// HostLink is a container's interface on a network of the host's: a veth on
+// the host's bridge, a macvlan or an ipvlan on the host's NIC, or the NIC.
+type HostLink struct {
+	// Kind is "bridge", "macvlan", "ipvlan" or "interface".
+	Kind string `json:"kind"`
+	// Parent is the host's bridge or NIC.
+	Parent string `json:"parent"`
+	// Tap is a veth's host end.
+	Tap     string `json:"tap,omitempty"`
+	MAC     string `json:"mac,omitempty"`
+	Address string `json:"address"`
+	Gateway string `json:"gateway,omitempty"`
+}
+
+// OwnNetwork reports whether it has a network namespace of its own.
+func (ct *Container) OwnNetwork() bool { return len(ct.NICs) > 0 || ct.HostLink != nil }
 
 // Netns is the network namespace of a container with interfaces of its own,
 // made before it starts and named so that nspawn can be given it.
@@ -67,7 +86,13 @@ func containerResource(c *config.Config, name string, ct config.Container) Resou
 		After:        afterUnits(c, ct.DependsOn),
 		IP:           ct.IP,
 	}
-	spec.Isolated = len(ct.Networks) > 0
+	if kind, parent := ct.HostLink(); kind != "" {
+		spec.HostLink = &HostLink{Kind: kind, Parent: parent, MAC: ct.HostMAC, Address: ct.Address, Gateway: ct.Gateway}
+		if kind == "bridge" {
+			spec.HostLink.Tap = ExtraTap(c.Project, name, "container bridge "+parent)
+		}
+	}
+	spec.Isolated = len(ct.Networks) > 0 && ct.Gateway == ""
 	for _, n := range ct.Networks {
 		if c.Networks[n].Mode != config.ModeIsolated {
 			spec.Isolated = false

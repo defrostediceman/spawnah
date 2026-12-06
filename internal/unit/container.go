@@ -42,12 +42,25 @@ func containerService(r resource.Resource, o Options) string {
 	// with it, and one that has lost its networks must still lose its
 	// namespace. Down copes with one that is not there.
 	netPre, netPost := "", "ExecStopPost="+quoteArgs(o.Bin, "internal", "ct-net-down", "--netns", ct.Netns())+"\n"
-	if len(ct.NICs) > 0 {
+	if ct.OwnNetwork() {
 		netArgs := []string{"--netns", ct.Netns()}
 		for i, n := range ct.NICs {
-			link := ctnet.Link{Tap: n.Tap, MAC: n.MAC, Bridge: n.Bridge}
+			link := ctnet.Link{Kind: ctnet.KindNetwork, Tap: n.Tap, MAC: n.MAC, Bridge: n.Bridge}
 			if i == 0 && ct.IP != "" {
 				link.IP, _ = netip.ParseAddr(ct.IP)
+			}
+			netArgs = append(netArgs, "--link", link.String())
+		}
+		if hl := ct.HostLink; hl != nil {
+			link := ctnet.Link{Kind: hl.Kind, Tap: hl.Tap, MAC: hl.MAC}
+			if hl.Kind == ctnet.KindBridge {
+				link.Bridge = hl.Parent
+			} else {
+				link.Parent = hl.Parent
+			}
+			link.Address, _ = netip.ParsePrefix(hl.Address)
+			if hl.Gateway != "" {
+				link.Gateway, _ = netip.ParseAddr(hl.Gateway)
 			}
 			netArgs = append(netArgs, "--link", link.String())
 		}

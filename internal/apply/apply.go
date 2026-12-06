@@ -387,10 +387,10 @@ func checkContainer(ct *resource.Container) error {
 				"bind onto a directory or file the image has, or add it to the image")
 		}
 	}
-	if len(ct.NICs) > 0 && !ct.Isolated {
+	if ct.OwnNetwork() && !ct.Isolated {
 		if _, err := os.Stat(uplinkResolvConf); err != nil {
-			return hint.New(fmt.Sprintf("networks: %s is not there, which a container on networks of its own takes its DNS servers from", uplinkResolvConf),
-				"run systemd-resolved on the host, or leave networks out to share the host's network")
+			return hint.New(fmt.Sprintf("%s is not there, which a container with a network of its own takes its DNS servers from", uplinkResolvConf),
+				"run systemd-resolved on the host, or leave its networks out to share the host's network")
 		}
 	}
 	return checkCredentials(&resource.VM{Credentials: ct.Credentials})

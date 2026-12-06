@@ -737,6 +737,8 @@ cpus    = 0.5
 | `container.NAME.autostart`, `depends_on`, `labels` | | As for a VM. `depends_on` may name VMs and containers, and they theirs |
 | `container.NAME.networks` | none | Up to 16 of the spec's networks, an interface on each. See networks, below |
 | `container.NAME.ip`, `mac` | none, derived | As for a VM: the first interface's |
+| `container.NAME.bridge`, `macvlan`, `ipvlan`, `interface` | none | At most one: an interface on a network of the host's. See the host's networks, below |
+| `container.NAME.address`, `gateway` | | That interface's address, such as `192.168.1.50/24`, required, and its default route |
 
 - With no `networks` it shares the host's network: what it listens on, the
   host listens on.
@@ -753,8 +755,7 @@ cpus    = 0.5
 - `/etc` has a layer over it that goes when the container stops, so that
   it can be given an `/etc/resolv.conf`, which an unpacked image seldom has.
   The program cannot write there either.
-- Not yet: the host's own bridges and NICs, devices such as GPUs, seccomp
-  changes.
+- Not yet: devices such as GPUs, seccomp changes.
 
 ### Containers on networks
 
@@ -797,6 +798,40 @@ way a VM is:
   no say over the namespace otherwise: it cannot change its addresses or
   routes, and `CAP_NET_ADMIN` or `CAP_NET_RAW` in `capabilities` do not
   apply to it.
+
+### Containers on the host's networks
+
+```toml
+[container.web]
+root    = "/usr/share/homelab/oci/web"
+command = ["/bin/httpd", "-f", "-p", "80", "-h", "/srv/www"]
+macvlan = "enp1s0"
+address = "192.168.1.50/24"
+gateway = "192.168.1.1"
+```
+
+One of these puts the container on a network the host is on, beside any
+`networks` of the spec's:
+
+| Key | The container's interface |
+|---|---|
+| `bridge = "br0"` | A veth whose host end is a port of the host's bridge `br0` |
+| `macvlan = "enp1s0"` | A macvlan on the host's NIC: on that NIC's network with a MAC of its own, derived from the names and the host |
+| `ipvlan = "enp1s0"` | An ipvlan on the host's NIC: on that network under the NIC's MAC, for a network that allows one MAC per port |
+| `interface = "enp5s0"` | The host's NIC itself, taken from the host while the container runs and given back, down, when it stops |
+
+- It has the fixed `address` and, with `gateway`, a default route through
+  it, which is preferred to the spec's networks'. Nothing gives it an
+  address there: a lease from that network's DHCP server would have to be
+  renewed, and nothing in a container that runs one program does that.
+  Choose an address that network's DHCP server does not give out.
+- Its interface is `eth0` after the spec's networks, `eth1` after one, and
+  so on; a NIC moved in keeps its name.
+- A macvlan cannot reach the host on the same NIC, nor the host it: the
+  kernel passes nothing between them. Use `bridge` for a container the host
+  must reach, or give the host a macvlan of its own on the NIC.
+- spawnah's firewall is not on these networks: the container is reached
+  there as the network allows.
 
 ## Disks from elsewhere
 
