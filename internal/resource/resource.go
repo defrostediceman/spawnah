@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/defrostediceman/spawnah/internal/config"
 )
@@ -106,6 +107,9 @@ type VM struct {
 	RebootOnPanic    bool `json:"reboot_on_panic,omitempty"`
 	LogConsole       bool `json:"log_console,omitempty"`
 	Ephemeral        bool `json:"ephemeral,omitempty"`
+	// MaxUptime is how many seconds an ephemeral VM may run from one start;
+	// zero for no limit.
+	MaxUptime uint64 `json:"max_uptime,omitempty"`
 	// Install is nil when the image is installed the default way, so that
 	// VMs made before the options existed keep their hashes.
 	Install *Install `json:"install,omitempty"`
@@ -267,6 +271,7 @@ func FromConfig(c *config.Config) []Resource {
 			RebootOnPanic:      v.Inject.RebootOnPanic,
 			LogConsole:         v.LogConsole,
 			Ephemeral:          v.Ephemeral,
+			MaxUptime:          uint64(time.Duration(v.MaxUptime) / time.Second), //nolint:gosec // config refuses a negative one
 			Data:               uint64(v.Data),
 			Credentials:        v.Inject.Credentials,
 			CredentialCommands: v.Inject.CredentialCommands,

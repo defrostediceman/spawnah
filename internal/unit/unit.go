@@ -127,6 +127,12 @@ func vmService(r resource.Resource, o Options) string {
 		// A guest that powers itself off has finished with this root and is
 		// due a new one. `systemctl stop` still stops it.
 		restart = "always"
+		// One that has run for as long as it may is stopped as `systemctl
+		// stop` would stop it, by ExecStop, and counts as failed, so it is
+		// started again.
+		if v.MaxUptime > 0 {
+			restart += fmt.Sprintf("\nRuntimeMaxSec=%d", v.MaxUptime)
+		}
 	}
 	if v.LogConsole {
 		// A booting guest prints more in a moment than journald lets one
