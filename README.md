@@ -190,6 +190,7 @@ run VMs.
 | `vm.NAME.disk` | `10G` | At least 4G |
 | `vm.NAME.bridge` | none | A bridge the host already has. See networks, below |
 | `vm.NAME.networks` | none | Up to four networks from the spec, a network card on each. See several network cards, below |
+| `vm.NAME.restart` | `on-failure` | When systemd starts the VM again after it stops by itself: `on-failure`, `always` (a guest that powers off is started again) or `never`. Not for an ephemeral VM, which is always started again. `systemctl stop` stops a VM whatever this says, and `up` starts one that is down unless it has `autostart = false`. Changing it restarts the VM |
 | `vm.NAME.autostart` | `true` | `false`: not started at boot or by `up`, only by hand. See VMs started by hand, above |
 | `vm.NAME.labels` | none | Labels, such as `{ role = "ci" }`, for picking VMs out with `-l`. See picking out VMs with labels, above |
 | `vm.NAME.depends_on` | none | VMs of the spec whose units start before this one's, at boot and at `up`, and stop after it when the host shuts down. It orders the units only: it does not wait for a guest to be ready, or start a VM that was stopped by hand. A VM waits while one it names is still starting, which for one whose starts are slowed can be minutes, and starts whether or not that one then fails. Changing the list restarts the VM |
@@ -272,7 +273,7 @@ bridge = "br0"
   network gives the VM its address.
 - The bridge must exist when `up` runs. When the VM starts, at boot for
   instance, it waits 30 seconds for the bridge and is then tried again a few
-  times before it is left stopped.
+  times before it is left stopped; with `restart = "never"`, not at all.
 - A bridge that is removed and made again while the VM runs, as restarting
   its connection in NetworkManager does, leaves the VM cut off until it is
   restarted.
@@ -437,10 +438,12 @@ every start, such as a token that works once:
   nobody else, as written and where any link in the path leads: `up` refuses
   one that another user could change, since it is run as root. It runs on the
   host as root, with no shell, before every start of the VM: at `up`, at boot,
-  and when an ephemeral VM's guest powers off and is started again.
+  and whenever systemd starts the VM again: an ephemeral VM's, or one with
+  `restart = "always"`, after its guest powers off.
 - What it prints is the value, less one newline at the end. It has 30 seconds.
   If it fails, prints nothing or runs out of time, the VM does not start and
-  is tried again.
+  is tried again, unless it has `restart = "never"`: that one stays down until
+  `spawnah up` or `systemctl start`.
 - A VM in trouble is tried again more slowly the longer the trouble lasts:
   every few seconds for the first minute, then every 20 seconds or so, then
   once a minute, and after half an hour once every five minutes. Trouble is

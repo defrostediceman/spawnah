@@ -874,8 +874,12 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 				// A VM held to its guest's report is in trouble while it
 				// runs too, for as long as the guest has not said it is well.
 				(st == "active" && r.VM.HealthyStatus != "" || st != "active" && time.Since(t.Last) < staleTrouble) {
-				said = []string{fmt.Sprintf("%s has been in trouble since %s (%s); it is tried again, more slowly the longer this lasts",
-					r.ID(), t.Since.Local().Format("2006-01-02 15:04:05"), t.Error)}
+				again := "it is tried again, more slowly the longer this lasts"
+				if r.VM.Restart == "never" && st != "active" {
+					again = "with restart = \"never\" it is not tried again until spawnah up or systemctl start"
+				}
+				said = []string{fmt.Sprintf("%s has been in trouble since %s (%s); %s",
+					r.ID(), t.Since.Local().Format("2006-01-02 15:04:05"), t.Error, again)}
 			}
 			// systemd forgets its outcomes when it reloads its units, which
 			// any `up` makes it do. A unit that is down still gets a pointer.

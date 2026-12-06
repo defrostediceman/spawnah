@@ -537,3 +537,26 @@ image = "x"
 		t.Errorf("the host's secret is passed to the guest, or a placeholder is left:\n%s", content)
 	}
 }
+
+func TestRestartPolicy(t *testing.T) {
+	for in, want := range map[string]string{"": "Restart=on-failure\n", "restart = \"on-failure\"\n": "Restart=on-failure\n",
+		"restart = \"always\"\n": "Restart=always\n", "restart = \"never\"\n": "Restart=no\n"} {
+		c, err := config.Parse("project = \"lab\"\n[vm.a]\nimage = \"os:1\"\n"+in, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := resource.FromConfig(c)[0]
+		wantAll(t, in, Render(r, opts(t)).Content, want)
+		if (in == "" || strings.Contains(in, "on-failure")) && strings.Contains(r.SpecJSON(), "restart") {
+			t.Errorf("%q: the default is part of what the VM is", in)
+		}
+	}
+	for in, want := range map[string]string{
+		"restart = \"sometimes\"\n":               "want on-failure, always or never",
+		"restart = \"never\"\nephemeral = true\n": "an ephemeral VM is always started again",
+	} {
+		if _, err := config.Parse("project = \"lab\"\n[vm.a]\nimage = \"os:1\"\n"+in, t.TempDir()); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: err = %v; want %q", in, err, want)
+		}
+	}
+}
