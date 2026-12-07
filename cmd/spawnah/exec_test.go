@@ -109,8 +109,8 @@ func TestExec(t *testing.T) {
 		setup func()
 		want  string
 	}{
-		{[]string{}, nil, "exec takes a container name"},
-		{[]string{"db"}, nil, `no container "db" in the spec`},
+		{[]string{}, nil, "exec takes a VM or container name"},
+		{[]string{"db"}, nil, `no VM or container "db" in the spec`},
 		{[]string{"-u", "app", "web"}, nil, "not root or a user number"},
 		{[]string{"web"}, func() { write("100/task/100/children", "") }, "lab-web is not running"},
 		{[]string{"web"}, func() { leader = "" }, "lab-web is not running"},

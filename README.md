@@ -20,8 +20,8 @@ spawnah up      -f examples/lab.toml   # make the host match the spec
 spawnah refresh -f examples/lab.toml   # only: new disks for ephemeral VMs whose image has moved
 spawnah status  -f examples/lab.toml   # state and addresses
 spawnah console -f examples/lab.toml web   # the VM's console
-spawnah ps      -f spawnah.toml            # what is up; "ps caddy": the processes in a container
-spawnah exec    -f spawnah.toml -it caddy  # a shell in a container; or a command after its name
+spawnah ps      -f spawnah.toml            # what is up; "ps caddy": the processes in a VM or container
+spawnah exec    -f spawnah.toml -it caddy  # a shell in a VM or container; or a command after its name
 spawnah check                          # does this host have what spawnah needs?
 spawnah images                         # the disks kept for making VMs; "images prune" and "images rm" remove them
 spawnah down    -f examples/lab.toml   # stop everything, keep disks
@@ -160,6 +160,25 @@ A guest cannot flood the journal with it: after a burst of a few thousand
 lines, 200 a second are kept and the rest are dropped, with a line saying how
 many. A line the guest does not end is passed on after a second, or in
 pieces if it grows long.
+
+`exec` runs a command in a running VM, or a shell, as it does in a
+container: `sudo spawnah exec web systemctl status`, `sudo spawnah exec -it
+web`. It runs as root, or as `-u 1000` or `-u 1000:1000`, and ends with the
+command's exit status; `-i` and `-t` are as for a container. It goes over SSH
+on the VM's vsock, so it needs no network: `systemd-vmspawn` makes a key for
+each run of the VM and hands the guest its public half, and a guest with
+systemd 256 or later and an SSH server listens there by itself. `sudo
+spawnah ps web` runs the guest's own `ps` that way.
+
+A stock Fedora 45 guest does not listen: its SELinux policy stops systemd
+listening on a vsock, and sshd reading the key it is handed. An image that
+allows it, with a small policy module, has `exec` over SSH. Until then a
+command, not a shell, is typed at the VM's console instead, with a line on
+standard error saying so. That needs a root shell waiting at the console's
+prompt, which `console_autologin = true` gives: it is not typed into a login
+prompt, an editor or a half-typed line, and only one runs at a time. It reads
+no input, its errors come with its output on standard output, and someone
+attached to the console sees it typed.
 
 A guest whose kernel panics normally halts, and the VM then stays running and
 unreachable. `reboot_on_panic = true` under `[vm.NAME.inject]` makes the guest
@@ -926,7 +945,7 @@ disk      = "40G"
   anything running as root in the guest can read.
 - `systemd-vmspawn` gives every guest a key of its own for SSH over the
   VM's vsock, so root on the host can log in to any guest whose image
-  listens there, whatever keys the spec injects.
+  listens there, whatever keys the spec injects. `spawnah exec` uses it.
 - `inject.hostname` only applies to an image with no hostname of its own: a
   static `/etc/hostname` in the image wins.
 - A `nat` or `routed` network's traffic is forwarded by the host, so the host's firewall must

@@ -65,10 +65,10 @@ Commands:
   status    Show the spec's resources, their state and addresses
   console   Attach this terminal to a VM's console:
             spawnah console [-f FILE] [--escape '^A'] VM
-  ps        Show the VMs and containers that are up; with a container's
-            name, the processes running in it: spawnah ps [CONTAINER]
-  exec      Run a command, or a shell, in a running container:
-            spawnah exec [-f FILE] [-u USER] [-it] CONTAINER [COMMAND [ARG...]]
+  ps        Show the VMs and containers that are up; with one's name,
+            the processes running in it: spawnah ps [VM|CONTAINER]
+  exec      Run a command, or a shell, in a running VM or container:
+            spawnah exec [-f FILE] [-u USER] [-it] NAME [COMMAND [ARG...]]
   images    List the disks built from images and kept for making VMs;
             "spawnah images prune" removes those no VM was made from,
             "spawnah images rm DISK..." the ones named
@@ -140,6 +140,8 @@ type env struct {
 	// environment given and connected as mode says, and returns its exit
 	// status.
 	interact func(args, environ []string, mode console.Mode) (int, error)
+	// onConsole types a command at a VM's console: see console.RunOnConsole.
+	onConsole func(ctx context.Context, socket, command string, out io.Writer) (int, error)
 	// running has status show only the VMs and containers that are up: ps.
 	running bool
 	// verbose adds a failed command's own output to the error.
@@ -178,19 +180,20 @@ func main() {
 	}
 	e := env{
 		stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr,
-		unitDir:  resource.UnitDir,
-		cacheDir: filepath.Join(resource.DataDir, "images"),
-		lockDir:  resource.DataDir,
-		tmpDir:   "/run",
-		systemd:  systemctl{run: runCommand},
-		run:      runCommand,
-		bin:      bin,
-		checkBin: rootOwned,
-		digest:   lookUp,
-		root:     os.Geteuid() == 0,
-		proc:     "/proc",
-		cgroup:   "/sys/fs/cgroup",
-		interact: interactive,
+		unitDir:   resource.UnitDir,
+		cacheDir:  filepath.Join(resource.DataDir, "images"),
+		lockDir:   resource.DataDir,
+		tmpDir:    "/run",
+		systemd:   systemctl{run: runCommand},
+		run:       runCommand,
+		bin:       bin,
+		checkBin:  rootOwned,
+		digest:    lookUp,
+		root:      os.Geteuid() == 0,
+		proc:      "/proc",
+		cgroup:    "/sys/fs/cgroup",
+		interact:  interactive,
+		onConsole: runOnConsole,
 	}
 	os.Exit(run(e, os.Args[1:]))
 }
@@ -264,7 +267,7 @@ func cmdSpec(e env, name string, args []string) int {
 		}
 	} else if name == "exec" {
 		if fs.NArg() == 0 {
-			return e.fail(hint.New("exec takes a container name", execUsage))
+			return e.fail(hint.New("exec takes a VM or container name", execUsage))
 		}
 	} else if name == "ps" {
 		if fs.NArg() > 1 {

@@ -24,7 +24,7 @@ import (
 	"github.com/defrostediceman/spawnah/internal/resource"
 )
 
-const execUsage = "usage: spawnah exec [-f FILE] [-u USER] [-it] CONTAINER [COMMAND [ARG...]]"
+const execUsage = "usage: spawnah exec [-f FILE] [-u USER] [-it] NAME [COMMAND [ARG...]]"
 
 // execUserRe is what -u takes: root, or a user and group number inside the
 // container. A name would have to be looked up in the container's files.
@@ -38,12 +38,19 @@ var termRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
 // holds and a stop ends it too, as the user its program runs as, in its
 // program's directory and with its program's environment. With no command
 // it runs a shell. It returns the command's own exit status.
+//
+// In a VM it runs it over SSH, as root unless -u says otherwise: see
+// execVM.
 func cmdExec(ctx context.Context, e env, cfg *config.Config, name, user string, argv []string, mode console.Mode) (int, error) {
-	if _, ok := cfg.Containers[name]; !ok {
-		return exitError, hint.New(fmt.Sprintf("no container %q in the spec", name), "the spec's containers are: %s", containerNames(cfg))
-	}
 	if user != "" && !execUserRe.MatchString(user) {
 		return exitError, hint.New(fmt.Sprintf("-u %s: not root or a user number", user), "give root, a number such as 1000, or 1000:1000")
+	}
+	if _, ok := cfg.VMs[name]; ok {
+		return e.execVM(ctx, cfg, name, user, argv, mode)
+	}
+	if _, ok := cfg.Containers[name]; !ok {
+		return exitError, hint.New(fmt.Sprintf("no VM or container %q in the spec", name), "the spec's containers are: %s; its VMs: %s",
+			containerNames(cfg), strings.Join(vmNames(cfg), ", "))
 	}
 	machine := resource.MachineName(cfg.Project, name)
 	pid, err := e.containerProgram(ctx, cfg.Project, name)

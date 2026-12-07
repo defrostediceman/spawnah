@@ -119,8 +119,8 @@ func TestPsContainer(t *testing.T) {
 		setup func()
 		want  string
 	}{
-		{[]string{"db"}, nil, "db is a VM"},
-		{[]string{"cache"}, nil, `no container "cache" in the spec`},
+
+		{[]string{"cache"}, nil, `no VM or container "cache" in the spec`},
 		{[]string{"web", "db"}, nil, "unexpected argument"},
 		// A leader of another unit's is not the container's.
 		{[]string{"web"}, func() { write(f.env.proc, "100/cgroup", "0::/system.slice/other.service\n") }, "lab-web is not running"},
