@@ -41,12 +41,16 @@ var termRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
 //
 // In a VM it runs it over SSH, as root unless -u says otherwise: see
 // execVM.
-func cmdExec(ctx context.Context, e env, cfg *config.Config, name, user string, argv []string, mode console.Mode) (int, error) {
+func cmdExec(ctx context.Context, e env, cfg *config.Config, name string, argv []string, o execOpts) (int, error) {
+	user, mode := o.user, o.mode
 	if user != "" && !execUserRe.MatchString(user) {
 		return exitError, hint.New(fmt.Sprintf("-u %s: not root or a user number", user), "give root, a number such as 1000, or 1000:1000")
 	}
 	if _, ok := cfg.VMs[name]; ok {
-		return e.execVM(ctx, cfg, name, user, argv, mode)
+		return e.execVM(ctx, cfg, name, argv, o)
+	}
+	if o.console {
+		return exitError, hint.New("--console is for a VM: a container has no console", "run a shell in it with: spawnah exec -it %s", name)
 	}
 	if _, ok := cfg.Containers[name]; !ok {
 		return exitError, hint.New(fmt.Sprintf("no VM or container %q in the spec", name), "the spec's containers are: %s; its VMs: %s",
@@ -176,6 +180,18 @@ func interactive(argv, environ []string, mode console.Mode) (int, error) {
 	return code, err
 }
 
+// execOpts are exec's flags.
+type execOpts struct {
+	// user is -u's.
+	user string
+	// mode is how the command is connected: -i, -t or neither.
+	mode console.Mode
+	// console attaches to a VM's console, whatever its guest answers.
+	console bool
+	// escape is the key that detaches from a VM's console.
+	escape string
+}
+
 // podmanFlags splits podman's -it and -ti into -i -t, which the flag
 // package takes one at a time, before the container's name only: what comes
 // after is the command's.
@@ -187,7 +203,7 @@ func podmanFlags(args []string) []string {
 		case a == "-it" || a == "-ti":
 			out = append(out, "-i", "-t")
 			continue
-		case a == "-f" || a == "-u" || a == "--f" || a == "--u":
+		case a == "-f" || a == "-u" || a == "--f" || a == "--u" || a == "-escape" || a == "--escape":
 			out = append(out, a)
 			if i+1 < len(args) {
 				i++

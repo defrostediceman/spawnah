@@ -112,6 +112,7 @@ func TestExec(t *testing.T) {
 		{[]string{}, nil, "exec takes a VM or container name"},
 		{[]string{"db"}, nil, `no VM or container "db" in the spec`},
 		{[]string{"-u", "app", "web"}, nil, "not root or a user number"},
+		{[]string{"--console", "web"}, nil, "--console is for a VM: a container has no console"},
 		{[]string{"web"}, func() { write("100/task/100/children", "") }, "lab-web is not running"},
 		{[]string{"web"}, func() { leader = "" }, "lab-web is not running"},
 		// A number that has passed to another process is not the program.

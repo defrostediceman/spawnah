@@ -35,11 +35,21 @@ var vsockAddrRe = regexp.MustCompile(`^vsock/[0-9]{1,10}$`)
 // with the machine, and a guest with systemd 256 or later listens for SSH
 // there by itself.
 //
-// A guest that does not, such as one whose SELinux policy forbids it, has
-// a command typed at its console instead, if a root shell's prompt is
-// waiting there: with no input, its output and errors together.
-func (e env) execVM(ctx context.Context, cfg *config.Config, name, user string, argv []string, mode console.Mode) (int, error) {
+// A guest that does not, such as one whose SELinux policy forbids it or one
+// that has not booted, has its console attached for a shell, and a command
+// typed at its console, if a root shell's prompt is waiting there: with no
+// input, its output and errors together. --console attaches the console
+// whatever the guest answers.
+func (e env) execVM(ctx context.Context, cfg *config.Config, name string, argv []string, o execOpts) (int, error) {
+	user, mode := o.user, o.mode
 	machine := resource.MachineName(cfg.Project, name)
+	if o.console {
+		if len(argv) > 0 || user != "" {
+			return exitError, hint.New("--console attaches this terminal to the VM's console: it takes no command or -u",
+				"run a command with: spawnah exec %s COMMAND", name)
+		}
+		return e.attach(cfg, name, o.escape)
+	}
 	out, err := e.run(ctx, "machinectl", "show", machine, "--property=State", "--property=SSHAddress", "--property=SSHPrivateKeyPath")
 	props := map[string]string{}
 	for _, line := range strings.Split(string(out), "\n") {
@@ -99,16 +109,20 @@ func (e env) execVM(ctx context.Context, cfg *config.Config, name, user string, 
 	}
 
 	noSSH := fmt.Sprintf("%s does not answer SSH on its vsock", machine)
+	if len(argv) == 0 && user == "" {
+		fmt.Fprintf(e.stderr, "spawnah: %s; attaching to its console, which %s detaches from\n", noSSH, o.escape)
+		return e.attach(cfg, name, o.escape)
+	}
 	if len(argv) == 0 || mode != console.Auto {
-		return exitError, hint.New(noSSH+": a shell, -i and -t need it",
-			"use its console: spawnah console %s; a command without -i or -t is typed at the console instead", name)
+		return exitError, hint.New(noSSH+": -u with no command, -i and -t need it",
+			"attach to its console with: spawnah exec %s; a command without -i or -t is typed at the console instead", name)
 	}
 	fmt.Fprintf(e.stderr, "spawnah: %s; typing the command at its console\n", noSSH)
 	code, err := e.onConsole(ctx, console.SocketPath(machine), command, e.stdout)
 	switch {
 	case errors.Is(err, console.ErrNoPrompt):
 		return exitError, hint.New(fmt.Sprintf("%s's console is not at a root shell's prompt", machine),
-			"log in as root there, with: spawnah console %s; or give the VM inject.console_autologin = true", name)
+			"log in as root there, with: spawnah exec --console %s; or give the VM inject.console_autologin = true", name)
 	case errors.Is(err, console.ErrConsoleBusy):
 		return exitError, hint.New(fmt.Sprintf("another command is running on %s's console", machine), "run it again when that has ended")
 	case err != nil:

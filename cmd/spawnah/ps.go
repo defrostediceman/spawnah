@@ -56,7 +56,7 @@ func cmdPs(ctx context.Context, e env, cfg *config.Config, name string) error {
 		if e.json {
 			return hint.New("ps --json is for a container's processes", "run it without --json, or: spawnah exec %s ps", name)
 		}
-		code, err := e.execVM(ctx, cfg, name, "", []string{"ps", "-ww", "-eo", "pid,user,time,rss,args"}, console.Auto)
+		code, err := e.execVM(ctx, cfg, name, []string{"ps", "-ww", "-eo", "pid,user,time,rss,args"}, execOpts{mode: console.Auto})
 		if err == nil && code != 0 {
 			err = fmt.Errorf("ps in %s ended with status %d", name, code)
 		}
