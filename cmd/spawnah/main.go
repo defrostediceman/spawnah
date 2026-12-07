@@ -142,6 +142,8 @@ type env struct {
 	// environment given and connected as mode says, and returns its exit
 	// status.
 	interact func(args, environ []string, mode console.Mode) (int, error)
+	// journal runs journalctl for logs: see runJournal.
+	journal func(ctx context.Context, args []string, stdout, stderr io.Writer) (int, error)
 	// onConsole types a command at a VM's console: see console.RunOnConsole.
 	onConsole func(ctx context.Context, socket, command string, out io.Writer) (int, error)
 	// running has status show only the VMs and containers that are up: ps.
@@ -196,6 +198,7 @@ func main() {
 		cgroup:    "/sys/fs/cgroup",
 		interact:  interactive,
 		onConsole: runOnConsole,
+		journal:   runJournal,
 	}
 	os.Exit(run(e, os.Args[1:]))
 }
@@ -253,8 +256,8 @@ func cmdSpec(e env, name string, args []string) int {
 	if name == "logs" {
 		fs.BoolVar(&logs.follow, "follow", false, "go on printing what comes")
 		fs.BoolVar(&logs.follow, "F", false, "the same as --follow")
-		fs.StringVar(&logs.tail, "n", "", "only the last this many lines")
-		fs.StringVar(&logs.tail, "tail", "", "the same as -n")
+		fs.Func("n", "only the last this many lines, or all", logs.setTail)
+		fs.Func("tail", "the same as -n", logs.setTail)
 		fs.StringVar(&logs.since, "since", "", "only what came since this time, as journalctl takes it: \"-1h\", \"today\", \"2026-12-07 10:00\"")
 		fs.BoolVar(&logs.timestamps, "t", false, "show when each line came")
 		fs.BoolVar(&logs.timestamps, "timestamps", false, "the same as -t")
@@ -351,7 +354,7 @@ func cmdSpec(e env, name string, args []string) int {
 		return code
 	}
 	if name == "logs" {
-		code, err := cmdLogs(e, cfg, fs.Arg(0), logs)
+		code, err := cmdLogs(ctx, e, cfg, fs.Arg(0), logs)
 		if err != nil {
 			return e.fail(err)
 		}
