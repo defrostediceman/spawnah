@@ -24,6 +24,7 @@ spawnah exec    -f spawnah.toml -it caddy  # a shell in a VM or container; or a 
 spawnah logs    -f spawnah.toml -F caddy   # what it printed, and goes on printing
 spawnah stats   -f spawnah.toml            # processor, memory and disk each one uses, refreshed
 spawnah inspect -f spawnah.toml caddy      # all spawnah knows of it, as JSON
+spawnah cp      -f spawnah.toml Caddyfile caddy:/etc/caddy/  # a file or directory, either way
 spawnah stop    -f spawnah.toml caddy      # stop one, until "start caddy" or up; also start and restart
 spawnah check                          # does this host have what spawnah needs?
 spawnah images                         # the disks kept for making VMs; "images prune" and "images rm" remove them
@@ -891,7 +892,17 @@ memory   = "256M"
   NAME`, or `sudo spawnah top NAME`, lists the processes in a container,
   as `podman top` does: their PID and user as the container numbers them,
   processor time, memory and command line, read from the host's `/proc`,
-  so an image needs no `ps` of its own. `--json` prints them for a program.
+  so an image needs no `ps` of its own.
+- `sudo spawnah cp SRC DEST` copies a file or a directory between the host
+  and a running container, one side written `NAME:PATH`, as `podman cp`
+  does: `spawnah cp Caddyfile web:/etc/caddy/`, `spawnah cp web:/var/log
+  ./logs`. Into a directory that is there it copies into it; otherwise it
+  copies as that name. Modes are kept, links are copied as links, and what
+  is copied in belongs to root in the container. The container's links on
+  the way to `PATH` are followed as the container sees them, so none leads
+  outside it. What is copied in is in the container's layer in memory, and
+  goes when it stops: copy into a bind for what must last. A VM's files are
+  not reached yet. `--json` prints them for a program.
 - `destroy` leaves its binds as they are, and removes the unpacked image
   once no container runs from it. Changing a setting restarts it.
 - A new version of spawnah that runs containers differently shows each in
