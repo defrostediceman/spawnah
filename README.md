@@ -22,6 +22,7 @@ spawnah status  -f examples/lab.toml   # state and addresses
 spawnah ps      -f spawnah.toml            # what is up; "ps caddy" or "top caddy": the processes in a VM or container
 spawnah exec    -f spawnah.toml -it caddy  # a shell in a VM or container; or a command after its name
 spawnah logs    -f spawnah.toml -F caddy   # what it printed, and goes on printing
+spawnah stats   -f spawnah.toml            # processor, memory and disk each one uses, refreshed
 spawnah stop    -f spawnah.toml caddy      # stop one, until "start caddy" or up; also start and restart
 spawnah check                          # does this host have what spawnah needs?
 spawnah images                         # the disks kept for making VMs; "images prune" and "images rm" remove them
@@ -38,7 +39,7 @@ Plan: 2 to update, 1 to replace.
 ```
 
 `plan` exits 0 when the host matches the spec, 2 when it does not and 1 on
-error. Everything but `plan`, `status` and `check` needs root. `up` and
+error. Everything but `plan`, `status`, `stats` and `check` needs root. `up` and
 `destroy` ask before anything that loses data (replacing or deleting a VM's
 disk) unless given `-y`, and change nothing if the question goes unanswered.
 Asked or not, they say how many VMs lose their disks and which.
@@ -70,6 +71,19 @@ none builds anything: a VM or container that `up` has not made yet, or
 whose disk or unpacked image has gone, is refused. One that fails does not
 keep the others named from being done, and the failures are named at the
 end. Restarting an ephemeral VM gives it a new root.
+
+`stats` shows what each VM and container that is up uses, or those named,
+as `podman stats` does: processor (100% is one processor kept busy), memory
+against its limit, disk read and written, and a container's processes. It is
+redrawn every two seconds until Ctrl-C; `--no-stream` shows it once, and
+`--json` prints it once for a program. Without names, one that starts while
+it runs is shown from the next refresh; with `-l`, only those with the
+labels. The figures are the host's, for the unit: a VM's memory is the guest
+memory it has touched, the emulator's own and what the host caches of its
+disk, so it can go past the VM's `memory` it is shown against; its disk
+figures are what reached the host's disks, so reads the host had in its
+cache do not count. A container with no `memory` is measured against the
+host's. Network traffic is not shown.
 
 `plan --json` and `status --json` print the same as JSON, for a program to
 read. A plan has `actions`, each with its `id`, `kind`, `name`, `op`

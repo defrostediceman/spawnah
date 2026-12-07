@@ -70,6 +70,9 @@ Commands:
   ps        Show the VMs and containers that are up; with one's name,
             the processes running in it: spawnah ps [VM|CONTAINER]
   top       The processes running in a VM or container, as ps NAME
+  stats     What the VMs and containers that are up, or those named, use
+            of processor, memory and disk, refreshed until interrupted:
+            spawnah stats [-f FILE] [--no-stream] [--json] [NAME...]
   exec      Run a command, or a shell, in a running VM or container:
             spawnah exec [-f FILE] [-u USER] [-it] NAME [COMMAND [ARG...]];
             with --console, attach this terminal to a VM's console, which
@@ -85,7 +88,7 @@ Commands:
 
 Flags:
   -f FILE   Spec file (default "spawnah.toml")
-  --json    plan, status, ps: print JSON, for a program to read
+  --json    plan, status, ps, stats: print JSON, for a program to read
   --replace VM
             plan, up: build the VM's disk again from its image, losing
             what is on it; may be given more than once
@@ -158,6 +161,13 @@ type env struct {
 	onConsole func(ctx context.Context, socket, command string, out io.Writer) (int, error)
 	// running has status show only the VMs and containers that are up: ps.
 	running bool
+	// statsEvery is how often stats refreshes, 2s if unset; statsRounds,
+	// for tests, how many times before it ends.
+	statsEvery  time.Duration
+	statsRounds int
+	// stdoutTerminal is whether standard output is a terminal, which
+	// stats redraws in place.
+	stdoutTerminal bool
 	// verbose adds a failed command's own output to the error.
 	verbose bool
 }
@@ -209,6 +219,8 @@ func main() {
 		interact:  interactive,
 		onConsole: runOnConsole,
 		journal:   runJournal,
+
+		stdoutTerminal: isTerminal(os.Stdout),
 	}
 	os.Exit(run(e, os.Args[1:]))
 }
@@ -219,7 +231,7 @@ func run(e env, args []string) int {
 		return exitError
 	}
 	switch args[0] {
-	case "plan", "up", "refresh", "down", "destroy", "status", "ps", "console", "exec", "logs", "start", "stop", "restart":
+	case "plan", "up", "refresh", "down", "destroy", "status", "ps", "console", "exec", "logs", "start", "stop", "restart", "stats":
 		return cmdSpec(e, args[0], args[1:])
 	case "check":
 		return cmdCheck(e)
@@ -330,8 +342,12 @@ func cmdSpec(e env, name string, args []string) int {
 		// for up serves for it.
 		yes = fs.Bool("y", false, "do not ask before destroying data")
 	}
-	if name == "plan" || name == "status" || name == "ps" {
+	if name == "plan" || name == "status" || name == "ps" || name == "stats" {
 		fs.BoolVar(&e.json, "json", false, "print JSON, for a program to read")
+	}
+	noStream := new(bool)
+	if name == "stats" {
+		noStream = fs.Bool("no-stream", false, "show the figures once, not refreshed until interrupted")
 	}
 	if name != "console" && name != "exec" && name != "logs" && !startStop(name) {
 		fs.Var((*names)(&e.selector), "l", "only the VMs with this label, as key=value; may be given more than once")
@@ -388,6 +404,8 @@ func cmdSpec(e env, name string, args []string) int {
 		if fs.NArg() != 1 {
 			return e.fail(hint.New("top takes one VM or container name", "usage: spawnah top [-f FILE] [--json] VM|CONTAINER, flags before the name; spawnah ps lists them"))
 		}
+	} else if name == "stats" {
+		// Any number of names, or none for all that are up.
 	} else if name == "ps" {
 		if fs.NArg() > 1 {
 			return e.fail(hint.New(fmt.Sprintf("ps: unexpected argument %q", fs.Arg(1)), psUsage))
@@ -397,7 +415,7 @@ func cmdSpec(e env, name string, args []string) int {
 	}
 	// logs is the journal's to allow: root, or a member of systemd-journal
 	// or wheel.
-	if name != "plan" && name != "status" && name != "logs" && (name != "ps" || fs.NArg() == 1) && !e.root {
+	if name != "plan" && name != "status" && name != "logs" && name != "stats" && (name != "ps" || fs.NArg() == 1) && !e.root {
 		return e.fail(hint.New(typed+" must be run as root", "run it with sudo"))
 	}
 
@@ -458,6 +476,13 @@ func cmdSpec(e env, name string, args []string) int {
 			return e.fail(err)
 		}
 		return code
+	}
+	if name == "stats" {
+		// JSON is one sample: a program asks again when it wants another.
+		if err := cmdStats(ctx, e, cfg, fs.Args(), !*noStream && !e.json); err != nil {
+			return e.fail(err)
+		}
+		return exitOK
 	}
 	if name == "ps" {
 		if err := cmdPs(ctx, e, cfg, fs.Arg(0)); err != nil {
