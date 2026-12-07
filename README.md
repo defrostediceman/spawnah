@@ -21,6 +21,7 @@ spawnah refresh -f examples/lab.toml   # only: new disks for ephemeral VMs whose
 spawnah status  -f examples/lab.toml   # state and addresses
 spawnah ps      -f spawnah.toml            # what is up; "ps caddy": the processes in a VM or container
 spawnah exec    -f spawnah.toml -it caddy  # a shell in a VM or container; or a command after its name
+spawnah logs    -f spawnah.toml -F caddy   # what it printed, and goes on printing
 spawnah check                          # does this host have what spawnah needs?
 spawnah images                         # the disks kept for making VMs; "images prune" and "images rm" remove them
 spawnah down    -f examples/lab.toml   # stop everything, keep disks
@@ -821,6 +822,13 @@ memory   = "256M"
   root in the container is still not root on the host. As with podman,
   `-t` gives it a terminal even when spawnah is not on one, and `-i` pipes
   even when it is; `-it` is the same as neither, on a terminal.
+- `spawnah logs NAME` prints what the container's program has printed, from
+  the journal, as `podman logs` does: `--follow` (or `-F`; `-f` is the spec
+  file's) goes on, `-n 50` gives the last 50 lines, `--since -1h` or
+  `--since today` only what came since, and `-t` when each line came. It is
+  the journal's to allow: root, or a member of `systemd-journal` or `wheel`.
+  For a VM it is `systemd-vmspawn`'s, and its console's with
+  `log_console = true`.
 - `spawnah ps` lists the VMs and containers that are up. `sudo spawnah ps
   NAME` lists the processes in a container, as `podman top` does: their PID
   and user as the container numbers them, processor time, memory and
