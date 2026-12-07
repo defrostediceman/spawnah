@@ -472,9 +472,12 @@ image = "localhost/lab-base:1"
   change to the base is one build, then one for each on it.
 - A new tag, `lab-base:2`, leaves the VMs on `:1` as they are until their
   spec names it.
+- Building it again with nothing changed, every step from podman's cache,
+  gives the same image and moves nothing; a step that runs again, or
+  `--no-cache`, gives a new one even if what it makes is the same.
 - A VM or container made from a `localhost/` image before spawnah checked
-  them is not on record: a VM is checked once its disk is next built, and a
-  container is restarted once onto the image as it is.
+  them is matched with what it was made from by the cache's note of it, so
+  nothing is replaced or restarted for that alone.
 
 The disk built from an image is kept, so the next VM from the same image,
 size and install options is a copy and not a build. `destroy` leaves these

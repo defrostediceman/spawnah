@@ -151,7 +151,7 @@ func TestLocalImageIsNotPulled(t *testing.T) {
 		return nil, errors.New("image not known")
 	}
 	_, err := LocalDigest(context.Background(), missing, "localhost/web:1")
-	if err == nil || !strings.Contains(err.Error(), "localhost/web:1 is not on this host") || !strings.Contains(hint.Of(err), "sudo podman build -t web:1 .") {
+	if err == nil || !strings.Contains(err.Error(), "localhost/web:1 is not on this host") || !strings.Contains(hint.Of(err), "sudo podman build -t localhost/web:1 .") {
 		t.Errorf("missing: %v; %s", err, hint.Of(err))
 	}
 	b.Run = missing

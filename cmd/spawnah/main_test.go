@@ -20,6 +20,7 @@ import (
 
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/hint"
+	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/image"
 	"github.com/defrostediceman/spawnah/internal/plan"
 	"github.com/defrostediceman/spawnah/internal/resource"
@@ -1441,5 +1442,45 @@ func TestPlanChecksImagesBuiltHere(t *testing.T) {
 	if _, unchecked := f.env.resolved(context.Background(), cfg, resource.KindVM); unchecked != 1 || len(asked) != 0 ||
 		!strings.Contains(f.out.String(), "only root's podman has the images spawnah builds from") {
 		t.Errorf("not as root: unchecked %d, asked %q\n%s", unchecked, asked, f.out)
+	}
+}
+
+// A unit written before images built here were checked has their digest
+// filled in from the cache's note of what it was made from.
+func TestBuiltHereFromTheCache(t *testing.T) {
+	f := newFixture(t)
+	f.env.cacheDir = t.TempDir()
+	f.writeSpec("project = \"lab\"\n[vm.a]\nimage = \"localhost/os:1\"\n[vm.b]\nimage = \"quay.io/x/os:1\"\n[container.web]\nimage = \"localhost/web:1\"\n")
+	cfg, err := config.Load(f.specPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk := strings.Repeat("a", 32)
+	for name, content := range map[string]string{
+		disk + ".raw":  "disk",
+		disk + ".json": `{"image":"localhost/os:1","digest":"sha256:old"}`,
+	} {
+		if err := os.WriteFile(filepath.Join(f.env.cacheDir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tree := filepath.Join(f.env.cacheDir, image.TreeDir, strings.Repeat("b", 32))
+	if err := os.MkdirAll(filepath.Join(tree, "rootfs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tree, "image.json"), []byte(`{"image":"localhost/web:1","digest":"sha256:ct"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	existing := []host.Existing{
+		{Kind: resource.KindVM, Name: "a", Base: disk},
+		{Kind: resource.KindVM, Name: "b", Base: disk},
+		{Kind: resource.KindContainer, Name: "web", Base: strings.Repeat("b", 32)},
+		{Kind: resource.KindVM, Name: "a", Base: disk, ImageDigest: "sha256:kept"},
+	}
+	f.env.builtHere(cfg, existing)
+	for i, want := range []string{"sha256:old", "", "sha256:ct", "sha256:kept"} {
+		if existing[i].ImageDigest != want {
+			t.Errorf("%d %s: %q, want %q", i, existing[i].ID(), existing[i].ImageDigest, want)
+		}
 	}
 }

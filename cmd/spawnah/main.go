@@ -799,6 +799,9 @@ func (e env) resolved(ctx context.Context, cfg *config.Config, kinds ...resource
 			}
 			if err != nil {
 				fmt.Fprintf(e.stderr, "note: could not check whether %s has moved: %v\n", ref, err)
+				if h := hint.Of(err); h != "" {
+					fmt.Fprintf(e.stderr, "hint: %s\n", h)
+				}
 				unchecked++
 			}
 			digests[ref] = digest
@@ -875,6 +878,7 @@ func cmdPlan(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 		return exitError, err
 	}
 	desired, unchecked := e.resolved(ctx, cfg, resource.KindVM, resource.KindContainer)
+	e.builtHere(cfg, existing)
 	actions, held, err := e.diff(cfg, desired, existing)
 	if err != nil {
 		return exitError, err
@@ -885,6 +889,47 @@ func cmdPlan(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 		return exitChanges, nil
 	}
 	return exitOK, nil
+}
+
+// builtHere fills in what a VM's disk or a container's unpacked image was
+// made from, where its unit has none on record but it was made from an image
+// built on this host: the cache's note of it says, as podman had it then,
+// which is what is asked of podman now. Such a unit was written before
+// spawnah checked these images; with this, a rebuild since is seen, and one
+// that is not costs nothing. Only root can read the cache.
+func (e env) builtHere(cfg *config.Config, existing []host.Existing) {
+	var disks []image.Cached
+	var trees []image.Tree
+	for i, x := range existing {
+		var ref string
+		switch x.Kind {
+		case resource.KindVM:
+			if v, ok := cfg.VMs[x.Name]; ok {
+				ref = v.Image
+			}
+		case resource.KindContainer:
+			if ct, ok := cfg.Containers[x.Name]; ok {
+				ref = ct.Image
+			}
+		}
+		if x.ImageDigest != "" || x.Base == "" || !image.IsLocal(ref) {
+			continue
+		}
+		if disks == nil && trees == nil {
+			disks, _ = image.List(e.cacheDir)
+			trees, _ = image.Trees(e.cacheDir)
+		}
+		for _, d := range disks {
+			if x.Kind == resource.KindVM && d.Name == x.Base && d.Image == ref {
+				existing[i].ImageDigest = d.Digest
+			}
+		}
+		for _, t := range trees {
+			if x.Kind == resource.KindContainer && t.Name == x.Base && t.Image == ref {
+				existing[i].ImageDigest = t.Digest
+			}
+		}
+	}
 }
 
 // noteUnrecorded says which VMs a moved tag would not be seen for: a disk
@@ -1022,6 +1067,7 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 		return exitError, err
 	}
 	desired, unchecked := e.resolved(ctx, cfg, resource.KindVM)
+	e.builtHere(cfg, existing)
 	all, _, err := e.diff(cfg, desired, existing)
 	if err != nil {
 		return exitError, err
@@ -1079,6 +1125,7 @@ func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error
 			fmt.Sprintf("the spec defines no resources, but project %q has %d on this host; nothing was changed", cfg.Project, len(existing)),
 			"to remove them, run: spawnah destroy")
 	}
+	e.builtHere(cfg, existing)
 	actions, held, err := e.diff(cfg, desired, existing)
 	if err != nil {
 		return exitError, err

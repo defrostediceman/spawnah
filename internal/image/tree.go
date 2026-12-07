@@ -187,21 +187,21 @@ func (b *Builder) pull(ctx context.Context, image string, mustPull bool, format 
 	} else {
 		b.Logf("pulling %s", image)
 	}
-	if b.AuthFile != "" {
+	// One built on this host is not pulled: there is no registry behind
+	// localhost/ to ask, and podman would try one there.
+	local := IsLocal(image)
+	if !local && b.AuthFile != "" {
 		if info, err := os.Stat(b.AuthFile); err != nil || !info.Mode().IsRegular() {
 			return "", "", hintAuthFile(b.authName())
 		}
 	}
-	// One built on this host is not pulled: there is no registry behind
-	// localhost/ to ask, and podman would try one there.
-	local := IsLocal(image)
 	if !local {
 		if _, err := b.Run(ctx, "podman", b.pullArgs(image, mustPull)...); err != nil {
 			return "", "", b.pullFailed(image, err)
 		}
 	}
 	out, err := b.Run(ctx, "podman", "image", "inspect", "--format", format, "--", image)
-	if err != nil && local {
+	if err != nil && local && ctx.Err() == nil {
 		return "", "", NotBuilt(image, err)
 	}
 	if err != nil {
@@ -221,13 +221,16 @@ func IsLocal(image string) bool { return strings.HasPrefix(image, "localhost/") 
 // NotBuilt is the error for a localhost/ image root's podman does not have.
 func NotBuilt(image string, err error) error {
 	return hint.Wrap(fmt.Errorf("%s is not on this host: %w", image, err),
-		"build it as root, which keeps its own images: sudo podman build -t %s .", strings.TrimPrefix(image, "localhost/"))
+		"build it as root, which keeps its own images: sudo podman build -t %s .", image)
 }
 
 // LocalDigest is the digest of an image built on this host, as root's
 // podman has it now: a new one each time it is built again.
 func LocalDigest(ctx context.Context, run Runner, image string) (string, error) {
 	out, err := run(ctx, "podman", "image", "inspect", "--format", "{{.Digest}}", "--", image)
+	if err != nil && ctx.Err() != nil {
+		return "", err
+	}
 	if err != nil {
 		return "", NotBuilt(image, err)
 	}
