@@ -5,9 +5,7 @@ package apply
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1367,27 +1365,5 @@ func TestFailedContainerDoesNotStopTheRest(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(f.sd.calls, ", "), "restart spawnah-lab-vm-web.service") {
 		t.Errorf("the VM after it was not made: %v", f.sd.calls)
-	}
-}
-
-// Each of inject.files is a line of systemd-tmpfiles' that writes it over
-// what is there, with its mode, from what the plan saw and nothing since.
-func TestTmpfilesLines(t *testing.T) {
-	dir := t.TempDir()
-	from := filepath.Join(dir, "motd")
-	if err := os.WriteFile(from, []byte("hi\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	sum := sha256.Sum256([]byte("hi\n"))
-	files := []resource.File{{Path: "/etc/motd", From: from, Mode: 0o640, Sum: fmt.Sprintf("%x", sum[:8])}}
-	got, err := tmpfilesLines(files)
-	if err != nil || got != "f+~ /etc/motd 0640 root root - aGkK\n" {
-		t.Errorf("%q, %v", got, err)
-	}
-	if err := os.WriteFile(from, []byte("changed\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tmpfilesLines(files); err == nil || !strings.Contains(err.Error(), "changed since the plan was made") {
-		t.Errorf("changed: %v", err)
 	}
 }

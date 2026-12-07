@@ -715,20 +715,58 @@ func TestContainerNetworkDetails(t *testing.T) {
 	}
 }
 
-// inject.files reach the guest as one credential, written beside the VM's
-// others, and their content is never in the unit.
+// inject.files reach the guest as one credential, which vm-run writes from
+// the files at each start: the unit names the files, never what is in them.
 func TestInjectFilesUnit(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "motd"), []byte("SECRET"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	c, err := config.Parse("project = \"lab\"\n[vm.web]\nimage = \"x\"\n[vm.web.inject]\nfiles = { \"/etc/motd\" = \"motd\" }\n", dir)
+	c, err := config.Parse("project = \"lab\"\n[vm.web]\nimage = \"x\"\n[vm.web.inject]\nfiles = { \"/etc/motd\" = \"motd\", \"/etc/a\" = \"a\" }\n", dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	r := resource.FromConfig(c)[0]
 	content := render(r, opts(t)).Content
-	if !strings.Contains(content, "--load-credential="+CredTmpfiles+":") || strings.Contains(content, "SECRET") {
-		t.Errorf("unit:\n%s", content)
+	for _, want := range []string{
+		"--load-credential=" + CredTmpfiles + ":",
+		"--tmpfiles " + filepath.Join(resource.VMDir("lab", "web"), "creds", CredTmpfiles) + " --file /etc/a=" + filepath.Join(dir, "a") + " --file /etc/motd=" + filepath.Join(dir, "motd"),
+	} {
+		if !strings.Contains(content, want) {
+			t.Errorf("no %q in:\n%s", want, content)
+		}
+	}
+}
+
+// Each file is a line that writes it over what is there, with its mode,
+// setuid and the like included; an empty one with nothing to decode; and
+// no more than the guest's credentials have room for.
+func TestTmpfilesLines(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string, mode os.FileMode) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, mode); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	got, err := TmpfilesLines(map[string]string{
+		"/etc/motd":    write("motd", "hi\n", 0o640),
+		"/etc/empty":   write("empty", "", 0o644),
+		"/usr/local/x": write("x", "x", 0o755|os.ModeSetuid),
+	})
+	want := "f+ /etc/empty 0644 root root -\nf+~ /etc/motd 0640 root root - aGkK\nf+~ /usr/local/x 4755 root root - eA==\n"
+	if err != nil || got != want {
+		t.Errorf("got %q, %v\nwant %q", got, err, want)
+	}
+	if _, err := TmpfilesLines(map[string]string{"/etc/big": write("big", strings.Repeat("x", 28<<10), 0o644)}); err == nil || !strings.Contains(err.Error(), "room for") {
+		t.Errorf("big: %v", err)
+	}
+	if _, err := TmpfilesLines(map[string]string{"/etc/gone": filepath.Join(dir, "gone")}); err == nil || !strings.Contains(err.Error(), "/etc/gone") {
+		t.Errorf("gone: %v", err)
+	}
+	if _, err := TmpfilesLines(map[string]string{"/etc/dir": dir}); err == nil || !strings.Contains(err.Error(), "is not a file") {
+		t.Errorf("a directory: %v", err)
 	}
 }
