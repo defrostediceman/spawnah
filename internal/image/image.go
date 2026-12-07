@@ -175,6 +175,16 @@ type Cached struct {
 // Name is the name of the cached disk at path.
 func Name(path string) string { return strings.TrimSuffix(filepath.Base(path), ".raw") }
 
+// BuiltFrom is the digest of the image the cached disk at path was built
+// from, as its note has it; empty if it has no note.
+func BuiltFrom(path string) string {
+	var c Cached
+	if note, err := os.ReadFile(notePath(path)); err == nil && json.Unmarshal(note, &c) == nil { //nolint:gosec // a disk of the cache's
+		return c.Digest
+	}
+	return ""
+}
+
 func notePath(disk string) string { return strings.TrimSuffix(disk, ".raw") + ".json" }
 
 func writeNote(disk, image, digest string, opts Options) error {

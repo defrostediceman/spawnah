@@ -188,7 +188,7 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 		// A VM whose disk has gone, after a replace that failed part-way
 		// for instance, gets a new one.
 		if act.Desired.Kind == resource.KindVM {
-			from, err := a.prepareVM(ctx, *act.Desired, act.Desired.ImageDigest != "")
+			from, digest, err := a.prepareVM(ctx, *act.Desired, act.Desired.ImageDigest != "")
 			if err != nil {
 				return err
 			}
@@ -197,6 +197,9 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 			if from != "" {
 				r := *act.Desired
 				r.Base = from
+				if digest != "" {
+					r.ImageDigest = digest
+				}
 				f := unit.Render(r, a.Unit)
 				if err := writeFile(f.Path, f.Content, 0o644); err != nil {
 					return err
@@ -297,12 +300,15 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 		if act.Existing != nil && r.VM.DiskFrom == "" {
 			r.Base = act.Existing.Base
 		}
-		from, err := a.prepareVM(ctx, r, act.Desired.ImageDigest != "")
+		from, digest, err := a.prepareVM(ctx, r, act.Desired.ImageDigest != "")
 		if err != nil {
 			return err
 		}
 		if from != "" {
 			r.Base = from
+		}
+		if digest != "" {
+			r.ImageDigest = digest
 		}
 	}
 	f := unit.Render(r, a.Unit)
@@ -356,6 +362,11 @@ func (a *Applier) refresh(ctx context.Context, r resource.Resource) error {
 		return fmt.Errorf("cloning disk: %w", err)
 	}
 	r.Base = image.Name(base)
+	if image.IsLocal(r.VM.Image) {
+		if d := image.BuiltFrom(base); d != "" {
+			r.ImageDigest = d
+		}
+	}
 	f := unit.Render(r, a.Unit)
 	if err := writeFile(f.Path, f.Content, 0o644); err != nil {
 		return err
@@ -444,6 +455,10 @@ func (a *Applier) prepareContainer(ctx context.Context, r *resource.Resource, mu
 	ct.Run = run
 	r.Container = &ct
 	r.Base = tree.Name
+	// One built on this host records what it runs, as for a VM's disk.
+	if image.IsLocal(ct.Image) && tree.Digest != "" {
+		r.ImageDigest = tree.Digest
+	}
 	return nil
 }
 
@@ -597,32 +612,39 @@ func sortedNames[V any](m map[string]V) []string {
 //
 // It returns the name of the cached disk a new disk was copied from, and
 // nothing when the VM's disk was already there.
-func (a *Applier) prepareVM(ctx context.Context, r resource.Resource, lookedUp bool) (string, error) {
+//
+// It also gives the digest of the image the new disk was built from, for one
+// built on this host: there it is what podman has, which is what a plan asks
+// of it too, so it is what the unit records, and an image built again between
+// the plan and now is not taken for one that will move again.
+func (a *Applier) prepareVM(ctx context.Context, r resource.Resource, lookedUp bool) (from, digest string, err error) {
 	dir := a.path(resource.VMDir(r.Project, r.Name))
 	disk := filepath.Join(dir, "disk.raw")
-	from := ""
 	if _, err := os.Stat(disk); errors.Is(err, os.ErrNotExist) && r.VM.DiskFrom != "" {
 		if err := a.copyDisk(ctx, r.VM, dir, disk); err != nil {
-			return "", fmt.Errorf("copying %s: %w", r.VM.DiskFrom, err)
+			return "", "", fmt.Errorf("copying %s: %w", r.VM.DiskFrom, err)
 		}
 	} else if errors.Is(err, os.ErrNotExist) {
 		// The base disk first: if the image cannot be had, nothing of the
 		// VM has been created yet.
 		base, err := a.Base(ctx, r.VM, lookedUp)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return "", err
+			return "", "", err
 		}
 		if err := image.Clone(base, disk); err != nil {
-			return "", fmt.Errorf("cloning disk: %w", err)
+			return "", "", fmt.Errorf("cloning disk: %w", err)
 		}
 		from = image.Name(base)
+		if image.IsLocal(r.VM.Image) {
+			digest = image.BuiltFrom(base)
+		}
 	} else if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return from, a.prepareFiles(r, dir)
+	return from, digest, a.prepareFiles(r, dir)
 }
 
 // copyDisk makes a VM's disk a raw copy of its disk file, grown to the size

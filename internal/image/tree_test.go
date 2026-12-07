@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/defrostediceman/spawnah/internal/hint"
 )
 
 // fakeUnpack answers as podman and tar would for an image whose digest is
@@ -122,5 +124,38 @@ func TestTreeFailedUnpackLeavesNothing(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(p.calls, "\n"), "podman rm --force --volumes -- c0ffee") {
 		t.Errorf("the container was not removed: %q", p.calls)
+	}
+}
+
+// One built on this host is never pulled, even when the plan asked what it
+// is now: podman would look for a registry at localhost. One root's podman
+// does not have is said how to build.
+func TestLocalImageIsNotPulled(t *testing.T) {
+	p := &fakeUnpack{digest: "sha256:" + strings.Repeat("c", 64)}
+	cache := filepath.Join(t.TempDir(), "images")
+	b := &Builder{Run: p.run, CacheDir: cache, Logf: t.Logf}
+	if _, err := b.Tree(context.Background(), "localhost/web:1", true); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range p.calls {
+		if strings.HasPrefix(c, "podman pull") {
+			t.Errorf("pulled: %s", c)
+		}
+	}
+	if d, err := LocalDigest(context.Background(), func(context.Context, string, ...string) ([]byte, error) {
+		return []byte(p.digest + "\n"), nil
+	}, "localhost/web:1"); err != nil || d != p.digest {
+		t.Errorf("digest %q, %v", d, err)
+	}
+	missing := func(context.Context, string, ...string) ([]byte, error) {
+		return nil, errors.New("image not known")
+	}
+	_, err := LocalDigest(context.Background(), missing, "localhost/web:1")
+	if err == nil || !strings.Contains(err.Error(), "localhost/web:1 is not on this host") || !strings.Contains(hint.Of(err), "sudo podman build -t localhost/web:1 .") {
+		t.Errorf("missing: %v; %s", err, hint.Of(err))
+	}
+	b.Run = missing
+	if _, err := b.Tree(context.Background(), "localhost/gone:1", false); err == nil || !strings.Contains(hint.Of(err), "sudo podman build") {
+		t.Errorf("tree of a missing one: %v", err)
 	}
 }

@@ -20,6 +20,7 @@ import (
 
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/hint"
+	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/image"
 	"github.com/defrostediceman/spawnah/internal/plan"
 	"github.com/defrostediceman/spawnah/internal/resource"
@@ -1406,5 +1407,80 @@ func TestPodmanImages(t *testing.T) {
 	f.out.Reset()
 	if code := run(f.env, []string{"rmi", "abcd"}); code != exitError || !strings.Contains(f.out.String(), "no cached disk or unpacked image is named abcd") {
 		t.Errorf("rmi: code %d\n%s", code, f.out)
+	}
+}
+
+// An image built on this host is asked of root's podman, so building it
+// again is a move as a registry's tag is; another user's podman is not
+// asked, and the plan says it could not check.
+func TestPlanChecksImagesBuiltHere(t *testing.T) {
+	f := newFixture(t)
+	f.writeSpec("project = \"lab\"\n[vm.a]\nimage = \"localhost/os:1\"\n[container.web]\nimage = \"localhost/web:1\"\n")
+	f.env.digest = func(context.Context, string, string) (string, error) { return "", errors.New("not asked") }
+	var asked []string
+	f.env.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		asked = append(asked, name+" "+strings.Join(args, " "))
+		return []byte("sha256:" + strings.Repeat("d", 64) + "\n"), nil
+	}
+	cfg, err := config.Load(f.specPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.env.root = true
+	desired, unchecked := f.env.resolved(context.Background(), cfg, resource.KindVM, resource.KindContainer)
+	if unchecked != 0 || len(asked) != 2 || !strings.HasPrefix(asked[0], "podman image inspect --format {{.Digest}} -- localhost/") {
+		t.Fatalf("unchecked %d, asked %q", unchecked, asked)
+	}
+	for _, d := range desired {
+		if d.Kind != resource.KindNetwork && d.ImageDigest != "sha256:"+strings.Repeat("d", 64) {
+			t.Errorf("%s: %q", d.ID(), d.ImageDigest)
+		}
+	}
+	f.env.root = false
+	asked = nil
+	f.out.Reset()
+	if _, unchecked := f.env.resolved(context.Background(), cfg, resource.KindVM); unchecked != 1 || len(asked) != 0 ||
+		!strings.Contains(f.out.String(), "only root's podman has the images spawnah builds from") {
+		t.Errorf("not as root: unchecked %d, asked %q\n%s", unchecked, asked, f.out)
+	}
+}
+
+// A unit written before images built here were checked has their digest
+// filled in from the cache's note of what it was made from.
+func TestBuiltHereFromTheCache(t *testing.T) {
+	f := newFixture(t)
+	f.env.cacheDir = t.TempDir()
+	f.writeSpec("project = \"lab\"\n[vm.a]\nimage = \"localhost/os:1\"\n[vm.b]\nimage = \"quay.io/x/os:1\"\n[container.web]\nimage = \"localhost/web:1\"\n")
+	cfg, err := config.Load(f.specPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk := strings.Repeat("a", 32)
+	for name, content := range map[string]string{
+		disk + ".raw":  "disk",
+		disk + ".json": `{"image":"localhost/os:1","digest":"sha256:old"}`,
+	} {
+		if err := os.WriteFile(filepath.Join(f.env.cacheDir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tree := filepath.Join(f.env.cacheDir, image.TreeDir, strings.Repeat("b", 32))
+	if err := os.MkdirAll(filepath.Join(tree, "rootfs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tree, "image.json"), []byte(`{"image":"localhost/web:1","digest":"sha256:ct"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	existing := []host.Existing{
+		{Kind: resource.KindVM, Name: "a", Base: disk},
+		{Kind: resource.KindVM, Name: "b", Base: disk},
+		{Kind: resource.KindContainer, Name: "web", Base: strings.Repeat("b", 32)},
+		{Kind: resource.KindVM, Name: "a", Base: disk, ImageDigest: "sha256:kept"},
+	}
+	f.env.builtHere(cfg, existing)
+	for i, want := range []string{"sha256:old", "", "sha256:ct", "sha256:kept"} {
+		if existing[i].ImageDigest != want {
+			t.Errorf("%d %s: %q, want %q", i, existing[i].ID(), existing[i].ImageDigest, want)
+		}
 	}
 }
