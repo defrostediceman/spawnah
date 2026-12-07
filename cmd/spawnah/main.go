@@ -69,6 +69,7 @@ Commands:
   status    Show the spec's resources, their state and addresses
   ps        Show the VMs and containers that are up; with one's name,
             the processes running in it: spawnah ps [VM|CONTAINER]
+  top       The processes running in a VM or container, as ps NAME
   exec      Run a command, or a shell, in a running VM or container:
             spawnah exec [-f FILE] [-u USER] [-it] NAME [COMMAND [ARG...]];
             with --console, attach this terminal to a VM's console, which
@@ -77,7 +78,8 @@ Commands:
             the journal: spawnah logs [--follow] [-n LINES] [--since TIME] NAME
   images    List the disks built from images and kept for making VMs;
             "spawnah images prune" removes those no VM was made from,
-            "spawnah images rm DISK..." the ones named
+            "spawnah images rm DISK..." the ones named; podman's
+            "image ls", "image rm", "image prune" and "rmi" do the same
   check     Check that this host has what spawnah needs
   version   Print the version
 
@@ -223,6 +225,15 @@ func run(e env, args []string) int {
 		return cmdCheck(e)
 	case "images":
 		return cmdImages(e, args[1:])
+	case "image", "rmi":
+		// podman's names for the same, for hands used to them.
+		images, err := podmanImages(args)
+		if err != nil {
+			return e.fail(err)
+		}
+		return cmdImages(e, images)
+	case "top":
+		return cmdSpec(e, "top", args[1:])
 	case "internal":
 		return cmdInternal(e, args[1:])
 	case "version", "--version":
@@ -239,8 +250,46 @@ func run(e env, args []string) int {
 // the VMs and containers named.
 func startStop(name string) bool { return name == "start" || name == "stop" || name == "restart" }
 
+// podmanImages turns podman's image commands, "image ls|list|rm|prune" and
+// "rmi", into the arguments spawnah images takes.
+func podmanImages(args []string) ([]string, error) {
+	if args[0] == "rmi" {
+		if len(args) == 1 {
+			return nil, hint.New("rmi needs the disks or unpacked images to remove", "name them as spawnah images lists them, or by the start of the name")
+		}
+		return append([]string{"rm"}, args[1:]...), nil
+	}
+	if len(args) == 1 {
+		return nil, hint.New("image needs a command", "spawnah image ls, spawnah image rm DISK..., or spawnah image prune")
+	}
+	switch sub, rest := args[1], args[2:]; sub {
+	case "ls", "list":
+		return rest, nil
+	case "rm":
+		if len(rest) == 0 {
+			return nil, hint.New("image rm needs the disks or unpacked images to remove", "name them as spawnah images lists them, or by the start of the name")
+		}
+		return append([]string{"rm"}, rest...), nil
+	case "prune":
+		// podman asks first unless forced; spawnah never asks, and removes
+		// all that is unused, as podman's -a does.
+		for _, a := range rest {
+			if a != "-f" && a != "--force" && a != "-a" && a != "--all" {
+				return nil, hint.New(fmt.Sprintf("image prune: unexpected argument %q", a), "spawnah image prune removes every disk and unpacked image nothing uses; it takes nothing else")
+			}
+		}
+		return []string{"prune"}, nil
+	}
+	return nil, hint.New(fmt.Sprintf("unknown image command %q", args[1]), "spawnah image ls, spawnah image rm DISK..., or spawnah image prune")
+}
+
 // cmdSpec runs the commands that work from a spec file.
 func cmdSpec(e env, name string, args []string) int {
+	// top is podman's name for ps with a name: the processes in one.
+	top := name == "top"
+	if top {
+		name = "ps"
+	}
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(e.stderr)
 	file := fs.String("f", defaultSpec, "spec file")
@@ -304,6 +353,10 @@ func cmdSpec(e env, name string, args []string) int {
 	} else if startStop(name) {
 		if fs.NArg() == 0 {
 			return e.fail(hint.New(name+" takes the VMs and containers to "+name, "usage: spawnah %s [-f FILE] NAME...; spawnah up or down for all of them", name))
+		}
+	} else if top {
+		if fs.NArg() != 1 {
+			return e.fail(hint.New("top takes one VM or container name", "usage: spawnah top [-f FILE] [--json] VM|CONTAINER; spawnah ps lists them"))
 		}
 	} else if name == "ps" {
 		if fs.NArg() > 1 {

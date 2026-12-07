@@ -19,7 +19,7 @@ spawnah plan    -f examples/lab.toml   # show what would change
 spawnah up      -f examples/lab.toml   # make the host match the spec
 spawnah refresh -f examples/lab.toml   # only: new disks for ephemeral VMs whose image has moved
 spawnah status  -f examples/lab.toml   # state and addresses
-spawnah ps      -f spawnah.toml            # what is up; "ps caddy": the processes in a VM or container
+spawnah ps      -f spawnah.toml            # what is up; "ps caddy" or "top caddy": the processes in a VM or container
 spawnah exec    -f spawnah.toml -it caddy  # a shell in a VM or container; or a command after its name
 spawnah logs    -f spawnah.toml -F caddy   # what it printed, and goes on printing
 spawnah stop    -f spawnah.toml caddy      # stop one, until "start caddy" or up; also start and restart
@@ -438,6 +438,10 @@ by the name the listing gives or the start of it. It refuses a disk some VM
 is on record as copied from and an image a container runs from, and removes
 nothing if any of the names is wrong.
 
+podman's names work too: `spawnah image ls`, `spawnah image rm`, `spawnah
+rmi` and `spawnah image prune`, which never asks first, so takes `-f` and
+`-a` and ignores them.
+
 A private image needs a login for its registry. Root does not see a login made
 by your own `podman login`, so write one to a file that stays and name it in
 the spec:
@@ -847,7 +851,7 @@ memory   = "256M"
   For a VM it is `systemd-vmspawn`'s, and its console's with
   `log_console = true`.
 - `spawnah ps` lists the VMs and containers that are up. `sudo spawnah ps
-  NAME` lists the processes in a container, as `podman top` does: their PID
+  NAME`, or `sudo spawnah top NAME`, lists the processes in a container, as `podman top` does: their PID
   and user as the container numbers them, processor time, memory and
   command line, read from the host's `/proc`, so an image needs no `ps` of
   its own. `--json` prints them for a program.

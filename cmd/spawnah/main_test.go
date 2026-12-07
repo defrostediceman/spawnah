@@ -1354,3 +1354,39 @@ func TestImageTrees(t *testing.T) {
 		}
 	}
 }
+
+// podman's image commands are spawnah images by other names.
+func TestPodmanImages(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want string // the images arguments, or the start of the error
+	}{
+		{[]string{"image", "ls"}, ""},
+		{[]string{"image", "list"}, ""},
+		{[]string{"image", "rm", "abcd", "ef01"}, "rm abcd ef01"},
+		{[]string{"rmi", "abcd"}, "rm abcd"},
+		{[]string{"image", "prune"}, "prune"},
+		{[]string{"image", "prune", "-f", "--all"}, "prune"},
+		{[]string{"rmi"}, "error: rmi needs"},
+		{[]string{"image"}, "error: image needs a command"},
+		{[]string{"image", "rm"}, "error: image rm needs"},
+		{[]string{"image", "prune", "--filter"}, "error: image prune: unexpected argument"},
+		{[]string{"image", "pull", "x"}, "error: unknown image command"},
+	} {
+		got, err := podmanImages(c.args)
+		s := strings.Join(got, " ")
+		if err != nil {
+			s = "error: " + err.Error()
+		}
+		if !strings.HasPrefix(s, c.want) || (err == nil && s != c.want) {
+			t.Errorf("%v: got %q, want %q", c.args, s, c.want)
+		}
+	}
+	// And run as it: listing with nothing cached.
+	f := newFixture(t)
+	f.env.root = true
+	f.env.cacheDir = filepath.Join(f.dir, "images")
+	if code := run(f.env, []string{"image", "ls"}); code != exitOK || !strings.Contains(f.out.String(), "No disks are cached") {
+		t.Errorf("image ls: code %d\n%s", code, f.out)
+	}
+}
