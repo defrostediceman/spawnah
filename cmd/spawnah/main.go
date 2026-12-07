@@ -770,28 +770,38 @@ func (e env) resolved(ctx context.Context, cfg *config.Config, kinds ...resource
 	defer cancel()
 	digests := map[string]string{}
 	for i := range desired {
-		// A name with a digest in it cannot come to mean something else, and
-		// "localhost/" is where podman keeps images built on this host:
-		// there is no registry behind it to ask.
-		var image string
+		// A name with a digest in it cannot come to mean something else. One
+		// under "localhost/", where podman keeps images built on this host,
+		// is asked of root's podman: building it again gives it a new
+		// digest, as a registry's tag that moved.
+		var ref string
 		switch {
 		case !slices.Contains(kinds, desired[i].Kind):
 		case desired[i].Kind == resource.KindVM:
-			image = desired[i].VM.Image
+			ref = desired[i].VM.Image
 		case desired[i].Kind == resource.KindContainer:
-			image = desired[i].Container.Image
+			ref = desired[i].Container.Image
 		}
-		if image == "" || strings.Contains(image, "@sha256:") || strings.HasPrefix(image, "localhost/") {
+		if ref == "" || strings.Contains(ref, "@sha256:") {
 			continue
 		}
-		digest, done := digests[image]
+		digest, done := digests[ref]
 		if !done {
 			var err error
-			if digest, err = e.digest(ctx, image, e.authFile(cfg)); err != nil {
-				fmt.Fprintf(e.stderr, "note: could not check whether %s has moved: %v\n", image, err)
+			switch {
+			case image.IsLocal(ref) && !e.root:
+				// Another user's podman has images of its own, not root's.
+				err = errors.New("only root's podman has the images spawnah builds from; run it with sudo")
+			case image.IsLocal(ref):
+				digest, err = image.LocalDigest(ctx, e.run, ref)
+			default:
+				digest, err = e.digest(ctx, ref, e.authFile(cfg))
+			}
+			if err != nil {
+				fmt.Fprintf(e.stderr, "note: could not check whether %s has moved: %v\n", ref, err)
 				unchecked++
 			}
-			digests[image] = digest
+			digests[ref] = digest
 		}
 		desired[i].ImageDigest = digest
 	}

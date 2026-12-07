@@ -428,7 +428,9 @@ VM whose disk was built from something else is planned as a replace:
   plan with nothing else in it then says that it could not check, and does
   not say the host matches the spec.
 - A name under `localhost/`, where podman keeps images built on the host, is
-  not looked up: rebuild its VM by changing the name or tag.
+  asked of root's podman, not a registry: building it again moves it as a
+  new push moves a tag. See templates, below. Only root's podman has these,
+  so a `plan` without sudo says it could not check them.
 - A VM is only checked once its disk has been built while the image could be
   looked up. One made before that is not checked until its disk is next
   rebuilt, and `plan` and `up` say so in a note whenever the registry
@@ -438,6 +440,41 @@ VM whose disk was built from something else is planned as a replace:
   asked, with the login `auth_file` holds for it as a user and password.
   podman's own registry settings, mirrors and credential helpers included,
   are not read.
+
+### Templates: images of your own
+
+A bootc image is a container image, so a VM template is a `Containerfile`
+on top of one: what every VM of a kind should have, built once on the host
+and named under `localhost/`.
+
+```dockerfile
+# Containerfile
+FROM quay.io/fedora/fedora-bootc:45
+RUN dnf -y install tmux htop && dnf clean all
+COPY motd /etc/motd
+```
+
+```sh
+sudo podman build -t lab-base:1 .
+```
+
+```toml
+[vm.web]
+image = "localhost/lab-base:1"
+```
+
+- Build it with `sudo`: spawnah runs as root and uses root's podman, which
+  keeps images apart from your own.
+- Building it again under the same name is a new image: `plan` shows each
+  VM on it to be replaced, with its disk, and an ephemeral VM gets it at
+  its next start after `refresh`. A container on it is restarted onto it.
+- Templates can build on each other, `FROM localhost/lab-base:1`, so a
+  change to the base is one build, then one for each on it.
+- A new tag, `lab-base:2`, leaves the VMs on `:1` as they are until their
+  spec names it.
+- A VM or container made from a `localhost/` image before spawnah checked
+  them is not on record: a VM is checked once its disk is next built, and a
+  container is restarted once onto the image as it is.
 
 The disk built from an image is kept, so the next VM from the same image,
 size and install options is a copy and not a build. `destroy` leaves these
