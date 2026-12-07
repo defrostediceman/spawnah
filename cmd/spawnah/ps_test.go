@@ -105,6 +105,29 @@ func TestPsContainer(t *testing.T) {
 		t.Errorf("got:\n%s\nwant:\n%s", out, strings.Join(want, "\n"))
 	}
 
+	// podman's top: the same, and only with a name.
+	f.out.Reset()
+	if code := run(f.env, []string{"top", "-f", f.specPath, "web"}); code != exitOK || f.out.String() != out {
+		t.Errorf("top: code %d\n%s", code, f.out)
+	}
+	for _, args := range [][]string{{"top", "-f", f.specPath}, {"top", "-f", f.specPath, "web", "db"}} {
+		f.out.Reset()
+		if code := run(f.env, args); code != exitError || !strings.Contains(f.out.String(), "top takes one VM or container name") {
+			t.Errorf("%v: code %d\n%s", args, code, f.out)
+		}
+	}
+
+	f.out.Reset()
+	if code := run(f.env, []string{"top", "--json", "-f", f.specPath, "web"}); code != exitOK || !strings.Contains(f.out.String(), `"processes"`) {
+		t.Errorf("top --json: code %d\n%s", code, f.out)
+	}
+	f.env.root = false
+	f.out.Reset()
+	if code := run(f.env, []string{"top", "-f", f.specPath, "web"}); code != exitError || !strings.Contains(f.out.String(), "top must be run as root") {
+		t.Errorf("top not as root: code %d\n%s", code, f.out)
+	}
+	f.env.root = true
+
 	code, out = ps("--json", "web")
 	var got struct {
 		Processes []psRow `json:"processes"`
