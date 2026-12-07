@@ -286,13 +286,19 @@ func TestConsoleArguments(t *testing.T) {
 	f := newFixture(t)
 	f.env.root = true
 	for args, want := range map[string]string{
-		"console":                "console takes one VM name\nhint: usage: spawnah console",
-		"console nope":           "no VM \"nope\" in the spec\nhint: the spec's VMs are: web",
-		"console web":            "console needs a terminal",
-		"console --escape x web": "--escape: \"x\" is not a control key",
+		"console":                       "console takes one VM name\nhint: usage: spawnah console",
+		"console nope":                  "no VM \"nope\" in the spec\nhint: the spec's VMs are: web",
+		"console web":                   "console is now: spawnah exec --console web\nspawnah: the console needs a terminal",
+		"console --escape x web":        "--escape: \"x\" is not a control key",
+		"exec --console web":            "the console needs a terminal",
+		"exec --console --escape x web": "--escape: \"x\" is not a control key",
+		"exec --console web ls":         "it takes no command, -u, -i or -t",
+		"exec --console -it web":        "it takes no command, -u, -i or -t",
+		"exec --console -u 0 web":       "it takes no command, -u, -i or -t",
 	} {
 		f.out.Reset()
-		full := append([]string{"console", "-f", f.specPath}, strings.Fields(args)[1:]...)
+		fields := strings.Fields(args)
+		full := append([]string{fields[0], "-f", f.specPath}, fields[1:]...)
 		if code := run(f.env, full); code != exitError || !strings.Contains(f.out.String(), want) {
 			t.Errorf("%s: code %d, %s", args, code, f.out)
 		}

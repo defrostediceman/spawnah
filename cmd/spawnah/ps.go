@@ -17,11 +17,12 @@ import (
 	"unicode"
 
 	"github.com/defrostediceman/spawnah/internal/config"
+	"github.com/defrostediceman/spawnah/internal/console"
 	"github.com/defrostediceman/spawnah/internal/hint"
 	"github.com/defrostediceman/spawnah/internal/resource"
 )
 
-const psUsage = "usage: spawnah ps [-f FILE] [--json] [CONTAINER]"
+const psUsage = "usage: spawnah ps [-f FILE] [--json] [VM|CONTAINER]"
 
 // userHZ is the unit of the times in /proc/PID/stat: always 100 on Linux.
 const userHZ = 100
@@ -50,11 +51,20 @@ func cmdPs(ctx context.Context, e env, cfg *config.Config, name string) error {
 		_, err := cmdStatus(ctx, e, cfg, false)
 		return err
 	}
-	if _, ok := cfg.Containers[name]; !ok {
-		if _, ok := cfg.VMs[name]; ok {
-			return hint.New(fmt.Sprintf("%s is a VM, whose processes are its own", name), "see them in it, with: spawnah console %s", name)
+	if _, ok := cfg.VMs[name]; ok {
+		// A VM's are its guest's: its own ps says what they are.
+		if e.json {
+			return hint.New("ps --json is for a container's processes", "run it without --json, or: spawnah exec %s ps", name)
 		}
-		return hint.New(fmt.Sprintf("no container %q in the spec", name), "the spec's containers are: %s", containerNames(cfg))
+		code, err := e.execVM(ctx, cfg, name, []string{"ps", "-ww", "-eo", "pid,user,time,rss,args"}, execOpts{mode: console.Auto})
+		if err == nil && code != 0 {
+			err = fmt.Errorf("ps in %s ended with status %d", name, code)
+		}
+		return err
+	}
+	if _, ok := cfg.Containers[name]; !ok {
+		return hint.New(fmt.Sprintf("no VM or container %q in the spec", name), "the spec's containers are: %s; its VMs: %s",
+			containerNames(cfg), strings.Join(vmNames(cfg), ", "))
 	}
 	leader, err := e.containerLeader(ctx, cfg.Project, name)
 	if err != nil {
