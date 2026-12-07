@@ -420,3 +420,33 @@ func TestDiskFrom(t *testing.T) {
 		}
 	}
 }
+
+// inject.files: guest paths tmpfiles can take, none inside another, host
+// paths made absolute and never read: a file that is not there, or that
+// only root may read, is each start's to find, not every command's.
+func TestInjectFiles(t *testing.T) {
+	dir := t.TempDir()
+	head := "project=\"lab\"\n[vm.a]\nimage=\"x\"\n[vm.a.inject]\n"
+	c, err := Parse(head+`files = { "/etc/motd" = "motd", "/etc/app/app.conf" = "/nowhere/app.conf" }`+"\n", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.VMs["a"].Inject.Files; got["/etc/motd"] != filepath.Join(dir, "motd") || got["/etc/app/app.conf"] != "/nowhere/app.conf" {
+		t.Errorf("files = %v", got)
+	}
+	for _, c := range []struct{ toml, want string }{
+		{`files = { "etc/motd" = "motd" }`, "a full path in the guest"},
+		{`files = { "/etc/../motd" = "motd" }`, "a full path in the guest"},
+		{`files = { "/etc/my motd" = "motd" }`, "a full path in the guest"},
+		{`files = { "/etc/%h" = "motd" }`, "a full path in the guest"},
+		{`files = { "/" = "motd" }`, "a full path in the guest"},
+		{`files = { "/etc/motd" = "" }`, "needs the path of a file"},
+		{`files = { "/etc/app" = "a", "/etc/app/b" = "b" }`, `"/etc/app/b" is inside "/etc/app"`},
+		{`files = { "/etc/motd" = "motd" }` + "\n[vm.a.inject.credentials]\n\"tmpfiles.extra\" = \"motd\"", "has tmpfiles.extra too"},
+		{`files = { "/etc/motd" = "motd" }` + "\n[vm.a.inject.credential_commands]\n\"tmpfiles.extra\" = [\"/bin/true\"]", "has tmpfiles.extra too"},
+	} {
+		if _, err := Parse(head+c.toml+"\n", dir); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", c.toml, err)
+		}
+	}
+}

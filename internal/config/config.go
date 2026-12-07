@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"os/user"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -199,6 +200,11 @@ type Inject struct {
 	// for what a command needs in order to make a credential, such as the
 	// token that lets it ask for one.
 	Secrets map[string]string `toml:"secrets"`
+	// Files maps a path in the guest to the host file whose content is
+	// written there at every boot, by the guest's systemd-tmpfiles from the
+	// tmpfiles.extra credential. The file is read at every start of the VM,
+	// as a credential's is, and not by Load, which makes the path absolute.
+	Files map[string]string `toml:"files"`
 }
 
 var (
@@ -678,8 +684,63 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 			errs = append(errs, fmt.Errorf("inject.credential_env: %q: the value contains a control character", name))
 		}
 	}
+	errs = append(errs, v.resolveFiles(baseDir)...)
 	if len(v.Inject.CredentialEnv) > 0 && len(v.Inject.CredentialCommands) == 0 {
 		errs = append(errs, errors.New("inject.credential_env: the VM has no inject.credential_commands to give it to"))
+	}
+	return errs
+}
+
+// tmpfilesCred is the credential inject.files reaches the guest in.
+const tmpfilesCred = "tmpfiles.extra" //nolint:gosec // a credential's name, not a secret
+
+// resolveFiles checks inject.files' paths: each in the guest one
+// systemd-tmpfiles takes, and none inside another; each on the host made
+// absolute. The host files are not read: that is each start's, as for
+// inject.credentials.
+func (v *VM) resolveFiles(baseDir string) []error {
+	if len(v.Inject.Files) == 0 {
+		return nil
+	}
+	var errs []error
+	if _, both := v.Inject.Credentials[tmpfilesCred]; both {
+		errs = append(errs, fmt.Errorf("inject.files: the VM's inject.credentials has %s too, which they reach the guest in: put those lines in a file of inject.files' own, or the files in those lines", tmpfilesCred))
+	}
+	if _, both := v.Inject.CredentialCommands[tmpfilesCred]; both {
+		errs = append(errs, fmt.Errorf("inject.files: the VM's inject.credential_commands has %s too, which they reach the guest in", tmpfilesCred))
+	}
+	guests := sortedKeys(v.Inject.Files)
+	for i, guest := range guests {
+		// The path goes on a line of systemd-tmpfiles', which splits at
+		// spaces and expands "%" and backslashes.
+		if !strings.HasPrefix(guest, "/") || path.Clean(guest) != guest || guest == "/" ||
+			strings.ContainsFunc(guest, func(r rune) bool { return r <= ' ' || r >= 0x7f || strings.ContainsRune(`"'\%`, r) }) {
+			errs = append(errs, fmt.Errorf("inject.files: %q: a full path in the guest, in plain characters with no spaces, quotes, \"%%\" or \"..\"", guest))
+			continue
+		}
+		// Sorted, one inside another comes right after it.
+		if i+1 < len(guests) && strings.HasPrefix(guests[i+1], guest+"/") {
+			errs = append(errs, fmt.Errorf("inject.files: %q is inside %q, which is a file", guests[i+1], guest))
+		}
+		from, err := expandHome(v.Inject.Files[guest])
+		if err == nil && from == "" {
+			err = errors.New("needs the path of a file")
+		}
+		if err == nil && !filepath.IsAbs(from) {
+			from = filepath.Join(baseDir, from)
+		}
+		if err == nil {
+			from, err = filepath.Abs(from)
+		}
+		// The path goes on the VM's unit's command line as it is.
+		if err == nil && strings.ContainsFunc(from, func(r rune) bool { return r < ' ' || r == 0x7f }) {
+			err = errors.New("the path contains a control character")
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("inject.files: %q: %w", guest, err))
+			continue
+		}
+		v.Inject.Files[guest] = from
 	}
 	return errs
 }

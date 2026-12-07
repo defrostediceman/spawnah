@@ -382,6 +382,31 @@ func (c exitCode) Error() string { return fmt.Sprintf("exit status %d", int(c)) 
 
 // internalVMRun is a VM's service: it runs systemd-vmspawn on a terminal of
 // its own and serves that terminal for `spawnah console`.
+// writeTmpfiles writes the lines that write files in the guest to path,
+// which only root may read, whole or not at all.
+func writeTmpfiles(path string, files map[string]string) error {
+	if filepath.Base(path) != unit.CredTmpfiles || filepath.Clean(path) != path || !strings.HasPrefix(path, resource.DataDir+"/") {
+		return fmt.Errorf("--tmpfiles %s: not a VM's credential file under %s", path, resource.DataDir)
+	}
+	lines, err := unit.TmpfilesLines(files)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmpfiles-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(lines); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path) //nolint:gosec // checked above to be a VM's, under spawnah's own directory
+}
+
 func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 	socket := fs.String("socket", "", "unix socket to serve the console on")
 	logConsole := fs.Bool("log-console", false, "copy what the VM prints on its console to stderr, a line at a time")
@@ -391,6 +416,16 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 	stopping := fs.String("stopping", "", "file that vm-poweroff makes when the VM is told to stop")
 	runtime := fs.String("runtime", "", "where systemd-vmspawn makes its machine directory, instead of under /run")
 	healthy := fs.String("healthy", "", "the status the guest reports when it is in working order; a start that ends without it is trouble")
+	tmpfiles := fs.String("tmpfiles", "", "where to write the tmpfiles.extra credential that writes inject.files")
+	files := map[string]string{}
+	fs.Func("file", "GUEST=HOST: one of inject.files; may be given more than once", func(v string) error {
+		guest, host, ok := strings.Cut(v, "=")
+		if !ok || !strings.HasPrefix(guest, "/") || !filepath.IsAbs(host) {
+			return fmt.Errorf("%q: want GUEST=HOST, both full paths", v)
+		}
+		files[guest] = host
+		return nil
+	})
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -431,6 +466,16 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 	}
 	if *next != "" {
 		if err := changeDisk(*next); err != nil {
+			if *state != "" {
+				noteTrouble(e, *state, func(t *trouble) { t.went(time.Now(), err.Error()) })
+			}
+			return err
+		}
+	}
+	if *tmpfiles != "" {
+		// inject.files as they are now, as vmspawn reads a credential's file
+		// at each start.
+		if err := writeTmpfiles(*tmpfiles, files); err != nil {
 			if *state != "" {
 				noteTrouble(e, *state, func(t *trouble) { t.went(time.Now(), err.Error()) })
 			}

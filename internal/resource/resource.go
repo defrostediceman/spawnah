@@ -157,6 +157,9 @@ type VM struct {
 	// Credentials maps a credential's name to the host file it is loaded
 	// from at each start. Values never appear here.
 	Credentials map[string]string `json:"credentials,omitempty"`
+	// Files maps a path in the guest to the host file written there at each
+	// boot, read at each start. What they hold never appears here.
+	Files map[string]string `json:"files,omitempty"`
 	// CredentialCommands maps a credential's name to the command whose
 	// output is its value, run before each start.
 	CredentialCommands map[string][]string `json:"credential_commands,omitempty"`
@@ -370,6 +373,9 @@ func FromConfig(c *config.Config) []Resource {
 			CredentialCommands: v.Inject.CredentialCommands,
 			CredentialEnv:      v.Inject.CredentialEnv,
 			Secrets:            v.Inject.Secrets,
+		}
+		if len(v.Inject.Files) > 0 {
+			spec.Files = v.Inject.Files
 		}
 		if in := v.Install; in.Filesystem != "" || in.Bootloader != "" || in.Composefs || len(in.KernelArgs) > 0 {
 			spec.Install = &Install{
