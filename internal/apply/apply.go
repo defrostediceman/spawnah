@@ -560,6 +560,12 @@ func checkCredentials(v *resource.VM) error {
 				"make it with: (umask 077; systemd-creds encrypt --name=%s --tpm2-pcrs= - %s)", name, v.Secrets[name])
 		}
 	}
+	// inject.files likewise, and that they fit: read as vm-run will.
+	if len(v.Files) > 0 {
+		if _, err := unit.TmpfilesLines(v.Files); err != nil {
+			return err
+		}
+	}
 	// A command that is not there fails the VM's every start; said here, it
 	// is said before the VM that runs now is stopped.
 	for _, name := range sortedNames(v.CredentialCommands) {
@@ -713,6 +719,13 @@ func (a *Applier) prepareFiles(r resource.Resource, dir string) error {
 	if r.VM.Hostname != "" {
 		// No trailing newline: systemd rejects the hostname with one.
 		want[unit.CredHostname] = r.VM.Hostname
+	}
+	// inject.files are written by vm-run at each start; what an earlier
+	// one wrote goes once the spec has none.
+	if len(r.VM.Files) == 0 {
+		if err := os.Remove(filepath.Join(creds, unit.CredTmpfiles)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
 	for _, name := range []string{unit.CredConsole, unit.CredSysctl, unit.CredSSHKeys, unit.CredHostname} {
 		path := filepath.Join(creds, name)

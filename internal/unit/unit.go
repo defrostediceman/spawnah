@@ -7,7 +7,11 @@
 package unit
 
 import (
+	"encoding/base64"
 	"fmt"
+	"github.com/defrostediceman/spawnah/internal/hint"
+	"io"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -137,6 +141,13 @@ func vmService(r resource.Resource, o Options) string {
 		// started again.
 		if v.MaxUptime > 0 {
 			restart += fmt.Sprintf("\nRuntimeMaxSec=%d", v.MaxUptime)
+		}
+	}
+	if len(v.Files) > 0 {
+		// inject.files, read at each start, as a credential's file is.
+		run = append(run, "--tmpfiles", filepath.Join(dir, "creds", CredTmpfiles))
+		for _, guest := range sortedNames(v.Files) {
+			run = append(run, "--file", guest+"="+v.Files[guest])
 		}
 	}
 	if v.LogConsole {
@@ -326,7 +337,63 @@ const (
 	CredConsole = "systemd.unit-dropin.serial-getty@hvc0.service" //nolint:gosec // a credential's name, not a secret
 	// CredSysctl is read by the guest's systemd-sysctl at boot.
 	CredSysctl = "sysctl.extra" //nolint:gosec // a credential's name, not a secret
+	// CredTmpfiles is read by the guest's systemd-tmpfiles at boot: it
+	// writes inject.files.
+	CredTmpfiles = "tmpfiles.extra" //nolint:gosec // a credential's name, not a secret
 )
+
+// MaxTmpfiles is the most the tmpfiles.extra credential may hold. Every
+// credential reaches the guest as an entry in its firmware's SMBIOS tables,
+// in base64, and they share the room there: past it the guest is given none
+// of them, its SSH keys and hostname included. Measured with systemd 262
+// and QEMU, a tmpfiles.extra of about 40 KB passed and one of 48 KB did
+// not; this leaves room for the others.
+const MaxTmpfiles = 36 << 10
+
+// TmpfilesLines are systemd-tmpfiles' lines that write each of files, a
+// path in the guest to a file on the host, over what is there, with the
+// host file's mode: f+, with the content in base64.
+func TmpfilesLines(files map[string]string) (string, error) {
+	var b strings.Builder
+	for _, guest := range sortedNames(files) {
+		from := files[guest]
+		f, err := os.Open(from) //nolint:gosec // the spec names the file
+		if err != nil {
+			return "", fmt.Errorf("inject.files: %s: %w", guest, err)
+		}
+		info, err := f.Stat()
+		var data []byte
+		if err == nil && !info.Mode().IsRegular() {
+			err = fmt.Errorf("%s is not a file", from)
+		}
+		if err == nil {
+			// No more than could fit: a file that grows without end is not
+			// read to its end.
+			data, err = io.ReadAll(io.LimitReader(f, MaxTmpfiles+1))
+		}
+		_ = f.Close()
+		if err != nil {
+			return "", fmt.Errorf("inject.files: %s: %w", guest, err)
+		}
+		mode := uint32(info.Mode().Perm())
+		for bit, set := range map[os.FileMode]uint32{os.ModeSetuid: 0o4000, os.ModeSetgid: 0o2000, os.ModeSticky: 0o1000} {
+			if info.Mode()&bit != 0 {
+				mode |= set
+			}
+		}
+		if len(data) == 0 {
+			// Empty: written so, with nothing to decode.
+			fmt.Fprintf(&b, "f+ %s %04o root root -\n", guest, mode)
+		} else {
+			fmt.Fprintf(&b, "f+~ %s %04o root root - %s\n", guest, mode, base64.StdEncoding.EncodeToString(data))
+		}
+		if b.Len() > MaxTmpfiles {
+			return "", hint.New(fmt.Sprintf("inject.files: more than the %d bytes the guest's credentials have room for, from %s on", MaxTmpfiles, guest),
+				"inject.files are for a few small files, about 26 KiB in all: put what is larger in the image, or have the guest fetch it")
+		}
+	}
+	return b.String(), nil
+}
 
 // PanicSysctl makes the guest's kernel reboot ten seconds after it panics
 // instead of halting for ever.
@@ -409,6 +476,11 @@ func vmSpawnArgs(v *resource.VM, dir, volume string) []string {
 	if v.Hostname != "" {
 		args = append(args, "--load-credential="+CredHostname+":"+filepath.Join(creds, CredHostname))
 	}
+	if len(v.Files) > 0 {
+		args = append(args, "--load-credential="+CredTmpfiles+":"+filepath.Join(creds, CredTmpfiles))
+	}
+	// The script is not here: vm-run writes it there before each start, from
+	// the files as they are then.
 	// The spec's own credentials are loaded from where they are: vmspawn
 	// reads the file at each start and hands it to QEMU as a file, so the
 	// value is never on a command line.
