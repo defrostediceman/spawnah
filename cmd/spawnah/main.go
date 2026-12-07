@@ -121,6 +121,8 @@ type env struct {
 	unitDir string
 	// dataRoot is put before the paths of VMs' files; empty outside tests.
 	dataRoot string
+	// leaveStopped has a refresh leave stopped the VMs down or stop stopped.
+	leaveStopped bool
 	// cacheDir holds the base disks VMs' own are copied from.
 	cacheDir string
 	// lockDir is where a project is locked against two commands changing
@@ -713,9 +715,10 @@ func (e env) applier(cfg *config.Config) *apply.Applier {
 			_, err := e.run(ctx, "systemd-creds", "decrypt", "--no-ask-password", "--name="+name, path, "/dev/null")
 			return err
 		},
-		Unit: unit.Options{Bin: e.bin, UnitDir: e.unitDir},
-		Logf: logf,
-		Root: e.dataRoot,
+		Unit:         unit.Options{Bin: e.bin, UnitDir: e.unitDir},
+		Logf:         logf,
+		Root:         e.dataRoot,
+		LeaveStopped: e.leaveStopped,
 	}
 }
 
@@ -866,6 +869,7 @@ func superseded(actions []plan.Action) []string {
 // disks for ephemeral VMs whose image has moved. It stops nothing and loses
 // nothing, so it asks nothing; everything else in the plan is `up`'s.
 func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error) {
+	e.leaveStopped = true
 	existing, err := discover(ctx, e, cfg.Project)
 	if err != nil {
 		return exitError, err
