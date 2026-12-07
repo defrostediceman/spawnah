@@ -69,6 +69,8 @@ Commands:
             spawnah exec [-f FILE] [-u USER] [-it] NAME [COMMAND [ARG...]];
             with --console, attach this terminal to a VM's console, which
             --escape '^A' changes the key to detach from (default ^])
+  logs      Show what a container's program, or a VM, has printed, from
+            the journal: spawnah logs [--follow] [-n LINES] [--since TIME] NAME
   images    List the disks built from images and kept for making VMs;
             "spawnah images prune" removes those no VM was made from,
             "spawnah images rm DISK..." the ones named
@@ -204,7 +206,7 @@ func run(e env, args []string) int {
 		return exitError
 	}
 	switch args[0] {
-	case "plan", "up", "refresh", "down", "destroy", "status", "ps", "console", "exec":
+	case "plan", "up", "refresh", "down", "destroy", "status", "ps", "console", "exec", "logs":
 		return cmdSpec(e, args[0], args[1:])
 	case "check":
 		return cmdCheck(e)
@@ -237,7 +239,7 @@ func cmdSpec(e env, name string, args []string) int {
 	if name == "plan" || name == "status" || name == "ps" {
 		fs.BoolVar(&e.json, "json", false, "print JSON, for a program to read")
 	}
-	if name != "console" && name != "exec" {
+	if name != "console" && name != "exec" && name != "logs" {
 		fs.Var((*names)(&e.selector), "l", "only the VMs with this label, as key=value; may be given more than once")
 	}
 	if name == "plan" || name == "up" {
@@ -246,6 +248,16 @@ func cmdSpec(e env, name string, args []string) int {
 	escape := new(string)
 	if name == "console" || name == "exec" {
 		escape = fs.String("escape", "^]", "the key that detaches from a VM's console, as ^A or ^]")
+	}
+	var logs logsOpts
+	if name == "logs" {
+		fs.BoolVar(&logs.follow, "follow", false, "go on printing what comes")
+		fs.BoolVar(&logs.follow, "F", false, "the same as --follow")
+		fs.StringVar(&logs.tail, "n", "", "only the last this many lines")
+		fs.StringVar(&logs.tail, "tail", "", "the same as -n")
+		fs.StringVar(&logs.since, "since", "", "only what came since this time, as journalctl takes it: \"-1h\", \"today\", \"2026-12-07 10:00\"")
+		fs.BoolVar(&logs.timestamps, "t", false, "show when each line came")
+		fs.BoolVar(&logs.timestamps, "timestamps", false, "the same as -t")
 	}
 	user := new(string)
 	pipes, terminal, attach := new(bool), new(bool), new(bool)
@@ -270,6 +282,10 @@ func cmdSpec(e env, name string, args []string) int {
 		if fs.NArg() == 0 {
 			return e.fail(hint.New("exec takes a VM or container name", execUsage))
 		}
+	} else if name == "logs" {
+		if fs.NArg() != 1 {
+			return e.fail(hint.New("logs takes one VM or container name", logsUsage))
+		}
 	} else if name == "ps" {
 		if fs.NArg() > 1 {
 			return e.fail(hint.New(fmt.Sprintf("ps: unexpected argument %q", fs.Arg(1)), psUsage))
@@ -277,7 +293,9 @@ func cmdSpec(e env, name string, args []string) int {
 	} else if fs.NArg() > 0 {
 		return e.fail(hint.New(fmt.Sprintf("%s: unexpected argument %q", name, fs.Arg(0)), "flags go before any other argument"))
 	}
-	if name != "plan" && name != "status" && (name != "ps" || fs.NArg() == 1) && !e.root {
+	// logs is the journal's to allow: root, or a member of systemd-journal
+	// or wheel.
+	if name != "plan" && name != "status" && name != "logs" && (name != "ps" || fs.NArg() == 1) && !e.root {
 		return e.fail(hint.New(name+" must be run as root", "run it with sudo"))
 	}
 
@@ -327,6 +345,13 @@ func cmdSpec(e env, name string, args []string) int {
 			return e.fail(hint.New(fmt.Sprintf("no VM %q in the spec", fs.Arg(0)), "the spec's VMs are: %s", strings.Join(vmNames(cfg), ", ")))
 		}
 		code, err := e.attach(cfg, fs.Arg(0), *escape)
+		if err != nil {
+			return e.fail(err)
+		}
+		return code
+	}
+	if name == "logs" {
+		code, err := cmdLogs(e, cfg, fs.Arg(0), logs)
 		if err != nil {
 			return e.fail(err)
 		}
