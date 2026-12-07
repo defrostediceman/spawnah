@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/hint"
+	"github.com/defrostediceman/spawnah/internal/resource"
 	"golang.org/x/sys/unix"
 )
 
@@ -32,11 +34,13 @@ type cpSide struct {
 	// on its side is done as that user, with no other rights, so that it
 	// reaches nothing the container's root could not, and what is made
 	// there is its. -1 on the host's side, where it is done as root.
-	user int
+	user, group int
 	// mask is taken off the modes of what is made here.
 	mask fs.FileMode
 	// skipped is what could not be read here, and was gone past.
 	skipped *[]string
+	// ctx ends the copy when it is done: Ctrl-C.
+	ctx context.Context
 }
 
 // do runs f as the side's user, on this thread, which cmdCp has locked.
@@ -44,13 +48,16 @@ func (s cpSide) do(f func() error) error {
 	if s.user < 0 {
 		return f()
 	}
-	return asUser(s.user, f)
+	return asUser(s.user, s.group, f)
 }
 
 // skip is nothing for what a container's root could not read either, which
 // is said at the end, and err itself for anything else.
 func (s cpSide) skip(where string, err error) error {
-	if s.skipped != nil && (s.user >= 0 && errors.Is(err, fs.ErrPermission) || errors.Is(err, errNotCopied)) {
+	if s.user >= 0 && errors.Is(err, fs.ErrNotExist) {
+		return nil // gone since it was listed
+	}
+	if s.skipped != nil && (s.user >= 0 && errors.Is(err, fs.ErrPermission) || errors.Is(err, errNotCopied) || errors.Is(err, errChanged)) {
 		*s.skipped = append(*s.skipped, cpErr(where, err).Error())
 		return nil
 	}
@@ -60,7 +67,7 @@ func (s cpSide) skip(where string, err error) error {
 // asUser runs f with this thread's file access that of user id, group id,
 // with no other groups and none of root's rights over files; as it was
 // after. The thread must be locked: these are the thread's own.
-func asUser(id int, f func() error) error {
+func asUser(uid, gid int, f func() error) error {
 	groups, err := unix.Getgroups()
 	if err != nil {
 		return err
@@ -68,19 +75,27 @@ func asUser(id int, f func() error) error {
 	if err := unix.Setgroups(nil); err != nil && os.Geteuid() == 0 {
 		return fmt.Errorf("dropping groups: %w", err)
 	}
-	prevGID, _ := unix.SetfsgidRetGid(id)
-	prevUID, _ := unix.SetfsuidRetUid(id)
+	prevGID, _ := unix.SetfsgidRetGid(gid)
+	prevUID, _ := unix.SetfsuidRetUid(uid)
 	defer func() {
 		_, _ = unix.SetfsuidRetUid(prevUID)
 		_, _ = unix.SetfsgidRetGid(prevGID)
-		_ = unix.Setgroups(groups)
+		err := unix.Setgroups(groups)
+		// Going on as another user, or without the groups it had, would do
+		// the host's side of the copy with rights that are not its own.
+		if now, _ := unix.SetfsuidRetUid(-1); now != prevUID || err != nil && os.Geteuid() == 0 {
+			panic("spawnah cp: could not take back its own rights")
+		}
+		if now, _ := unix.SetfsgidRetGid(-1); now != prevGID {
+			panic("spawnah cp: could not take back its own rights")
+		}
 	}()
 	// setfsuid says no failure: whether it took is asked.
-	if now, _ := unix.SetfsuidRetUid(-1); now != id {
-		return fmt.Errorf("could not act as user %d", id)
+	if now, _ := unix.SetfsuidRetUid(-1); now != uid {
+		return fmt.Errorf("could not act as user %d", uid)
 	}
-	if now, _ := unix.SetfsgidRetGid(-1); now != id {
-		return fmt.Errorf("could not act as group %d", id)
+	if now, _ := unix.SetfsgidRetGid(-1); now != gid {
+		return fmt.Errorf("could not act as group %d", gid)
 	}
 	return f()
 }
@@ -133,14 +148,21 @@ func cmdCp(ctx context.Context, e env, cfg *config.Config, from, to string) erro
 	}
 	defer hostRoot.Close()
 	// Made on the host as root, from what the container had: nothing that
-	// anyone may write to.
+	// anyone else may write to.
 	var skipped []string
-	host := cpSide{root: hostRoot, user: -1, mask: 0o002, skipped: &skipped}
+	host := cpSide{root: hostRoot, user: -1, mask: 0o022, skipped: &skipped}
 	ct.skipped = &skipped
 	// The container's side is done as its root, which is this thread's
 	// alone: it is kept to this goroutine, and never handed back, so that
 	// no other goroutine runs on a thread whose rights were changed.
 	runtime.LockOSThread()
+	host.ctx, ct.ctx = ctx, ctx
+	// Interrupted once, the copy ends where it is; a second Ctrl-C ends
+	// spawnah there and then, in a read that does not.
+	go func() {
+		<-ctx.Done()
+		signal.Reset(os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	}()
 
 	src, dst := host, host
 	var sa, da cpArg
@@ -271,30 +293,40 @@ func (e env) containerRoot(ctx context.Context, project, name string) (cpSide, e
 	// Opened, it is that process's for good: whether the process is still
 	// the container's init is asked after, so a number that passed to
 	// another process since is not taken for it.
-	uidMap, err := os.ReadFile(filepath.Join(e.proc, strconv.Itoa(leader), "uid_map")) //nolint:gosec // a number
-	if _, ok := e.unitCgroup(leader, project, name); !ok || err != nil {
+	uidMap, uerr := os.ReadFile(filepath.Join(e.proc, strconv.Itoa(leader), "uid_map")) //nolint:gosec // a number
+	gidMap, gerr := os.ReadFile(filepath.Join(e.proc, strconv.Itoa(leader), "gid_map")) //nolint:gosec // a number
+	if _, ok := e.unitCgroup(leader, project, name); !ok || uerr != nil || gerr != nil {
 		_ = root.Close()
 		return cpSide{}, containerNotRunning(project, name)
 	}
-	return cpSide{root: root, user: int(innerToHost(uidMap, 0))}, nil
+	// Who its root is, as nspawn mapped it: a whole range of the host's,
+	// and never the host's root. A map that is not so was not made by
+	// nspawn, but by what runs in the container, and is not taken.
+	uid, gid := rootOf(uidMap), rootOf(gidMap)
+	if uid <= 0 || gid <= 0 {
+		_ = root.Close()
+		return cpSide{}, hint.New(fmt.Sprintf("%s: its init is not in the user namespace nspawn gave it", resource.MachineName(project, name)),
+			"restart it with: spawnah restart %s", name)
+	}
+	return cpSide{root: root, user: uid, group: gid}, nil
 }
 
-// innerToHost is the host's number for user uid of a user namespace with
-// this map; uid itself when it maps none, as for the host's own.
-func innerToHost(m []byte, uid int64) int64 {
+// rootOf is the host's number for root in a user namespace with this map,
+// if the map gives it a whole range of 65536 of the host's, as nspawn's
+// --private-users=pick does; -1 if it does not.
+func rootOf(m []byte) int {
 	for _, line := range strings.Split(string(m), "\n") {
 		f := strings.Fields(line)
-		if len(f) != 3 {
+		if len(f) != 3 || f[0] != "0" {
 			continue
 		}
-		inner, err1 := strconv.ParseInt(f[0], 10, 64)
-		outer, err2 := strconv.ParseInt(f[1], 10, 64)
-		count, err3 := strconv.ParseInt(f[2], 10, 64)
-		if err1 == nil && err2 == nil && err3 == nil && uid >= inner && uid < inner+count {
-			return outer + uid - inner
+		outer, err1 := strconv.Atoi(f[1])
+		count, err2 := strconv.Atoi(f[2])
+		if err1 == nil && err2 == nil && outer > 0 && count >= 65536 {
+			return outer
 		}
 	}
-	return uid
+	return -1
 }
 
 // cpCopy copies src to dst as cp -r would: into dst if that is a directory,
@@ -405,7 +437,10 @@ func cpNode(src cpSide, sDir *os.Root, name string, fi fs.FileInfo, dst cpSide, 
 		}); err != nil {
 			return err
 		}
-		_, err := io.Copy(out, in)
+		// What it held when it was looked at, and no more, holes kept: a
+		// file the container goes on writing to, or one mostly hole, does
+		// not fill the other side.
+		err := copyData(src.ctx, out, in, fi.Size())
 		if err == nil {
 			err = dst.do(func() error { return out.Chmod(perm) })
 		}
@@ -480,6 +515,9 @@ func cpEach(src cpSide, from *os.Root, dst cpSide, into *os.Root, where string) 
 	// A directory that changes while it is read can give a name twice.
 	seen := map[string]bool{}
 	for _, n := range names {
+		if err := src.ctx.Err(); err != nil {
+			return errInterrupted
+		}
 		if seen[n] || n == "." || n == ".." || strings.Contains(n, "/") {
 			continue
 		}
@@ -528,33 +566,94 @@ func openRegular(dir *os.Root, name string, fi fs.FileInfo) (*os.File, error) {
 	now, err := f.Stat()
 	if err != nil || !now.Mode().IsRegular() || !os.SameFile(now, fi) {
 		_ = f.Close()
-		return nil, errors.New("changed while it was copied")
+		return nil, errChanged
 	}
 	return f, nil
 }
 
 // openDir opens the directory at p under root.
+//
+// Every directory is opened by way of its own ".": so it is opened as a
+// directory, and a pipe put in its place is refused, not waited on.
 func openDir(root *os.Root, p string) (*os.Root, error) {
 	if p == "." || p == "" {
 		return root.OpenRoot(".")
 	}
-	return root.OpenRoot(p)
+	return root.OpenRoot(p + "/.")
 }
 
 // openSubdir opens directory name in dir if it is still the directory fi
 // says: not a link to one put in its place.
 func openSubdir(dir *os.Root, name string, fi fs.FileInfo) (*os.Root, error) {
-	sub, err := dir.OpenRoot(name)
+	sub, err := dir.OpenRoot(name + "/.")
 	if err != nil {
 		return nil, err
 	}
 	now, err := sub.Stat(".")
 	if err != nil || !now.IsDir() || !os.SameFile(now, fi) {
 		_ = sub.Close()
-		return nil, errors.New("changed while it was copied")
+		return nil, errChanged
 	}
 	return sub, nil
 }
+
+var errInterrupted = errors.New("interrupted: what was copied so far is left as it is")
+
+// copyData copies the first size bytes of in to out, which is new and
+// empty, skipping in's holes, so that out has the same; stopping when ctx
+// ends.
+func copyData(ctx context.Context, out, in *os.File, size int64) error {
+	r := ctxReader{ctx: ctx, r: in}
+	for off := int64(0); off < size; {
+		data, err := in.Seek(off, unix.SEEK_DATA)
+		if errors.Is(err, unix.ENXIO) || err == nil && data >= size {
+			break // holes to the end
+		}
+		if err != nil {
+			// A file system that does not say where its holes are: all of it.
+			data = off
+		}
+		hole, err := in.Seek(data, unix.SEEK_HOLE)
+		if err != nil || hole > size {
+			hole = size
+		}
+		if _, err := in.Seek(data, io.SeekStart); err != nil {
+			return err
+		}
+		if _, err := out.Seek(data, io.SeekStart); err != nil {
+			return err
+		}
+		n, err := io.CopyN(out, r, hole-data)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		if n < hole-data {
+			break // shorter now than it was
+		}
+		off = hole
+	}
+	if err := ctx.Err(); err != nil {
+		return errInterrupted
+	}
+	return out.Truncate(size)
+}
+
+// ctxReader is r until ctx ends.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if c.ctx.Err() != nil {
+		return 0, errInterrupted
+	}
+	return c.r.Read(p)
+}
+
+// errChanged is a file or directory that was not what it had been seen to
+// be once opened: changed in the container while it was copied.
+var errChanged = errors.New("changed while it was copied")
 
 // errNotCopied is a device, pipe or socket: what cp does not copy.
 var errNotCopied = errors.New("not a file, directory or link")

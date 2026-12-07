@@ -5,12 +5,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // A file or a directory, either way between the host and a container,
@@ -47,6 +49,7 @@ func TestCp(t *testing.T) {
 	// what is copied in.
 	me := strconv.Itoa(os.Getuid())
 	write(filepath.Join(f.env.proc, "42", "uid_map"), "0 "+me+" 65536\n")
+	write(filepath.Join(f.env.proc, "42", "gid_map"), "0 "+strconv.Itoa(os.Getgid())+" 65536\n")
 	write(filepath.Join(f.env.proc, "42", "cgroup"), "0::/system.slice/spawnah-lab-ct-web.service/payload\n")
 
 	write(filepath.Join(ctRoot, "etc/hostname"), "web\n")
@@ -144,7 +147,7 @@ func TestCp(t *testing.T) {
 	if code, out := cp("web:/open", hostDir); code != exitOK {
 		t.Fatalf("open: code %d\n%s", code, out)
 	}
-	for p, want := range map[string]os.FileMode{"open": 0o775, "open/f": 0o664} {
+	for p, want := range map[string]os.FileMode{"open": 0o755, "open/f": 0o644} {
 		if fi, err := os.Stat(filepath.Join(hostDir, p)); err != nil || fi.Mode().Perm() != want {
 			t.Errorf("%s: %v %v", p, fi.Mode(), err)
 		}
@@ -222,9 +225,118 @@ func TestCp(t *testing.T) {
 			t.Errorf("%s %s: code %d\n%s", c.from, c.to, code, out)
 		}
 	}
+	// A user namespace nspawn did not make, such as one the init made
+	// itself with no map, or a nested one: never the host's root.
+	for _, m := range []string{"", "0 0 4294967295\n", "0 " + me + " 1\n", "1 " + me + " 65536\n"} {
+		write(filepath.Join(f.env.proc, "42", "uid_map"), m)
+		if code, out := cp("web:/etc/hostname", hostDir); code != exitError || !strings.Contains(out, "not in the user namespace nspawn gave it") {
+			t.Errorf("uid_map %q: code %d\n%s", m, code, out)
+		}
+	}
+	write(filepath.Join(f.env.proc, "42", "uid_map"), "0 "+me+" 65536\n")
+
 	// One whose number has passed to another unit's process is not it.
 	write(filepath.Join(f.env.proc, "42", "cgroup"), "0::/system.slice/other.service\n")
 	if code, out := cp("web:/etc/hostname", hostDir); code != exitError || !strings.Contains(out, "is not running") {
 		t.Errorf("not the container's: code %d\n%s", code, out)
+	}
+}
+
+// A pipe put where a directory was is refused, not waited on.
+func TestCpOpenDirPipe(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "d"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	fi, err := root.Lstat("d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "d")); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(dir, "d"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 2)
+	go func() {
+		_, err := openSubdir(root, "d", fi)
+		done <- err
+	}()
+	go func() {
+		_, err := openDir(root, "d")
+		done <- err
+	}()
+	for range 2 {
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Error("a pipe was opened as a directory")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("waited on a pipe")
+		}
+	}
+}
+
+// Holes stay holes, no more is copied than was seen, and an end stops it.
+func TestCpData(t *testing.T) {
+	dir := t.TempDir()
+	in, err := os.Create(filepath.Join(dir, "in"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	if _, err := in.WriteAt([]byte("start"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := in.WriteAt([]byte("end"), 1<<30); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.Create(filepath.Join(dir, "out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	if err := copyData(context.Background(), out, in, 1<<30+3); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := out.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 3)
+	if _, err := out.ReadAt(buf, 1<<30); err != nil || string(buf) != "end" || fi.Size() != 1<<30+3 {
+		t.Errorf("size %d, end %q, %v", fi.Size(), buf, err)
+	}
+	if used := fi.Sys().(*syscall.Stat_t).Blocks * 512; used > 1<<20 {
+		t.Errorf("holes filled: %d bytes used", used)
+	}
+	// Only what it held when looked at.
+	short, err := os.Create(filepath.Join(dir, "short"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer short.Close()
+	if err := copyData(context.Background(), short, in, 3); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(dir, "short")); string(data) != "sta" {
+		t.Errorf("short: %q", data)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	again, err := os.Create(filepath.Join(dir, "again"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if err := copyData(ctx, again, in, 1<<30+3); !errors.Is(err, errInterrupted) {
+		t.Errorf("interrupted: %v", err)
 	}
 }

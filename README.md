@@ -907,9 +907,19 @@ memory   = "256M"
     rights over files: what it copies in belongs to that root, and what that
     root could not read, such as a file of mode 000, is left out and named
     at the end, with exit status 1. Devices, pipes and sockets are left out
-    too.
+    too, and so is what changed in the container while it was copied. A
+    container whose init is not in the user namespace nspawn gave it is
+    refused.
   - Modes are kept, but what it makes on the host is made by root and is
     writable by no one else; a directory that is there keeps its own mode.
+    A file that is there is replaced, not written into, so it is root's
+    after, with the mode it was copied with.
+  - A file is copied as large as it was when it was looked at, holes kept:
+    one the container goes on writing to is not followed. Ctrl-C ends a
+    copy where it is, and leaves what was copied so far; a second ends
+    spawnah at once.
+  - The host's side is followed as root follows it: name a host path that
+    the container cannot change, not one in a bind it writes to.
   - What is copied in is in the container's layer in memory, and goes when
     it stops: copy into a bind what must last. A VM's files are not reached
     yet.
