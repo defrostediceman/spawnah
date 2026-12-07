@@ -17,11 +17,11 @@ func TestStartStop(t *testing.T) {
 	f := newFixture(t)
 	f.env.root = true
 	f.env.dataRoot = t.TempDir()
-	vms := "project = \"lab\"\n[vm.db]\nimage = \"y\"\n[vm.manual]\nimage = \"y\"\nautostart = false\n"
+	vms := "project = \"lab\"\n[network.lan]\nsubnet = \"10.50.0.0/24\"\n[vm.db]\nimage = \"y\"\nnetworks = [\"lan\"]\n[vm.manual]\nimage = \"y\"\nautostart = false\n"
 	f.writeSpec(vms)
 	f.install()
 	// A container's unit is rendered from its unpacked image: one by hand.
-	unit := "[Service]\nExecStart=/bin/true\n\n[X-Spawnah]\nProject=lab\nKind=ct\nName=web\nHash=x\nSpec={}\n"
+	unit := "[Service]\nExecStart=/bin/true\n\n[X-Spawnah]\nProject=lab\nKind=ct\nName=web\nHash=x\nBase=t1\nSpec={}\n"
 	if err := os.WriteFile(filepath.Join(f.env.unitDir, "spawnah-lab-ct-web.service"), []byte(unit), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -32,6 +32,22 @@ func TestStartStop(t *testing.T) {
 		f.out.Reset()
 		sd.calls = nil
 		return run(f.env, append(args[:1:1], append([]string{"-f", f.specPath}, args[1:]...)...)), sd.calls
+	}
+
+	// What up made for them to start from.
+	f.env.cacheDir = "/cache"
+	made := []string{
+		filepath.Join(f.env.dataRoot, resource.VMDir("lab", "db"), "disk.raw"),
+		filepath.Join(f.env.dataRoot, resource.VMDir("lab", "manual"), "disk.raw"),
+		filepath.Join(f.env.dataRoot, "/cache/trees/t1/image.json"),
+	}
+	for _, p := range made {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	// A VM in trouble is not held back once someone starts it.
@@ -56,7 +72,11 @@ func TestStartStop(t *testing.T) {
 		t.Errorf("start running: code %d, %q\n%s", code, calls, f.out)
 	}
 	sd.stopped = map[string]bool{"spawnah-lab-vm-db.service": true, "spawnah-lab-vm-manual.service": true}
-	if code, calls := call("start", "db"); code != exitOK || !slices.Equal(calls, []string{"enable spawnah-lab-vm-db.service", "start spawnah-lab-vm-db.service"}) {
+	// Its network, which down kept from starting at boot, is enabled too.
+	sd.disabled = map[string]bool{"spawnah-lab-net-lan.service": true}
+	if code, calls := call("start", "db"); code != exitOK || !slices.Equal(calls, []string{
+		"enable spawnah-lab-net-lan.service", "enable spawnah-lab-vm-db.service", "start spawnah-lab-vm-db.service",
+	}) {
 		t.Errorf("start: code %d, %q\n%s", code, calls, f.out)
 	}
 	// One started by hand is not made to start at boot.
@@ -71,6 +91,16 @@ func TestStartStop(t *testing.T) {
 		"restart spawnah-lab-vm-manual.service",
 	}) {
 		t.Errorf("restart: code %d, %q\n%s", code, calls, f.out)
+	}
+
+	// One whose disk has gone is up's to make again; the rest are done.
+	if err := os.Remove(made[0]); err != nil {
+		t.Fatal(err)
+	}
+	if code, calls := call("restart", "db", "web"); code != exitError || !slices.Equal(calls, []string{
+		"enable spawnah-lab-ct-web.service", "restart spawnah-lab-ct-web.service",
+	}) || !strings.Contains(f.out.String(), "vm.db: its disk is not there") || !strings.Contains(f.out.String(), "restart failed for vm.db\n") {
+		t.Errorf("disk gone: code %d, %q\n%s", code, calls, f.out)
 	}
 
 	for _, c := range []struct {

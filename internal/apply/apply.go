@@ -66,7 +66,10 @@ type Applier struct {
 	TreeDir string
 	// Root is prepended to data paths; empty outside tests.
 	Root string
-	Logf func(format string, args ...any)
+	// LeaveStopped keeps a refresh from starting a VM that was stopped on
+	// purpose, by down or stop: what a timer runs must not undo that.
+	LeaveStopped bool
+	Logf         func(format string, args ...any)
 }
 
 func (a *Applier) path(p string) string { return filepath.Join(a.Root, p) }
@@ -214,7 +217,7 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 		// A VM that is running changes over when it next starts by itself.
 		// One that is not is started, as a plan with nothing else in it for
 		// the VM would have started it, unless it is one started by hand.
-		if act.Existing.Active || act.Desired.VM.Manual {
+		if act.Existing.Active || act.Desired.VM.Manual || (a.LeaveStopped && act.Existing.Disabled) {
 			return nil
 		}
 		if err := a.fresh(*act.Desired); err != nil {
@@ -368,11 +371,7 @@ func (a *Applier) fresh(r resource.Resource) error {
 	if r.Kind != resource.KindVM {
 		return nil
 	}
-	err := os.Remove(a.path(resource.TroubleFile(r.Project, r.Name)))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return err
+	return a.ClearTrouble(r.Project, r.Name)
 }
 
 func (a *Applier) start(ctx context.Context, name string, restart bool) error {
@@ -858,6 +857,23 @@ func (a *Applier) Down(ctx context.Context, existing []host.Existing) error {
 		}
 	}
 	return nil
+}
+
+// Missing says what of a VM's or container's that up made is no longer
+// there for it to start from: a VM's disk, or a container's unpacked image.
+// Empty when nothing is.
+func (a *Applier) Missing(x host.Existing) string {
+	switch x.Kind {
+	case resource.KindVM:
+		if _, err := os.Stat(a.path(filepath.Join(resource.VMDir(x.Project, x.Name), "disk.raw"))); errors.Is(err, os.ErrNotExist) {
+			return "its disk"
+		}
+	case resource.KindContainer:
+		if !a.treeThere(x.Base) {
+			return "its unpacked image"
+		}
+	}
+	return ""
 }
 
 // ClearTrouble forgets that a VM was in trouble, so that its next start is

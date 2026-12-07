@@ -60,13 +60,16 @@ written.
 
 `stop`, `start` and `restart`, each with the names of VMs and containers,
 act on those alone, as podman's commands of those names do. `stop web` is
-`down` for `web`: it stays stopped, at boot too, and the plan shows it as one
-to start, until `start web` or `up` starts it. `start` and `restart` have it
-start at boot again, unless it has `autostart = false`; `restart` starts one
-that is stopped. A VM held back for being in trouble is not made to wait
-(see `healthy_status`). None of them builds anything: a VM or container in
-the spec that `up` has not made yet is refused. Restarting an ephemeral VM
-gives it a new root.
+`down` for `web`: it stays stopped, at boot too and through `refresh`, until
+`start web` or `up` starts it, and the plan shows it as one to start unless
+it has `autostart = false`. `start` and `restart` have it, and the networks
+it is on, start at boot again, unless it has `autostart = false`; `restart`
+starts one that is stopped. A VM held back for being in trouble is not made
+to wait (see `healthy_status`). Each runs its unit as `up` last wrote it, and
+none builds anything: a VM or container that `up` has not made yet, or
+whose disk or unpacked image has gone, is refused. One that fails does not
+keep the others named from being done, and the failures are named at the
+end. Restarting an ephemeral VM gives it a new root.
 
 `plan --json` and `status --json` print the same as JSON, for a program to
 read. A plan has `actions`, each with its `id`, `kind`, `name`, `op`
@@ -714,13 +717,16 @@ replace for it, which loses the disk and is `up`'s to do, with its question.
 - The cached disk of the old image is removed once no VM on the host is
   copied from it, so a tag that moves often does not fill the disk.
 - A VM changes over when it next starts, so one that never stops never does.
-  A VM that is not running when the disk is put by is started on it.
+  A VM that is not running when the disk is put by is started on it,
+  unless `down` or `stop` stopped it: `refresh` leaves that one stopped,
+  and `up` starts it.
 - `refresh` exits 1 if it could not look an image up, having done what it
   could: a registry it cannot reach, or a login that has stopped working, is
   then a failed timer and not a silent one.
-- Only one of `up`, `refresh`, `down` and `destroy` changes a project at a
-  time. `refresh` stands aside for another that is running; the others say
-  so and stop.
+- Only one of `up`, `refresh`, `down`, `destroy`, `start`, `stop` and
+  `restart` changes a project at a time. `refresh` stands aside for another
+  that is running; the others say so and stop: a `stop` while an `up` or
+  `refresh` is building a disk is refused, to be run again once it is done.
 - After a new version of spawnah has changed how ephemeral VMs are run, the
   plan shows them as updates, and `refresh` leaves them alone until one `up`
   has been run.
