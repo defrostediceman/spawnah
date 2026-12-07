@@ -99,7 +99,9 @@ func RunOnConsole(ctx context.Context, socket, command string, out io.Writer, be
 	}
 	id := hex.EncodeToString(nonce)
 	// A leading space keeps a line out of bash's history where it is set to.
-	ready := " [ \"$(id -u)\" = 0 ] && printf '\\n%s%s\\n' SPAWNAH-READY- " + id + "\r"
+	// Each command is run as "command NAME", so that root's aliases for
+	// them do not apply; a file is written with >| in case of noclobber.
+	ready := " [ \"$(command id -u)\" = 0 ] && command printf '\\n%s%s\\n' SPAWNAH-READY- " + id + "\r"
 	if err := write(conn, ready); err != nil {
 		return 0, err
 	}
@@ -113,10 +115,11 @@ func RunOnConsole(ctx context.Context, socket, command string, out io.Writer, be
 	script := base64.StdEncoding.EncodeToString([]byte(command))
 	// ^C reaches the command, which ends; the shell around it only notes it,
 	// and says so.
-	run := " ( f=$(mktemp) && trap 'rm -f \"$f\" \"$f.rc\"' EXIT && trap : INT && printf %s " + script + " | base64 -d >\"$f\" &&" +
-		" printf '\\n%s%s\\n' SPAWNAH-OUT- " + id + " &&" +
-		" { PAGER=cat SYSTEMD_PAGER=cat SYSTEMD_COLORS=0 TERM=dumb sh \"$f\" </dev/null 2>&1; echo $? >\"$f.rc\"; } | cat;" +
-		" printf '\\n%s%s %s\\n' SPAWNAH-END- " + id + " \"$(cat \"$f.rc\" 2>/dev/null || echo 130)\" )\r"
+	run := " ( f=$(command mktemp) && trap 'command rm -f \"$f\" \"$f.rc\"' EXIT && trap : INT &&" +
+		" command printf %s " + script + " | command base64 -d >|\"$f\" &&" +
+		" command printf '\\n%s%s\\n' SPAWNAH-OUT- " + id + " &&" +
+		" { PAGER=cat SYSTEMD_PAGER=cat SYSTEMD_COLORS=0 TERM=dumb command sh \"$f\" </dev/null 2>&1; echo $? >|\"$f.rc\"; } | command cat;" +
+		" command printf '\\n%s%s %s\\n' SPAWNAH-END- " + id + " \"$(command cat \"$f.rc\" 2>/dev/null || echo 130)\" )\r"
 	if err := write(conn, run); err != nil {
 		return 0, err
 	}
@@ -177,9 +180,15 @@ func write(conn net.Conn, s string) error {
 	return err
 }
 
+// readerMax is how much a reader holds that has not been taken.
+const readerMax = 8 << 20
+
+// errTooFast is a reader's when what comes outruns what takes it.
+var errTooFast = errors.New("the console printed faster than its output was taken, by 8 MiB")
+
 // reader reads the console's socket for as long as it is open, so that the
 // broker, which drops a client that falls behind, never waits on it while
-// what came is written out.
+// what came is written out: up to readerMax of it.
 type reader struct {
 	mu   sync.Mutex
 	buf  []byte
@@ -195,6 +204,9 @@ func newReader(conn net.Conn) *reader {
 			n, err := conn.Read(b)
 			r.mu.Lock()
 			r.buf = append(r.buf, b[:n]...)
+			if err == nil && len(r.buf) > readerMax {
+				err = errTooFast
+			}
 			if err != nil {
 				r.err = err
 			}
@@ -320,6 +332,14 @@ func (r *reader) until(ctx context.Context, mark []byte, deadline time.Time, eac
 				d = t
 			}
 		}
+		// Checked whether more came or not: a console that never stops
+		// must not keep it from giving up.
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if !d.IsZero() && !time.Now().Before(d) {
+			return nil, os.ErrDeadlineExceeded
+		}
 		if len(b) > 0 {
 			continue
 		}
@@ -341,6 +361,9 @@ func (r *reader) line(have []byte, maxLen int, deadline func() time.Time) (strin
 		}
 		b, err := r.take()
 		have = append(have, b...)
+		if d := deadline(); !d.IsZero() && !time.Now().Before(d) {
+			return "", fmt.Errorf("the console gave no exit status: %w", os.ErrDeadlineExceeded)
+		}
 		if len(b) > 0 {
 			continue
 		}

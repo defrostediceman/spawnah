@@ -44,8 +44,8 @@ func (e env) execVM(ctx context.Context, cfg *config.Config, name string, argv [
 	user, mode := o.user, o.mode
 	machine := resource.MachineName(cfg.Project, name)
 	if o.console {
-		if len(argv) > 0 || user != "" {
-			return exitError, hint.New("--console attaches this terminal to the VM's console: it takes no command or -u",
+		if len(argv) > 0 || user != "" || mode != console.Auto {
+			return exitError, hint.New("--console attaches this terminal to the VM's console: it takes no command, -u, -i or -t",
 				"run a command with: spawnah exec %s COMMAND", name)
 		}
 		return e.attach(cfg, name, o.escape)
@@ -109,7 +109,7 @@ func (e env) execVM(ctx context.Context, cfg *config.Config, name string, argv [
 	}
 
 	noSSH := fmt.Sprintf("%s does not answer SSH on its vsock", machine)
-	if len(argv) == 0 && user == "" {
+	if len(argv) == 0 && (user == "" || user == "root") && mode != console.Pipes {
 		fmt.Fprintf(e.stderr, "spawnah: %s; attaching to its console, which %s detaches from\n", noSSH, o.escape)
 		return e.attach(cfg, name, o.escape)
 	}

@@ -20,10 +20,16 @@ import (
 
 // rootShell serves an interactive shell whose prompt is root's and whose
 // id says root, which the tests are not.
-func rootShell(t *testing.T, shell string) string {
+func rootShell(t *testing.T, shell string, extra ...string) string {
 	t.Helper()
-	rc := filepath.Join(t.TempDir(), "rc")
-	if err := os.WriteFile(rc, []byte("id() { echo 0; }\nPS1='[root@vm ~]# '\n"), 0o600); err != nil {
+	dir := t.TempDir()
+	// An id of its own, not a function: what is typed runs "command id".
+	if err := os.WriteFile(filepath.Join(dir, "id"), []byte("#!/bin/sh\necho 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rc := filepath.Join(dir, "rc")
+	content := "PATH=" + dir + ":$PATH\nPS1='[root@vm ~]# '\n" + strings.Join(extra, "\n") + "\n"
+	if err := os.WriteFile(rc, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	script := "ENV=" + rc + " exec sh -i"
@@ -113,6 +119,30 @@ func TestRunOnConsoleInterrupted(t *testing.T) {
 	}
 }
 
+// A root shell set up as some are: noclobber, and aliases for what is typed.
+func TestRunOnConsoleShellSettings(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip(err)
+	}
+	socket := rootShell(t, "bash", "set -C", "shopt -s expand_aliases", "alias cat='echo ALIASED'", "alias printf=false", "alias base64=false")
+	if code, out, err := runOn(t, socket, "echo fine"); err != nil || code != 0 || out != "fine\n" {
+		t.Errorf("code %d, err %v, out %q", code, err, out)
+	}
+}
+
+// Interrupted, a command that will not stop is left to it after a moment.
+func TestRunOnConsoleInterruptIgnored(t *testing.T) {
+	socket := rootShell(t, "sh")
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(time.Second, cancel)
+	start := time.Now()
+	var out bytes.Buffer
+	code, err := RunOnConsole(ctx, socket, "trap '' INT PIPE; while :; do echo x 2>/dev/null; sleep 0.01; done", &out, 5*time.Second)
+	if err != nil || code != 130 || time.Since(start) > 10*time.Second {
+		t.Errorf("code %d, err %v, took %s", code, err, time.Since(start))
+	}
+}
+
 // A slow reader of its output is not dropped by the console's server,
 // which does not wait on one.
 func TestRunOnConsoleSlowOutput(t *testing.T) {
@@ -146,6 +176,8 @@ func TestRunOnConsoleNoPrompt(t *testing.T) {
 		"not root": "PS1='# ' exec sh -i",
 		// Nor something else that prompts so, such as a database.
 		"database": "printf 'postgres=# '; cat >/dev/null",
+		// Nor one that, asked, prints and never stops.
+		"flood": "printf '# '; read l; while :; do echo flood; done",
 	} {
 		t.Run(name, func(t *testing.T) {
 			socket, _, _ := serve(t, script)

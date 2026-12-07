@@ -99,14 +99,14 @@ func TestExecVM(t *testing.T) {
 		t.Errorf("console: code %d, typed %q\n%s", code, typed, out)
 	}
 	// A shell is the console's, attached.
-	for _, args := range [][]string{{"db"}, {"-it", "db"}} {
+	for _, args := range [][]string{{"db"}, {"-it", "db"}, {"-u", "root", "db"}} {
 		if code, out := exec(args...); code != exitError || typed != "" || gotArgs != nil ||
 			!strings.Contains(out, "attaching to its console, which ^] detaches from\nspawnah: the console needs a terminal") {
 			t.Errorf("%q: code %d\n%s", args, code, out)
 		}
 	}
 	// Not what the console cannot do.
-	for _, args := range [][]string{{"-i", "db", "cat"}, {"-u", "1000", "db"}} {
+	for _, args := range [][]string{{"-i", "db", "cat"}, {"-u", "1000", "db"}, {"-i", "db"}} {
 		if code, out := exec(args...); code != exitError || typed != "" || !strings.Contains(out, "attach to its console with: spawnah exec db") {
 			t.Errorf("%q: code %d\n%s", args, code, out)
 		}

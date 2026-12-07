@@ -292,8 +292,9 @@ func TestConsoleArguments(t *testing.T) {
 		"console --escape x web":        "--escape: \"x\" is not a control key",
 		"exec --console web":            "the console needs a terminal",
 		"exec --console --escape x web": "--escape: \"x\" is not a control key",
-		"exec --console web ls":         "it takes no command or -u",
-		"exec --console -u 0 web":       "it takes no command or -u",
+		"exec --console web ls":         "it takes no command, -u, -i or -t",
+		"exec --console -it web":        "it takes no command, -u, -i or -t",
+		"exec --console -u 0 web":       "it takes no command, -u, -i or -t",
 	} {
 		f.out.Reset()
 		fields := strings.Fields(args)
