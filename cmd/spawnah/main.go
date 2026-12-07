@@ -70,6 +70,9 @@ Commands:
   ps        Show the VMs and containers that are up; with one's name,
             the processes running in it: spawnah ps [VM|CONTAINER]
   top       The processes running in a VM or container, as ps NAME
+  inspect   All spawnah knows of the VMs, containers or networks named, as
+            JSON, or each through --format '{{.state}} {{.address}}':
+            spawnah inspect [-f FILE] [--format TEMPLATE] NAME...
   stats     What the VMs and containers that are up, or those named, use
             of processor, memory and disk, refreshed until interrupted:
             spawnah stats [-f FILE] [--no-stream] [--json] [NAME...]
@@ -231,7 +234,7 @@ func run(e env, args []string) int {
 		return exitError
 	}
 	switch args[0] {
-	case "plan", "up", "refresh", "down", "destroy", "status", "ps", "console", "exec", "logs", "start", "stop", "restart", "stats":
+	case "plan", "up", "refresh", "down", "destroy", "status", "ps", "console", "exec", "logs", "start", "stop", "restart", "stats", "inspect":
 		return cmdSpec(e, args[0], args[1:])
 	case "check":
 		return cmdCheck(e)
@@ -345,11 +348,15 @@ func cmdSpec(e env, name string, args []string) int {
 	if name == "plan" || name == "status" || name == "ps" || name == "stats" {
 		fs.BoolVar(&e.json, "json", false, "print JSON, for a program to read")
 	}
+	format := new(string)
+	if name == "inspect" {
+		format = fs.String("format", "", "print each through this Go template, such as '{{.state}}'")
+	}
 	noStream := new(bool)
 	if name == "stats" {
 		noStream = fs.Bool("no-stream", false, "show the figures once, not refreshed until interrupted")
 	}
-	if name != "console" && name != "exec" && name != "logs" && !startStop(name) {
+	if name != "console" && name != "exec" && name != "logs" && name != "inspect" && !startStop(name) {
 		fs.Var((*names)(&e.selector), "l", "only the VMs with this label, as key=value; may be given more than once")
 	}
 	if name == "plan" || name == "up" {
@@ -404,6 +411,10 @@ func cmdSpec(e env, name string, args []string) int {
 		if fs.NArg() != 1 {
 			return e.fail(hint.New("top takes one VM or container name", "usage: spawnah top [-f FILE] [--json] VM|CONTAINER, flags before the name; spawnah ps lists them"))
 		}
+	} else if name == "inspect" {
+		if fs.NArg() == 0 {
+			return e.fail(hint.New("inspect takes the VMs, containers or networks to show", inspectUsage))
+		}
 	} else if name == "stats" {
 		// Any number of names, or none for all that are up.
 	} else if name == "ps" {
@@ -415,7 +426,7 @@ func cmdSpec(e env, name string, args []string) int {
 	}
 	// logs is the journal's to allow: root, or a member of systemd-journal
 	// or wheel.
-	if name != "plan" && name != "status" && name != "logs" && name != "stats" && (name != "ps" || fs.NArg() == 1) && !e.root {
+	if name != "plan" && name != "status" && name != "logs" && name != "stats" && name != "inspect" && (name != "ps" || fs.NArg() == 1) && !e.root {
 		return e.fail(hint.New(typed+" must be run as root", "run it with sudo"))
 	}
 
@@ -476,6 +487,12 @@ func cmdSpec(e env, name string, args []string) int {
 			return e.fail(err)
 		}
 		return code
+	}
+	if name == "inspect" {
+		if err := cmdInspect(ctx, e, cfg, fs.Args(), *format); err != nil {
+			return e.fail(err)
+		}
+		return exitOK
 	}
 	if name == "stats" {
 		// JSON is one sample: a program asks again when it wants another.
@@ -1136,6 +1153,49 @@ func confirm(e env, actions []plan.Action, yes bool) bool {
 }
 
 func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error) {
+	rows := e.statusRows(ctx, cfg)
+	if e.json {
+		return exitOK, writeJSON(e.stdout, struct {
+			Project   string      `json:"project"`
+			Resources []statusRow `json:"resources"`
+		}{cfg.Project, rows})
+	}
+	w := tabwriter.NewWriter(e.stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "RESOURCE\tSTATE\tRESTARTS\tADDRESS")
+	var notes []string
+	for _, row := range rows {
+		restarts, addr := "-", "-"
+		if row.Restarts != nil {
+			restarts = strconv.Itoa(*row.Restarts)
+		}
+		switch {
+		case row.Subnet != "":
+			addr = row.Subnet
+		case row.Address != "":
+			addr = row.Address
+		case row.awaited:
+			addr = "no lease yet"
+		case row.MAC != "":
+			addr = "mac " + row.MAC
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", row.ID, row.State, restarts, addr)
+		notes = append(notes, row.Notes...)
+	}
+	if err := w.Flush(); err != nil {
+		return exitError, err
+	}
+	for i, n := range notes {
+		if i == 0 {
+			fmt.Fprintln(e.stdout)
+		}
+		fmt.Fprintln(e.stdout, n)
+	}
+	return exitOK, nil
+}
+
+// statusRows is what status shows of each of the spec's resources that -l
+// picks out: its state, address and notes.
+func (e env) statusRows(ctx context.Context, cfg *config.Config) []statusRow {
 	rows := []statusRow{}
 	// A running VM has the MAC its unit was installed with, which is not
 	// the spec's if that was edited since.
@@ -1242,43 +1302,7 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 		}
 		rows = append(rows, row)
 	}
-	if e.json {
-		return exitOK, writeJSON(e.stdout, struct {
-			Project   string      `json:"project"`
-			Resources []statusRow `json:"resources"`
-		}{cfg.Project, rows})
-	}
-	w := tabwriter.NewWriter(e.stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "RESOURCE\tSTATE\tRESTARTS\tADDRESS")
-	var notes []string
-	for _, row := range rows {
-		restarts, addr := "-", "-"
-		if row.Restarts != nil {
-			restarts = strconv.Itoa(*row.Restarts)
-		}
-		switch {
-		case row.Subnet != "":
-			addr = row.Subnet
-		case row.Address != "":
-			addr = row.Address
-		case row.awaited:
-			addr = "no lease yet"
-		case row.MAC != "":
-			addr = "mac " + row.MAC
-		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", row.ID, row.State, restarts, addr)
-		notes = append(notes, row.Notes...)
-	}
-	if err := w.Flush(); err != nil {
-		return exitError, err
-	}
-	for i, n := range notes {
-		if i == 0 {
-			fmt.Fprintln(e.stdout)
-		}
-		fmt.Fprintln(e.stdout, n)
-	}
-	return exitOK, nil
+	return rows
 }
 
 // statusRow is what `status` knows of one resource. With --json it is
