@@ -76,12 +76,14 @@ end. Restarting an ephemeral VM gives it a new root.
 as `podman stats` does: processor (100% is one processor kept busy), memory
 against its limit, disk read and written, and a container's processes. It is
 redrawn every two seconds until Ctrl-C; `--no-stream` shows it once, and
-`--json` prints it once for a program. The figures are the host's, for the
-unit: a VM's memory is the guest memory it has touched and the emulator's
-own, against the VM's `memory`, and its disk figures are what reached the
-host's disks, so reads the host had in its cache do not count. A container
-with no `memory` is measured against the host's. Network traffic is not
-shown.
+`--json` prints it once for a program. Without names, one that starts while
+it runs is shown from the next refresh; with `-l`, only those with the
+labels. The figures are the host's, for the unit: a VM's memory is the guest
+memory it has touched, the emulator's own and what the host caches of its
+disk, so it can go past the VM's `memory` it is shown against; its disk
+figures are what reached the host's disks, so reads the host had in its
+cache do not count. A container with no `memory` is measured against the
+host's. Network traffic is not shown.
 
 `plan --json` and `status --json` print the same as JSON, for a program to
 read. A plan has `actions`, each with its `id`, `kind`, `name`, `op`

@@ -57,11 +57,14 @@ type statsSample struct {
 // cmdStats shows what the VMs and containers that are up, or those named,
 // are using, as podman stats does: refreshed until interrupted, or once.
 func cmdStats(ctx context.Context, e env, cfg *config.Config, names []string, stream bool) error {
+	if len(names) > 0 && len(e.selector) > 0 {
+		return hint.New("stats takes names or -l, not both", "name the VMs and containers, or pick them out by label")
+	}
 	existing, err := discover(ctx, e, cfg.Project)
 	if err != nil {
-		return err
+		return quiet(ctx, err)
 	}
-	var picked []host.Existing
+	var named []host.Existing
 	for _, name := range names {
 		kind, _, ok := specKind(cfg, name)
 		if !ok {
@@ -75,22 +78,40 @@ func cmdStats(ctx context.Context, e env, cfg *config.Config, names []string, st
 		if i < 0 || !existing[i].Active {
 			return hint.New(fmt.Sprintf("%s is not running", name), "start it with: spawnah start %s", name)
 		}
-		if !slices.ContainsFunc(picked, func(x host.Existing) bool { return x.Kind == kind && x.Name == name }) {
-			picked = append(picked, existing[i])
+		if !slices.ContainsFunc(named, func(x host.Existing) bool { return x.Kind == kind && x.Name == name }) {
+			named = append(named, existing[i])
 		}
 	}
-	if len(names) == 0 {
-		for _, x := range existing {
-			if x.Kind != resource.KindNetwork && x.Active && e.picked(cfg, x.Kind, x.Name) {
-				picked = append(picked, x)
+	// Without names, those that are up as each round begins: one started
+	// since is shown from the next.
+	pick := func() ([]host.Existing, error) {
+		if len(names) > 0 {
+			return named, nil
+		}
+		if existing == nil {
+			var err error
+			if existing, err = discover(ctx, e, cfg.Project); err != nil {
+				return nil, err
 			}
 		}
+		var out []host.Existing
+		for _, x := range existing {
+			if x.Kind != resource.KindNetwork && x.Active && e.picked(cfg, x.Kind, x.Name) {
+				out = append(out, x)
+			}
+		}
+		existing = nil
+		return out, nil
 	}
 	hostMemory := e.hostMemory()
 
+	picked, err := pick()
+	if err != nil {
+		return quiet(ctx, err)
+	}
 	before, err := e.statsSamples(ctx, picked)
 	if err != nil {
-		return err
+		return quiet(ctx, err)
 	}
 	every := e.statsEvery
 	if every == 0 {
@@ -111,9 +132,9 @@ func cmdStats(ctx context.Context, e env, cfg *config.Config, names []string, st
 		}
 		after, err := e.statsSamples(ctx, picked)
 		if err != nil {
-			return err
+			return quiet(ctx, err)
 		}
-		var rows []statsRow
+		rows := []statsRow{}
 		for _, x := range picked {
 			a, ok := after[x.UnitName()]
 			if !ok {
@@ -152,8 +173,29 @@ func cmdStats(ctx context.Context, e env, cfg *config.Config, names []string, st
 		if !stream || (e.statsRounds > 0 && round >= e.statsRounds) {
 			return nil
 		}
+		// Those up now, with what they had used by the end of this round:
+		// one new to the list is measured from there.
+		now, err := pick()
+		if err != nil {
+			return quiet(ctx, err)
+		}
 		before = after
+		if !slices.EqualFunc(now, picked, func(a, b host.Existing) bool { return a.UnitName() == b.UnitName() }) {
+			if before, err = e.statsSamples(ctx, now); err != nil {
+				return quiet(ctx, err)
+			}
+		}
+		picked = now
 	}
+}
+
+// quiet is err, or nothing once interrupted: Ctrl-C ends stats, whatever
+// it was doing then.
+func quiet(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return nil
+	}
+	return err
 }
 
 func writeStats(out io.Writer, rows []statsRow) error {

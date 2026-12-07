@@ -24,7 +24,7 @@ func TestStats(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(f.env.unitDir, "spawnah-lab-ct-web.service"), []byte(unit), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	f.writeSpec("project = \"lab\"\n[vm.db]\nimage = \"y\"\nmemory = \"2G\"\n[vm.idle]\nimage = \"y\"\n[container.web]\nimage = \"x\"\n")
+	f.writeSpec("project = \"lab\"\n[vm.db]\nimage = \"y\"\nmemory = \"2G\"\nlabels = { tier = \"db\" }\n[vm.idle]\nimage = \"y\"\n[container.web]\nimage = \"x\"\n")
 	f.env.systemd.(*fakeState).stopped = map[string]bool{"spawnah-lab-vm-idle.service": true}
 	f.env.proc = t.TempDir()
 	f.env.cgroup = t.TempDir()
@@ -46,18 +46,24 @@ func TestStats(t *testing.T) {
 
 	// Each sample has used half a processor more on db, and none on web.
 	var shows []string
+	var onShow func(n int)
 	cpu := int64(0)
 	f.env.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
 		if name != "systemctl" || args[0] != "show" {
 			return nil, fmt.Errorf("unexpected %s %v", name, args)
 		}
 		shows = append(shows, strings.Join(args[2:], " "))
+		if onShow != nil {
+			onShow(len(shows))
+		}
 		cpu += int64(f.env.statsEvery / 2)
 		var out []string
 		for _, u := range args[2:] {
 			switch u {
 			case "spawnah-lab-vm-db.service":
 				out = append(out, fmt.Sprintf("Id=%s\nControlGroup=/system.slice/%s\nCPUUsageNSec=%d\nMemoryCurrent=1000000000\nMemoryMax=infinity\nTasksCurrent=9\n", u, u, cpu))
+			case "spawnah-lab-vm-idle.service":
+				out = append(out, fmt.Sprintf("Id=%s\nControlGroup=/system.slice/%s\nCPUUsageNSec=0\nMemoryCurrent=[not set]\nMemoryMax=infinity\nTasksCurrent=[not set]\n", u, u))
 			case "spawnah-lab-ct-web.service":
 				out = append(out, fmt.Sprintf("Id=%s\nControlGroup=/system.slice/%s\nCPUUsageNSec=5\nMemoryCurrent=13000000\nMemoryMax=268435456\nTasksCurrent=12\n", u, u))
 			default:
@@ -103,10 +109,32 @@ func TestStats(t *testing.T) {
 		t.Errorf("stream: code %d, asked %d times\n%s", code, len(shows), out)
 	}
 
+	// One that starts while it runs is shown from the next round on: here
+	// as the first round's figures are read, in the goroutine reading them.
+	sd := f.env.systemd.(*fakeState)
+	f.env.statsRounds = 2
+	onShow = func(n int) {
+		if n == 2 {
+			sd.stopped = nil
+		}
+	}
+	if code, out := stats(); code != exitOK || strings.Count(out, "vm.idle") != 1 || strings.Count(out, "NAME") != 2 {
+		t.Errorf("started while streaming: code %d\n%s", code, out)
+	}
+	onShow = nil
+
+	// Nothing up: an empty list for a program, not null.
+	sd.stopped = map[string]bool{"spawnah-lab-vm-idle.service": true, "spawnah-lab-vm-db.service": true, "spawnah-lab-ct-web.service": true}
+	if code, out := stats("--json"); code != exitOK || !strings.Contains(out, `"stats": []`) {
+		t.Errorf("nothing up: code %d\n%s", code, out)
+	}
+	sd.stopped = map[string]bool{"spawnah-lab-vm-idle.service": true}
+
 	for _, c := range []struct {
 		args []string
 		want string
 	}{
+		{[]string{"-l", "tier=db", "db"}, "stats takes names or -l, not both"},
 		{[]string{"nope"}, `no VM or container "nope" in the spec`},
 		{[]string{"idle"}, "idle is not running"},
 	} {

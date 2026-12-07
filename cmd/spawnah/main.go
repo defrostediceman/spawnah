@@ -72,7 +72,7 @@ Commands:
   top       The processes running in a VM or container, as ps NAME
   stats     What the VMs and containers that are up, or those named, use
             of processor, memory and disk, refreshed until interrupted:
-            spawnah stats [--no-stream] [NAME...]
+            spawnah stats [-f FILE] [--no-stream] [--json] [NAME...]
   exec      Run a command, or a shell, in a running VM or container:
             spawnah exec [-f FILE] [-u USER] [-it] NAME [COMMAND [ARG...]];
             with --console, attach this terminal to a VM's console, which
