@@ -46,6 +46,7 @@ type fakeState struct {
 	// health is what systemctl would show for a unit; none is a unit that
 	// has never been restarted.
 	health map[string]string
+	calls  []string
 }
 
 func (s *fakeState) Health(_ context.Context, unit string) (int, []credFailure) {
@@ -54,11 +55,17 @@ func (s *fakeState) Health(_ context.Context, unit string) (int, []credFailure) 
 
 func (s *fakeState) Disabled(_ context.Context, unit string) bool { return s.disabled[unit] }
 func (s *fakeState) DaemonReload(context.Context) error           { return nil }
-func (s *fakeState) Enable(context.Context, string) error         { return nil }
-func (s *fakeState) Disable(context.Context, string) error        { return nil }
-func (s *fakeState) Start(context.Context, string) error          { return nil }
-func (s *fakeState) Restart(context.Context, string) error        { return nil }
-func (s *fakeState) Stop(context.Context, string) error           { return nil }
+func (s *fakeState) Enable(_ context.Context, u string) error     { return s.do("enable", u) }
+func (s *fakeState) Disable(_ context.Context, u string) error    { return s.do("disable", u) }
+func (s *fakeState) Start(_ context.Context, u string) error      { return s.do("start", u) }
+func (s *fakeState) Restart(_ context.Context, u string) error    { return s.do("restart", u) }
+func (s *fakeState) Stop(_ context.Context, u string) error       { return s.do("stop", u) }
+
+// do keeps what was asked of systemd, as "verb unit".
+func (s *fakeState) do(verb, unit string) error {
+	s.calls = append(s.calls, verb+" "+unit)
+	return nil
+}
 func (s *fakeState) State(_ context.Context, unit string) string {
 	if s.failed[unit] {
 		return "failed"

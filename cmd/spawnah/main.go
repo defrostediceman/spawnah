@@ -62,6 +62,10 @@ Commands:
             moved, for its next start: what a timer can run unattended
   down      Stop everything in the spec's project, keeping disks
   destroy   Remove everything in the spec's project, disks included
+  start     Start the VMs and containers named: spawnah start NAME...
+  stop      Stop the VMs and containers named, until they are started
+            again, by start or by up: spawnah stop NAME...
+  restart   Restart the VMs and containers named, or start them
   status    Show the spec's resources, their state and addresses
   ps        Show the VMs and containers that are up; with one's name,
             the processes running in it: spawnah ps [VM|CONTAINER]
@@ -115,6 +119,8 @@ type env struct {
 	selector []string
 	// unitDir is where spawnah's systemd units live.
 	unitDir string
+	// dataRoot is put before the paths of VMs' files; empty outside tests.
+	dataRoot string
 	// cacheDir holds the base disks VMs' own are copied from.
 	cacheDir string
 	// lockDir is where a project is locked against two commands changing
@@ -209,7 +215,7 @@ func run(e env, args []string) int {
 		return exitError
 	}
 	switch args[0] {
-	case "plan", "up", "refresh", "down", "destroy", "status", "ps", "console", "exec", "logs":
+	case "plan", "up", "refresh", "down", "destroy", "status", "ps", "console", "exec", "logs", "start", "stop", "restart":
 		return cmdSpec(e, args[0], args[1:])
 	case "check":
 		return cmdCheck(e)
@@ -227,6 +233,10 @@ func run(e env, args []string) int {
 	return e.fail(hint.New(fmt.Sprintf("unknown command %q", args[0]), "spawnah help lists the commands"))
 }
 
+// startStop is whether name is one of the commands that start or stop
+// the VMs and containers named.
+func startStop(name string) bool { return name == "start" || name == "stop" || name == "restart" }
+
 // cmdSpec runs the commands that work from a spec file.
 func cmdSpec(e env, name string, args []string) int {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
@@ -242,7 +252,7 @@ func cmdSpec(e env, name string, args []string) int {
 	if name == "plan" || name == "status" || name == "ps" {
 		fs.BoolVar(&e.json, "json", false, "print JSON, for a program to read")
 	}
-	if name != "console" && name != "exec" && name != "logs" {
+	if name != "console" && name != "exec" && name != "logs" && !startStop(name) {
 		fs.Var((*names)(&e.selector), "l", "only the VMs with this label, as key=value; may be given more than once")
 	}
 	if name == "plan" || name == "up" {
@@ -288,6 +298,10 @@ func cmdSpec(e env, name string, args []string) int {
 	} else if name == "logs" {
 		if fs.NArg() != 1 {
 			return e.fail(hint.New("logs takes one VM or container name", logsUsage))
+		}
+	} else if startStop(name) {
+		if fs.NArg() == 0 {
+			return e.fail(hint.New(name+" takes the VMs and containers to "+name, "usage: spawnah %s [-f FILE] NAME...; spawnah up or down for all of them", name))
 		}
 	} else if name == "ps" {
 		if fs.NArg() > 1 {
@@ -387,7 +401,7 @@ func cmdSpec(e env, name string, args []string) int {
 	// One command at a time changes a project. Two would each act on a plan
 	// the other has since made untrue: a refresh that took minutes to build
 	// a disk would write a unit from the spec as it was before an `up`.
-	if (name == "up" || name == "refresh" || name == "down" || name == "destroy") && e.lockDir != "" {
+	if (name == "up" || name == "refresh" || name == "down" || name == "destroy" || startStop(name)) && e.lockDir != "" {
 		unlock, err := lockProject(e.lockDir, cfg.Project)
 		if errors.Is(err, image.ErrBusy) {
 			if name == "refresh" {
@@ -401,6 +415,13 @@ func cmdSpec(e env, name string, args []string) int {
 			return e.fail(err)
 		}
 		defer unlock()
+	}
+	if startStop(name) {
+		code, err := cmdStartStop(ctx, e, cfg, name, fs.Args())
+		if err != nil {
+			return e.fail(err)
+		}
+		return code
 	}
 	code, err := map[string]func(context.Context, env, *config.Config, bool) (int, error){
 		"plan": cmdPlan, "up": cmdUp, "refresh": cmdRefresh, "down": cmdDown, "destroy": cmdDestroy, "status": cmdStatus,
@@ -694,6 +715,7 @@ func (e env) applier(cfg *config.Config) *apply.Applier {
 		},
 		Unit: unit.Options{Bin: e.bin, UnitDir: e.unitDir},
 		Logf: logf,
+		Root: e.dataRoot,
 	}
 }
 

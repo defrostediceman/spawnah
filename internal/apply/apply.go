@@ -852,10 +852,19 @@ func (a *Applier) Down(ctx context.Context, existing []host.Existing) error {
 		}
 		// A VM that was stopped is not in trouble, whatever it was in.
 		if act.Existing.Kind == resource.KindVM {
-			if err := os.Remove(a.path(resource.TroubleFile(act.Existing.Project, act.Existing.Name))); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if err := a.ClearTrouble(act.Existing.Project, act.Existing.Name); err != nil {
 				return fmt.Errorf("%s: %w", act.ID(), err)
 			}
 		}
+	}
+	return nil
+}
+
+// ClearTrouble forgets that a VM was in trouble, so that its next start is
+// not held back for it.
+func (a *Applier) ClearTrouble(project, name string) error {
+	if err := os.Remove(a.path(resource.TroubleFile(project, name))); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	return nil
 }
