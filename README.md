@@ -24,6 +24,7 @@ spawnah exec    -f spawnah.toml -it caddy  # a shell in a VM or container; or a 
 spawnah logs    -f spawnah.toml -F caddy   # what it printed, and goes on printing
 spawnah stats   -f spawnah.toml            # processor, memory and disk each one uses, refreshed
 spawnah inspect -f spawnah.toml caddy      # all spawnah knows of it, as JSON
+spawnah cp      -f spawnah.toml Caddyfile caddy:/etc/caddy/  # a file or directory, either way
 spawnah stop    -f spawnah.toml caddy      # stop one, until "start caddy" or up; also start and restart
 spawnah check                          # does this host have what spawnah needs?
 spawnah images                         # the disks kept for making VMs; "images prune" and "images rm" remove them
@@ -892,6 +893,36 @@ memory   = "256M"
   as `podman top` does: their PID and user as the container numbers them,
   processor time, memory and command line, read from the host's `/proc`,
   so an image needs no `ps` of its own. `--json` prints them for a program.
+- `sudo spawnah cp SRC DEST` copies a file or a directory between the host
+  and a running container, one side written `NAME:PATH`, as `podman cp`
+  does: `spawnah cp Caddyfile web:/etc/caddy/`, `spawnah cp web:/var/log
+  ./logs`. Into a directory that is there it copies into it, otherwise as
+  that name; `SRC/.` copies what a directory holds. A host path that starts
+  with the name of a container is written `./web:x`.
+  - `PATH` is followed as the container follows it, links and all, so it
+    leads nowhere outside the container. Below it nothing is followed: a
+    link is copied as a link, and one where a copy goes is replaced, not
+    written through.
+  - On the container's side it acts as the container's root, without root's
+    rights over files: what it copies in belongs to that root, and what that
+    root could not read, such as a file of mode 000, is left out and named
+    at the end, with exit status 1. Devices, pipes and sockets are left out
+    too, and so is what changed in the container while it was copied. A
+    container whose init is not in the user namespace nspawn gave it is
+    refused.
+  - Modes are kept, but what it makes on the host is made by root and is
+    writable by no one else; a directory that is there keeps its own mode.
+    A file that is there is replaced, not written into, so it is root's
+    after, with the mode it was copied with.
+  - A file is copied as large as it was when it was looked at, holes kept:
+    one the container goes on writing to is not followed. Ctrl-C ends a
+    copy where it is, and leaves what was copied so far; a second ends
+    spawnah at once.
+  - The host's side is followed as root follows it: name a host path that
+    the container cannot change, not one in a bind it writes to.
+  - What is copied in is in the container's layer in memory, and goes when
+    it stops: copy into a bind what must last. A VM's files are not reached
+    yet.
 - `destroy` leaves its binds as they are, and removes the unpacked image
   once no container runs from it. Changing a setting restarts it.
 - A new version of spawnah that runs containers differently shows each in

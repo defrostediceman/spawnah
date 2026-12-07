@@ -70,6 +70,8 @@ Commands:
   ps        Show the VMs and containers that are up; with one's name,
             the processes running in it: spawnah ps [VM|CONTAINER]
   top       The processes running in a VM or container, as ps NAME
+  cp        Copy a file or directory between the host and a running
+            container: spawnah cp [-f FILE] SRC DEST, one of them NAME:PATH
   inspect   All spawnah knows of the VMs, containers or networks named, as
             JSON, or each through --format '{{.state}} {{.address}}':
             spawnah inspect [-f FILE] [--format TEMPLATE] NAME...
@@ -234,7 +236,7 @@ func run(e env, args []string) int {
 		return exitError
 	}
 	switch args[0] {
-	case "plan", "up", "refresh", "down", "destroy", "status", "ps", "console", "exec", "logs", "start", "stop", "restart", "stats", "inspect":
+	case "plan", "up", "refresh", "down", "destroy", "status", "ps", "console", "exec", "logs", "start", "stop", "restart", "stats", "inspect", "cp":
 		return cmdSpec(e, args[0], args[1:])
 	case "check":
 		return cmdCheck(e)
@@ -356,7 +358,7 @@ func cmdSpec(e env, name string, args []string) int {
 	if name == "stats" {
 		noStream = fs.Bool("no-stream", false, "show the figures once, not refreshed until interrupted")
 	}
-	if name != "console" && name != "exec" && name != "logs" && name != "inspect" && !startStop(name) {
+	if name != "console" && name != "exec" && name != "logs" && name != "inspect" && name != "cp" && !startStop(name) {
 		fs.Var((*names)(&e.selector), "l", "only the VMs with this label, as key=value; may be given more than once")
 	}
 	if name == "plan" || name == "up" {
@@ -410,6 +412,10 @@ func cmdSpec(e env, name string, args []string) int {
 	} else if top {
 		if fs.NArg() != 1 {
 			return e.fail(hint.New("top takes one VM or container name", "usage: spawnah top [-f FILE] [--json] VM|CONTAINER, flags before the name; spawnah ps lists them"))
+		}
+	} else if name == "cp" {
+		if fs.NArg() != 2 {
+			return e.fail(hint.New("cp takes where from and where to", cpUsage))
 		}
 	} else if name == "inspect" {
 		if fs.NArg() == 0 {
@@ -487,6 +493,12 @@ func cmdSpec(e env, name string, args []string) int {
 			return e.fail(err)
 		}
 		return code
+	}
+	if name == "cp" {
+		if err := cmdCp(ctx, e, cfg, fs.Arg(0), fs.Arg(1)); err != nil {
+			return e.fail(err)
+		}
+		return exitOK
 	}
 	if name == "inspect" {
 		if err := cmdInspect(ctx, e, cfg, fs.Args(), *format); err != nil {
