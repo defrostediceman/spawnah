@@ -85,7 +85,7 @@ func TestStats(t *testing.T) {
 		t.Fatalf("code %d, asked %v\n%s", code, shows, out)
 	}
 	if !strings.HasPrefix(lines[0], "NAME") || !strings.Contains(lines[0], "BLOCK I/O") ||
-		!strings.Contains(lines[1], "ct.web") || !strings.Contains(lines[1], "13MB / 268MB") || !strings.Contains(lines[1], "4.84%") || !strings.HasSuffix(lines[1], "12") ||
+		!strings.Contains(lines[1], "container.web") || !strings.Contains(lines[1], "13MB / 268MB") || !strings.Contains(lines[1], "4.84%") || !strings.HasSuffix(lines[1], "12") ||
 		!strings.Contains(lines[2], "vm.db") || !strings.Contains(lines[2], "1GB / 2.15GB") || !strings.Contains(lines[2], "2MB / 2kB") || !strings.HasSuffix(lines[2], "-") {
 		t.Errorf("got:\n%s", out)
 	}

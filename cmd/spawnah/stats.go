@@ -140,7 +140,7 @@ func cmdStats(ctx context.Context, e env, cfg *config.Config, names []string, st
 			if !ok {
 				continue // stopped since
 			}
-			row := statsRow{Name: x.Name, Kind: string(x.Kind), Memory: a.memory, BlockRead: a.read, BlockWrite: a.write, PIDs: a.tasks}
+			row := statsRow{Name: x.Name, Kind: kindWord(x.ID()), Memory: a.memory, BlockRead: a.read, BlockWrite: a.write, PIDs: a.tasks}
 			if b, ok := before[x.UnitName()]; ok && a.at.After(b.at) && a.cpuNS >= b.cpuNS {
 				row.CPU = float64(a.cpuNS-b.cpuNS) / float64(a.at.Sub(b.at).Nanoseconds()) * 100
 			}
