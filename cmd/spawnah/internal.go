@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -44,6 +45,7 @@ func cmdInternal(e env, args []string) int {
 		"cred-wait":   internalCredWait,
 		"ct-net-down": internalCtNetDown,
 		"ct-net-up":   internalCtNetUp,
+		"ct-ready":    internalCtReady,
 		"netd":        internalNetd,
 		"net-down":    internalNetDown,
 		"tap-attach":  internalTapAttach,
@@ -211,6 +213,84 @@ func internalCtNetUp(e env, fs *flag.FlagSet, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 	return ctnet.Up(ctx, name, links, func(format string, a ...any) { fmt.Fprintf(e.stdout, format+"\n", a...) })
+}
+
+// internalCtReady waits, after nspawn has said the container is up, for the
+// container's init to be ready for the signal that stops it. nspawn's small
+// init blocks every signal in one go and waits for the ones it acts on, the
+// one that stops it among them. Until then a signal it has no handler for is
+// dropped by the kernel, as it is for any init: nspawn sends it the stop
+// signal at a stop and waits; systemd gives up a minute later, and on Fedora
+// aborts nspawn, which leaves behind a mount point that the next start
+// refuses. A container stopped as soon as it is started, by a restart or a
+// script, would get all of that.
+//
+// What it waits for is shown in its blocked signals, less the ones it is
+// waiting for at the moment, which the kernel leaves out while it waits:
+// so the sign is the signals it blocks and never waits for. It gives up as
+// soon as nspawn, the unit's main process, is gone, as with a program that
+// ends at once. Not being ready in time is left to the stop, as before: the
+// container itself is running.
+func internalCtReady(e env, fs *flag.FlagSet, args []string) error {
+	project := fs.String("project", "", "project the container belongs to")
+	name := fs.String("name", "", "the container's name")
+	mainPID := fs.Int("main-pid", 0, "nspawn's process ID, the unit's main process")
+	timeout := fs.Duration("timeout", 10*time.Second, "how long to wait")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *project == "" || *name == "" {
+		return fmt.Errorf("--project and --name are required")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+	leader := 0
+	for {
+		if *mainPID > 0 {
+			if _, err := os.Stat(filepath.Join(e.proc, strconv.Itoa(*mainPID))); err != nil { //nolint:gosec // a number
+				return nil // the container has ended: nothing to wait for
+			}
+		}
+		// Asked once: machined is not asked again every few milliseconds.
+		if leader == 0 {
+			if n, err := e.containerLeader(ctx, *project, *name); err == nil {
+				leader = n
+			}
+		}
+		if leader > 0 {
+			ready, gone := initReady(e.proc, leader)
+			if ready || gone {
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			fmt.Fprintf(e.stderr, "spawnah internal ct-ready: the container's init is not ready to be stopped after %s; a stop may take until its timeout\n", *timeout)
+			return nil
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+// readySignals are signals nspawn's init blocks with all the others and
+// never waits for, so they show among its blocked signals once it has
+// blocked them.
+const readySignals = 1<<(syscall.SIGHUP-1) | 1<<(syscall.SIGUSR1-1) | 1<<(syscall.SIGTERM-1)
+
+// initReady is whether process pid has blocked the signals an init that is
+// ready blocks, and whether it is gone.
+func initReady(proc string, pid int) (ready, gone bool) {
+	status, err := os.ReadFile(filepath.Join(proc, strconv.Itoa(pid), "status")) //nolint:gosec // a number
+	if err != nil {
+		return false, true
+	}
+	for _, line := range strings.Split(string(status), "\n") {
+		if v, ok := strings.CutPrefix(line, "SigBlk:"); ok {
+			mask, err := strconv.ParseUint(strings.TrimSpace(v), 16, 64)
+			return err == nil && mask&readySignals == readySignals, false
+		}
+	}
+	return false, false
 }
 
 // internalCtNetDown takes it away again once the container has stopped.
