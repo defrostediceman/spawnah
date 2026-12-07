@@ -87,7 +87,10 @@ cache do not count. A container with no `memory` is measured against the
 host's. Network traffic is not shown.
 
 `inspect`, with the names of VMs, containers or networks, prints all spawnah
-knows of each as a JSON list, as `podman inspect` does: what `status` shows
+knows of each as a JSON list, as `podman inspect` does. A name is a VM or
+container before a network of the same name; `network.lan` or `vm.web`
+says which, and finds one the spec no longer has too. One it cannot find is
+said, and the others are shown. For each: what `status` shows
 of it, its unit and unit file, its machine name, whether it starts at boot,
 whether its unit was edited by hand, the image digest and the cached disk or
 unpacked image it came from, a VM's disk, and `spec`, what `up` last made it
@@ -100,7 +103,9 @@ spawnah inspect --format '{{.state}} {{.address}} {{.spec.memory}}' web
 ```
 
 Every name is there, empty if it has nothing; one under `spec` that is not
-set prints `<no value>`.
+set prints `<no value>`, as does all of `spec` for a unit an older spawnah
+wrote. Run as root, `notes` also says when a VM's disk or a container's
+unpacked image has gone.
 
 `plan --json` and `status --json` print the same as JSON, for a program to
 read. A plan has `actions`, each with its `id`, `kind`, `name`, `op`

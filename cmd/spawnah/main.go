@@ -71,7 +71,8 @@ Commands:
             the processes running in it: spawnah ps [VM|CONTAINER]
   top       The processes running in a VM or container, as ps NAME
   inspect   All spawnah knows of the VMs, containers or networks named, as
-            JSON, or each through --format '{{.state}} {{.address}}'
+            JSON, or each through --format '{{.state}} {{.address}}':
+            spawnah inspect [-f FILE] [--format TEMPLATE] NAME...
   stats     What the VMs and containers that are up, or those named, use
             of processor, memory and disk, refreshed until interrupted:
             spawnah stats [-f FILE] [--no-stream] [--json] [NAME...]
@@ -1192,12 +1193,11 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 	return exitOK, nil
 }
 
-// statusRow is what `status` knows of one resource. With --json it is
-// printed as it is; the names are part of spawnah's interface.
 // statusRows is what status shows of each of the spec's resources that -l
 // picks out: its state, address and notes.
 func (e env) statusRows(ctx context.Context, cfg *config.Config) []statusRow {
-	rows := []statusRow{} // A running VM has the MAC its unit was installed with, which is not
+	rows := []statusRow{}
+	// A running VM has the MAC its unit was installed with, which is not
 	// the spec's if that was edited since.
 	installed := map[string]string{}
 	// Its credential commands are likewise the ones its unit has, in the
@@ -1305,6 +1305,8 @@ func (e env) statusRows(ctx context.Context, cfg *config.Config) []statusRow {
 	return rows
 }
 
+// statusRow is what `status` knows of one resource. With --json it is
+// printed as it is; the names are part of spawnah's interface.
 type statusRow struct {
 	ID   string `json:"id"`
 	Kind string `json:"kind"`

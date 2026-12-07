@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/hint"
 	"github.com/defrostediceman/spawnah/internal/host"
+	"github.com/defrostediceman/spawnah/internal/image"
 	"github.com/defrostediceman/spawnah/internal/resource"
 )
 
@@ -64,10 +66,9 @@ type inspectInfo struct {
 
 // cmdInspect prints what spawnah knows of the VMs, containers and networks
 // named, as podman inspect does: a JSON list, or each through a template.
-func cmdInspect(ctx context.Context, e env, cfg *config.Config, names []string, format string) error {
+func cmdInspect(ctx context.Context, e env, cfg *config.Config, names []string, format string) (err error) {
 	var tmpl *template.Template
 	if format != "" {
-		var err error
 		// Every name of the JSON is there, unset or not; one under spec
 		// that is not set, or a typo, is "<no value>", as in podman.
 		tmpl, err = template.New("format").Parse(format) //nolint:gosec // the user's own, over plain data
@@ -81,22 +82,29 @@ func cmdInspect(ctx context.Context, e env, cfg *config.Config, names []string, 
 	}
 	rows := e.statusRows(ctx, cfg)
 	out := []inspectInfo{}
+	// As podman's: each name that is found is shown, and the others said.
+	var missing []string
 	for _, name := range names {
-		kind, ok := inspectKind(cfg, name)
-		if !ok {
-			vms := strings.Join(vmNames(cfg), ", ")
-			if vms == "" {
-				vms = "none"
+		x, err := inspectFind(cfg, existing, name)
+		if err != nil {
+			fmt.Fprintf(e.stderr, "spawnah: %v\n", err)
+			if h := hint.Of(err); h != "" {
+				fmt.Fprintf(e.stderr, "hint: %s\n", h)
 			}
-			return hint.New(fmt.Sprintf("no VM, container or network %q in the spec", name), "the spec's containers are: %s; its VMs: %s", containerNames(cfg), vms)
+			missing = append(missing, name)
+			continue
 		}
-		i := slices.IndexFunc(existing, func(x host.Existing) bool { return x.Kind == kind && x.Name == name })
-		if i < 0 {
-			return hint.New(fmt.Sprintf("%s has not been made on this host", name), "make it with: spawnah up")
-		}
-		out = append(out, e.inspectOne(cfg, existing[i], rows))
+		out = append(out, e.inspectOne(cfg, x, rows))
 	}
+	defer func() {
+		if len(missing) > 0 && err == nil {
+			err = fmt.Errorf("inspect found nothing for %s", strings.Join(missing, ", "))
+		}
+	}()
 	if tmpl == nil {
+		if len(out) == 0 {
+			return nil
+		}
 		return writeJSON(e.stdout, out)
 	}
 	for _, info := range out {
@@ -140,26 +148,74 @@ func (e env) inspectOne(cfg *config.Config, x host.Existing, rows []statusRow) i
 			info.Notes = r.Notes
 		}
 	}
+	// A unit written before the spec was recorded in it has none: an empty
+	// one, so that {{.spec.memory}} is "<no value>" for it too.
+	info.Spec = json.RawMessage("{}")
 	if x.Spec != "" && json.Valid([]byte(x.Spec)) {
 		info.Spec = json.RawMessage(x.Spec)
+	}
+	// What up made for it that has gone since, as start would refuse it for.
+	// Only root can see in spawnah's directories, and a unit of an older
+	// spawnah's does not say which unpacked image it runs.
+	if what := e.applier(cfg).Missing(x); e.root && what != "" && x.Kind != resource.KindNetwork && (x.Kind != resource.KindContainer || x.Base != "") {
+		info.Notes = append(info.Notes, fmt.Sprintf("%s: %s is not there; make it again with: spawnah up", x.ID(), what))
 	}
 	switch x.Kind {
 	case resource.KindVM:
 		info.Machine = resource.MachineName(x.Project, x.Name)
-		info.Disk = filepath.Join(resource.VMDir(x.Project, x.Name), "disk.raw")
+		info.Disk = filepath.Join(e.dataRoot, resource.VMDir(x.Project, x.Name), "disk.raw")
 		if v, ok := cfg.VMs[x.Name]; ok && !v.Starts() {
 			info.StartsAtBoot = false
 		}
 	case resource.KindContainer:
 		info.Machine = resource.MachineName(x.Project, x.Name)
 		if x.Base != "" {
-			info.Root = filepath.Join(e.cacheDir, "trees", x.Base)
+			info.Root = filepath.Join(e.dataRoot, image.Tree{Name: x.Base}.Root(e.cacheDir))
 		}
 		if ct, ok := cfg.Containers[x.Name]; ok && !ct.Starts() {
 			info.StartsAtBoot = false
 		}
 	}
 	return info
+}
+
+// inspectFind is the VM, container or network on this host that name is:
+// one of the spec's by its name, a VM before a network of the same name,
+// or by its ID, as network.lan; or one the spec no longer has.
+func inspectFind(cfg *config.Config, existing []host.Existing, name string) (host.Existing, error) {
+	match := func(f func(x host.Existing) bool) (host.Existing, bool) {
+		i := slices.IndexFunc(existing, f)
+		if i < 0 {
+			return host.Existing{}, false
+		}
+		return existing[i], true
+	}
+	if x, ok := match(func(x host.Existing) bool { return x.ID() == name }); ok {
+		return x, nil
+	}
+	kind, inSpec := inspectKind(cfg, name)
+	if inSpec {
+		if x, ok := match(func(x host.Existing) bool { return x.Kind == kind && x.Name == name }); ok {
+			return x, nil
+		}
+		return host.Existing{}, hint.New(fmt.Sprintf("%s has not been made on this host", name), "make it with: spawnah up")
+	}
+	if x, ok := match(func(x host.Existing) bool { return x.Name == name && x.Kind != resource.KindNetwork }); ok {
+		return x, nil
+	}
+	if x, ok := match(func(x host.Existing) bool { return x.Name == name }); ok {
+		return x, nil
+	}
+	nets := slices.Sorted(maps.Keys(cfg.Networks))
+	vms := vmNames(cfg)
+	none := func(s []string) string {
+		if len(s) == 0 {
+			return "none"
+		}
+		return strings.Join(s, ", ")
+	}
+	return host.Existing{}, hint.New(fmt.Sprintf("no VM, container or network %q here or in the spec", name),
+		"the spec's containers are: %s; its VMs: %s; its networks: %s", containerNames(cfg), none(vms), none(nets))
 }
 
 // inspectKind is whether name is a VM, a container or a network in the
