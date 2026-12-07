@@ -1362,11 +1362,21 @@ func TestPodmanImages(t *testing.T) {
 		want string // the images arguments, or the start of the error
 	}{
 		{[]string{"image", "ls"}, ""},
-		{[]string{"image", "list"}, ""},
+		{[]string{"image", "list", "-a"}, ""},
 		{[]string{"image", "rm", "abcd", "ef01"}, "rm abcd ef01"},
 		{[]string{"rmi", "abcd"}, "rm abcd"},
-		{[]string{"image", "prune"}, "prune"},
+		{[]string{"image", "prune", "-a"}, "prune"},
 		{[]string{"image", "prune", "-f", "--all"}, "prune"},
+		{[]string{"image", "prune", "-af"}, "prune"},
+		// Never a removal by way of a word ls does not take.
+		{[]string{"image", "ls", "prune"}, "error: image ls: unexpected argument"},
+		{[]string{"image", "list", "rm", "abcd"}, "error: image list: unexpected argument"},
+		// podman's plain prune removes far less: spawnah's is asked for.
+		{[]string{"image", "prune"}, "error: image prune removes every"},
+		{[]string{"image", "prune", "-f"}, "error: image prune removes every"},
+		{[]string{"rmi", "-f", "abcd"}, "error: rmi -f: spawnah never removes"},
+		{[]string{"image", "rm", "abcd", "--force"}, "error: image rm --force: spawnah never removes"},
+		{[]string{"rmi", "-q"}, "error: rmi: unexpected flag"},
 		{[]string{"rmi"}, "error: rmi needs"},
 		{[]string{"image"}, "error: image needs a command"},
 		{[]string{"image", "rm"}, "error: image rm needs"},
@@ -1388,5 +1398,13 @@ func TestPodmanImages(t *testing.T) {
 	f.env.cacheDir = filepath.Join(f.dir, "images")
 	if code := run(f.env, []string{"image", "ls"}); code != exitOK || !strings.Contains(f.out.String(), "No disks are cached") {
 		t.Errorf("image ls: code %d\n%s", code, f.out)
+	}
+	f.out.Reset()
+	if code := run(f.env, []string{"image", "prune", "-a"}); code != exitOK {
+		t.Errorf("image prune -a: code %d\n%s", code, f.out)
+	}
+	f.out.Reset()
+	if code := run(f.env, []string{"rmi", "abcd"}); code != exitError || !strings.Contains(f.out.String(), "no cached disk or unpacked image is named abcd") {
+		t.Errorf("rmi: code %d\n%s", code, f.out)
 	}
 }

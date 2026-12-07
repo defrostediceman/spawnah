@@ -438,9 +438,10 @@ by the name the listing gives or the start of it. It refuses a disk some VM
 is on record as copied from and an image a container runs from, and removes
 nothing if any of the names is wrong.
 
-podman's names work too: `spawnah image ls`, `spawnah image rm`, `spawnah
-rmi` and `spawnah image prune`, which never asks first, so takes `-f` and
-`-a` and ignores them.
+podman's names work too: `spawnah image ls`, `spawnah image rm` and `spawnah
+rmi`, and `spawnah image prune -a`. Without `-a`, podman's prune removes far
+less, so spawnah's refuses and says what it would do. `rm` and `rmi` refuse
+podman's `-f`: spawnah never removes a disk or image in use.
 
 A private image needs a login for its registry. Root does not see a login made
 by your own `podman login`, so write one to a file that stays and name it in
@@ -851,10 +852,10 @@ memory   = "256M"
   For a VM it is `systemd-vmspawn`'s, and its console's with
   `log_console = true`.
 - `spawnah ps` lists the VMs and containers that are up. `sudo spawnah ps
-  NAME`, or `sudo spawnah top NAME`, lists the processes in a container, as `podman top` does: their PID
-  and user as the container numbers them, processor time, memory and
-  command line, read from the host's `/proc`, so an image needs no `ps` of
-  its own. `--json` prints them for a program.
+  NAME`, or `sudo spawnah top NAME`, lists the processes in a container,
+  as `podman top` does: their PID and user as the container numbers them,
+  processor time, memory and command line, read from the host's `/proc`,
+  so an image needs no `ps` of its own. `--json` prints them for a program.
 - `destroy` leaves its binds as they are, and removes the unpacked image
   once no container runs from it. Changing a setting restarts it.
 - A new version of spawnah that runs containers differently shows each in
