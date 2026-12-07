@@ -329,6 +329,15 @@ func TestCpData(t *testing.T) {
 	if data, _ := os.ReadFile(filepath.Join(dir, "short")); string(data) != "sta" {
 		t.Errorf("short: %q", data)
 	}
+	// Shorter than it was seen to be: not made up to that size.
+	grown, err := os.Create(filepath.Join(dir, "grown"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer grown.Close()
+	if err := copyData(context.Background(), grown, in, 1<<31); !errors.Is(err, errChanged) {
+		t.Errorf("shrunk: %v", err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	again, err := os.Create(filepath.Join(dir, "again"))

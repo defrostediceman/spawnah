@@ -54,8 +54,10 @@ func (s cpSide) do(f func() error) error {
 // skip is nothing for what a container's root could not read either, which
 // is said at the end, and err itself for anything else.
 func (s cpSide) skip(where string, err error) error {
-	if s.user >= 0 && errors.Is(err, fs.ErrNotExist) {
-		return nil // gone since it was listed
+	// What was not there, or not what it was, once opened: changed in the
+	// container while it was copied.
+	if s.user >= 0 && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP)) {
+		err = errChanged
 	}
 	if s.skipped != nil && (s.user >= 0 && errors.Is(err, fs.ErrPermission) || errors.Is(err, errNotCopied) || errors.Is(err, errChanged)) {
 		*s.skipped = append(*s.skipped, cpErr(where, err).Error())
@@ -176,11 +178,12 @@ func cmdCp(ctx context.Context, e env, cfg *config.Config, from, to string) erro
 	} else {
 		da = cpParse(to, cwd())
 	}
-	if err := cpCopy(src, sa, dst, da); err != nil {
-		return err
-	}
+	err = cpCopy(src, sa, dst, da)
 	for _, s := range skipped {
 		fmt.Fprintf(e.stderr, "spawnah: not copied: %s\n", s)
+	}
+	if err != nil {
+		return err
 	}
 	if len(skipped) > 0 {
 		return hint.New(fmt.Sprintf("%d not copied", len(skipped)), "what the container's root may not read without its rights over files is not copied, and nor is a device, pipe or socket")
@@ -447,6 +450,11 @@ func cpNode(src cpSide, sDir *os.Root, name string, fi fs.FileInfo, dst cpSide, 
 		if cerr := out.Close(); err == nil {
 			err = cerr
 		}
+		if errors.Is(err, errChanged) {
+			// Not left half copied, or made up.
+			_ = dst.do(func() error { return dDir.Remove(dname) })
+			return src.skip(where, err)
+		}
 		return cpErr(where, err)
 
 	case mode.IsDir():
@@ -605,6 +613,9 @@ var errInterrupted = errors.New("interrupted: what was copied so far is left as 
 func copyData(ctx context.Context, out, in *os.File, size int64) error {
 	r := ctxReader{ctx: ctx, r: in}
 	for off := int64(0); off < size; {
+		if ctx.Err() != nil {
+			return errInterrupted
+		}
 		data, err := in.Seek(off, unix.SEEK_DATA)
 		if errors.Is(err, unix.ENXIO) || err == nil && data >= size {
 			break // holes to the end
@@ -616,6 +627,10 @@ func copyData(ctx context.Context, out, in *os.File, size int64) error {
 		hole, err := in.Seek(data, unix.SEEK_HOLE)
 		if err != nil || hole > size {
 			hole = size
+		}
+		if data < off || hole <= data {
+			// Its holes moving as it is read: changed under the copy.
+			return errChanged
 		}
 		if _, err := in.Seek(data, io.SeekStart); err != nil {
 			return err
@@ -634,6 +649,10 @@ func copyData(ctx context.Context, out, in *os.File, size int64) error {
 	}
 	if err := ctx.Err(); err != nil {
 		return errInterrupted
+	}
+	// Shorter than it was looked at: what is left would be made up.
+	if now, err := in.Stat(); err != nil || now.Size() < size {
+		return errChanged
 	}
 	return out.Truncate(size)
 }
