@@ -892,17 +892,27 @@ memory   = "256M"
   NAME`, or `sudo spawnah top NAME`, lists the processes in a container,
   as `podman top` does: their PID and user as the container numbers them,
   processor time, memory and command line, read from the host's `/proc`,
-  so an image needs no `ps` of its own.
+  so an image needs no `ps` of its own. `--json` prints them for a program.
 - `sudo spawnah cp SRC DEST` copies a file or a directory between the host
   and a running container, one side written `NAME:PATH`, as `podman cp`
   does: `spawnah cp Caddyfile web:/etc/caddy/`, `spawnah cp web:/var/log
-  ./logs`. Into a directory that is there it copies into it; otherwise it
-  copies as that name. Modes are kept, links are copied as links, and what
-  is copied in belongs to root in the container. The container's links on
-  the way to `PATH` are followed as the container sees them, so none leads
-  outside it. What is copied in is in the container's layer in memory, and
-  goes when it stops: copy into a bind for what must last. A VM's files are
-  not reached yet. `--json` prints them for a program.
+  ./logs`. Into a directory that is there it copies into it, otherwise as
+  that name; `SRC/.` copies what a directory holds. A host path that starts
+  with the name of a container is written `./web:x`.
+  - `PATH` is followed as the container follows it, links and all, so it
+    leads nowhere outside the container. Below it nothing is followed: a
+    link is copied as a link, and one where a copy goes is replaced, not
+    written through.
+  - On the container's side it acts as the container's root, without root's
+    rights over files: what it copies in belongs to that root, and what that
+    root could not read, such as a file of mode 000, is left out and named
+    at the end, with exit status 1. Devices, pipes and sockets are left out
+    too.
+  - Modes are kept, but what it makes on the host is made by root and is
+    writable by no one else; a directory that is there keeps its own mode.
+  - What is copied in is in the container's layer in memory, and goes when
+    it stops: copy into a bind what must last. A VM's files are not reached
+    yet.
 - `destroy` leaves its binds as they are, and removes the unpacked image
   once no container runs from it. Changing a setting restarts it.
 - A new version of spawnah that runs containers differently shows each in

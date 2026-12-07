@@ -12,34 +12,99 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/hint"
+	"golang.org/x/sys/unix"
 )
 
 const cpUsage = "usage: spawnah cp [-f FILE] CONTAINER:PATH HOSTPATH, or HOSTPATH CONTAINER:PATH"
 
-// cpEnd is one side of a copy: a path under a root, the host's or a
-// running container's.
-type cpEnd struct {
+// cpSide is one side of a copy, the host's or a running container's.
+type cpSide struct {
+	// root is the whole of it: / for the host, the container's root.
 	root *os.Root
-	// path is relative to root, cleaned: "." for the root itself.
-	path string
-	// dir is whether it was written with a trailing slash, as a directory.
-	dir bool
-	// owner is who what is made here belongs to; -1 to leave it.
-	owner int
+	// user is root in the container, as the host numbers it: what is done
+	// on its side is done as that user, with no other rights, so that it
+	// reaches nothing the container's root could not, and what is made
+	// there is its. -1 on the host's side, where it is done as root.
+	user int
+	// mask is taken off the modes of what is made here.
+	mask fs.FileMode
+	// skipped is what could not be read here, and was gone past.
+	skipped *[]string
+}
+
+// do runs f as the side's user, on this thread, which cmdCp has locked.
+func (s cpSide) do(f func() error) error {
+	if s.user < 0 {
+		return f()
+	}
+	return asUser(s.user, f)
+}
+
+// skip is nothing for what a container's root could not read either, which
+// is said at the end, and err itself for anything else.
+func (s cpSide) skip(where string, err error) error {
+	if s.skipped != nil && (s.user >= 0 && errors.Is(err, fs.ErrPermission) || errors.Is(err, errNotCopied)) {
+		*s.skipped = append(*s.skipped, cpErr(where, err).Error())
+		return nil
+	}
+	return cpErr(where, err)
+}
+
+// asUser runs f with this thread's file access that of user id, group id,
+// with no other groups and none of root's rights over files; as it was
+// after. The thread must be locked: these are the thread's own.
+func asUser(id int, f func() error) error {
+	groups, err := unix.Getgroups()
+	if err != nil {
+		return err
+	}
+	if err := unix.Setgroups(nil); err != nil && os.Geteuid() == 0 {
+		return fmt.Errorf("dropping groups: %w", err)
+	}
+	prevGID, _ := unix.SetfsgidRetGid(id)
+	prevUID, _ := unix.SetfsuidRetUid(id)
+	defer func() {
+		_, _ = unix.SetfsuidRetUid(prevUID)
+		_, _ = unix.SetfsgidRetGid(prevGID)
+		_ = unix.Setgroups(groups)
+	}()
+	// setfsuid says no failure: whether it took is asked.
+	if now, _ := unix.SetfsuidRetUid(-1); now != id {
+		return fmt.Errorf("could not act as user %d", id)
+	}
+	if now, _ := unix.SetfsgidRetGid(-1); now != id {
+		return fmt.Errorf("could not act as group %d", id)
+	}
+	return f()
+}
+
+// cpArg is a path as given: the path itself, cleaned and from /, whether
+// it ended in a slash, and whether in /. , for a directory's contents.
+type cpArg struct {
+	path     string
+	dir      bool
+	contents bool
 }
 
 // cmdCp copies a file or a directory between the host and a running
 // container, either way, as podman cp does.
 //
-// The container's side is reached through its init's root on the host, and
-// every path there is resolved inside that root, symbolic links too: what
-// the container has made of its files cannot send a copy anywhere else on
-// the host. What is copied in belongs to root in the container.
+// The container's side is reached through its init's root on the host. The
+// path given is followed there as the container would follow it, and never
+// out of it. Below that, nothing is followed on either side: every file,
+// directory and link is read and made by its name in a directory already
+// open, a link is copied as a link, a file is copied only if it is still the
+// regular file it was seen to be, and nothing that is there already is
+// written through. So what a container has made of its files, or makes of
+// them while they are copied, cannot have a copy written anywhere but where
+// it was asked for. What is copied in belongs to root in the container.
 func cmdCp(ctx context.Context, e env, cfg *config.Config, from, to string) error {
 	srcName, srcPath, srcIn := cpSplit(cfg, from)
 	dstName, dstPath, dstIn := cpSplit(cfg, to)
@@ -47,14 +112,14 @@ func cmdCp(ctx context.Context, e env, cfg *config.Config, from, to string) erro
 	case srcIn && dstIn:
 		return hint.New("cp copies between the host and a container, not between two", "copy to the host first, then on")
 	case !srcIn && !dstIn:
-		return hint.New("cp needs a container's path on one side, as NAME:PATH", cpUsage)
+		return hint.New("cp needs a container's path on one side, as NAME:PATH", "%s; a host path that starts with a name of the spec's is written ./NAME:PATH", cpUsage)
 	}
 	name := srcName
 	if dstIn {
 		name = dstName
 	}
 	if _, ok := cfg.VMs[name]; ok {
-		return hint.New(fmt.Sprintf("cp into or out of VM %s is not supported yet", name), "for now: spawnah exec %s with a pipe, such as: spawnah exec -i %s sh -c 'cat > /path' < file", name, name)
+		return hint.New(fmt.Sprintf("cp into or out of VM %s is not supported yet", name), "for now: spawnah exec -i %s sh -c 'cat > /path' < file", name)
 	}
 
 	ct, err := e.containerRoot(ctx, cfg.Project, name)
@@ -62,37 +127,43 @@ func cmdCp(ctx context.Context, e env, cfg *config.Config, from, to string) erro
 		return err
 	}
 	defer ct.root.Close()
-	host, err := os.OpenRoot("/")
+	hostRoot, err := os.OpenRoot("/")
 	if err != nil {
 		return err
 	}
-	defer host.Close()
+	defer hostRoot.Close()
+	// Made on the host as root, from what the container had: nothing that
+	// anyone may write to.
+	var skipped []string
+	host := cpSide{root: hostRoot, user: -1, mask: 0o002, skipped: &skipped}
+	ct.skipped = &skipped
+	// The container's side is done as its root, which is this thread's
+	// alone: it is kept to this goroutine, and never handed back, so that
+	// no other goroutine runs on a thread whose rights were changed.
+	runtime.LockOSThread()
 
-	src, dst := cpEnd{root: host, owner: -1}, cpEnd{root: host, owner: -1}
+	src, dst := host, host
+	var sa, da cpArg
 	if srcIn {
-		src.root = ct.root
-		src.path, src.dir = cpPath(srcPath, "/")
+		src, sa = ct, cpParse(srcPath, "/")
 	} else {
-		src.path, src.dir = cpPath(from, cwd())
+		sa = cpParse(from, cwd())
 	}
 	if dstIn {
-		dst.root, dst.owner = ct.root, ct.owner
-		dst.path, dst.dir = cpPath(dstPath, "/")
+		dst, da = ct, cpParse(dstPath, "/")
 	} else {
-		dst.path, dst.dir = cpPath(to, cwd())
+		da = cpParse(to, cwd())
 	}
-	// The container's links are followed as they are in it: an absolute
-	// one from its root, as /etc/localtime's.
-	for _, end := range []*cpEnd{&src, &dst} {
-		if end.root == ct.root {
-			p, err := inRoot(end.root, end.path)
-			if err != nil {
-				return err
-			}
-			end.path = p
-		}
+	if err := cpCopy(src, sa, dst, da); err != nil {
+		return err
 	}
-	return cpCopy(src, dst)
+	for _, s := range skipped {
+		fmt.Fprintf(e.stderr, "spawnah: not copied: %s\n", s)
+	}
+	if len(skipped) > 0 {
+		return hint.New(fmt.Sprintf("%d not copied", len(skipped)), "what the container's root may not read without its rights over files is not copied, and nor is a device, pipe or socket")
+	}
+	return nil
 }
 
 // cpSplit reads NAME:PATH, where NAME is one of the spec's VMs or
@@ -112,18 +183,20 @@ func cpSplit(cfg *config.Config, s string) (string, string, bool) {
 	return name, p, true
 }
 
-// cpPath is p as a path under a root, relative to dir if it is relative,
-// and whether it ends in a slash.
-func cpPath(p, dir string) (string, bool) {
-	trailing := strings.HasSuffix(p, "/") || strings.HasSuffix(p, "/.")
+// cpParse is p as a cpArg, relative to dir if it is relative.
+func cpParse(p, dir string) cpArg {
+	a := cpArg{
+		contents: p == "." || strings.HasSuffix(p, "/."),
+		dir:      strings.HasSuffix(p, "/") || strings.HasSuffix(p, "/."),
+	}
 	if !path.IsAbs(p) {
 		p = path.Join(dir, p)
 	}
-	rel := strings.TrimPrefix(path.Clean(p), "/")
-	if rel == "" {
-		rel = "."
+	a.path = strings.TrimPrefix(path.Clean(p), "/")
+	if a.path == "" {
+		a.path = "."
 	}
-	return rel, trailing
+	return a
 }
 
 func cwd() string {
@@ -186,14 +259,14 @@ func inRoot(root *os.Root, p string) (string, error) {
 
 // containerRoot opens a running container's root, as its init sees it, and
 // finds who root in it is on the host.
-func (e env) containerRoot(ctx context.Context, project, name string) (cpEnd, error) {
+func (e env) containerRoot(ctx context.Context, project, name string) (cpSide, error) {
 	leader, err := e.containerLeader(ctx, project, name)
 	if err != nil {
-		return cpEnd{}, err
+		return cpSide{}, err
 	}
 	root, err := os.OpenRoot(filepath.Join(e.proc, strconv.Itoa(leader), "root"))
 	if err != nil {
-		return cpEnd{}, fmt.Errorf("opening %s's root: %w", name, err)
+		return cpSide{}, fmt.Errorf("opening %s's root: %w", name, err)
 	}
 	// Opened, it is that process's for good: whether the process is still
 	// the container's init is asked after, so a number that passed to
@@ -201,10 +274,9 @@ func (e env) containerRoot(ctx context.Context, project, name string) (cpEnd, er
 	uidMap, err := os.ReadFile(filepath.Join(e.proc, strconv.Itoa(leader), "uid_map")) //nolint:gosec // a number
 	if _, ok := e.unitCgroup(leader, project, name); !ok || err != nil {
 		_ = root.Close()
-		return cpEnd{}, containerNotRunning(project, name)
+		return cpSide{}, containerNotRunning(project, name)
 	}
-	owner := int(innerToHost(uidMap, 0))
-	return cpEnd{root: root, owner: owner}, nil
+	return cpSide{root: root, user: int(innerToHost(uidMap, 0))}, nil
 }
 
 // innerToHost is the host's number for user uid of a user namespace with
@@ -226,126 +298,268 @@ func innerToHost(m []byte, uid int64) int64 {
 }
 
 // cpCopy copies src to dst as cp -r would: into dst if that is a directory,
-// as dst if it is not there yet.
-func cpCopy(src, dst cpEnd) error {
-	// The source itself is followed if it is a link, as podman's is.
-	fi, err := src.root.Stat(src.path)
-	if err != nil {
-		return cpErr(src.path, err)
+// as dst if it is not there yet; with SRC/. , what the directory holds.
+func cpCopy(src cpSide, sa cpArg, dst cpSide, da cpArg) error {
+	// The paths given are followed, links and all, as each side would:
+	// the host's root is /, so that it follows its own as it does.
+	var sp, dp string
+	if err := src.do(func() (err error) { sp, err = inRoot(src.root, sa.path); return }); err != nil {
+		return err
 	}
-	if src.dir && !fi.IsDir() {
-		return fmt.Errorf("/%s is not a directory", src.path)
+	if err := dst.do(func() (err error) { dp, err = inRoot(dst.root, da.path); return }); err != nil {
+		return err
 	}
-	target := dst.path
-	switch dfi, err := dst.root.Stat(dst.path); {
-	case err == nil && dfi.IsDir():
-		if src.path != "." {
-			target = path.Join(dst.path, path.Base(src.path))
-		} else if !fi.IsDir() {
-			return fmt.Errorf("/ is not a file")
+	var sDir *os.Root
+	if err := src.do(func() (err error) { sDir, err = openDir(src.root, path.Dir(sp)); return }); err != nil {
+		return cpErr(path.Dir(sp), err)
+	}
+	defer sDir.Close()
+	sName := path.Base(sp)
+	var sfi fs.FileInfo
+	if err := src.do(func() (err error) { sfi, err = sDir.Lstat(sName); return }); err != nil {
+		return cpErr(sp, err)
+	}
+	if (sa.dir || sa.contents) && !sfi.IsDir() {
+		return fmt.Errorf("/%s is not a directory", sp)
+	}
+	// The name it is copied as: the one given, not what a link led to.
+	base := path.Base(sa.path)
+
+	var dfi fs.FileInfo
+	err := dst.do(func() (err error) { dfi, err = dst.root.Stat(dp); return })
+	switch {
+	case err == nil && dfi.IsDir() && (sa.contents || sa.path == "."):
+		var from *os.Root
+		if err := src.do(func() (err error) { from, err = openSubdir(sDir, sName, sfi); return }); err != nil {
+			return cpErr(sp, err)
 		}
-	case err == nil && fi.IsDir():
-		return fmt.Errorf("cannot copy directory /%s onto file /%s", src.path, dst.path)
+		defer from.Close()
+		var to *os.Root
+		if err := dst.do(func() (err error) { to, err = openDir(dst.root, dp); return }); err != nil {
+			return cpErr(dp, err)
+		}
+		defer to.Close()
+		return cpEach(src, from, dst, to, dp)
+	case err == nil && dfi.IsDir():
+		return cpInto(src, sDir, sName, sfi, dst, dp, base, path.Join(dp, base))
+	case err == nil && sfi.IsDir():
+		return fmt.Errorf("cannot copy directory /%s onto file /%s", sp, dp)
 	case err == nil:
 		// A file onto a file: replaced.
 	case errors.Is(err, fs.ErrNotExist):
-		if dst.dir {
-			return fmt.Errorf("/%s: no such directory", dst.path)
-		}
-		pfi, perr := dst.root.Stat(path.Dir(dst.path))
-		if perr != nil || !pfi.IsDir() {
-			return fmt.Errorf("/%s: no such directory", path.Dir(dst.path))
+		if da.dir {
+			return fmt.Errorf("/%s: no such directory", dp)
 		}
 	default:
-		return cpErr(dst.path, err)
+		return cpErr(dp, err)
 	}
-	return cpEntry(src, src.path, fi, dst, target)
+	return cpInto(src, sDir, sName, sfi, dst, path.Dir(dp), path.Base(dp), dp)
 }
 
-// cpEntry copies one file, directory or link, and what a directory holds.
-func cpEntry(src cpEnd, sp string, fi fs.FileInfo, dst cpEnd, dp string) error {
+// cpInto copies name in sDir into the directory at dir, as dname.
+func cpInto(src cpSide, sDir *os.Root, name string, fi fs.FileInfo, dst cpSide, dir, dname, where string) error {
+	var to *os.Root
+	if err := dst.do(func() (err error) { to, err = openDir(dst.root, dir); return }); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("/%s: no such directory", dir)
+		}
+		return cpErr(dir, err)
+	}
+	defer to.Close()
+	return cpNode(src, sDir, name, fi, dst, to, dname, where)
+}
+
+// cpNode copies the file, directory or link name in sDir to dname in dDir,
+// which was seen as fi. where is its path on the destination side, for
+// messages.
+func cpNode(src cpSide, sDir *os.Root, name string, fi fs.FileInfo, dst cpSide, dDir *os.Root, dname, where string) error {
 	mode := fi.Mode()
+	perm := mode.Perm() &^ dst.mask
 	switch {
-	case mode.IsDir():
-		if err := dst.root.Mkdir(dp, mode.Perm()|0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-			return cpErr(dp, err)
+	case mode&fs.ModeSymlink != 0:
+		var link string
+		if err := src.do(func() (err error) { link, err = sDir.Readlink(name); return }); err != nil {
+			return src.skip(where, err)
 		}
-		if err := cpOwn(dst, dp, false); err != nil {
-			return err
-		}
-		d, err := src.root.Open(sp)
-		if err != nil {
-			return cpErr(sp, err)
-		}
-		entries, err := d.ReadDir(-1)
-		_ = d.Close()
-		if err != nil {
-			return cpErr(sp, err)
-		}
-		for _, ent := range entries {
-			cfi, err := src.root.Lstat(path.Join(sp, ent.Name()))
-			if err != nil {
-				return cpErr(path.Join(sp, ent.Name()), err)
-			}
-			if err := cpEntry(src, path.Join(sp, ent.Name()), cfi, dst, path.Join(dp, ent.Name())); err != nil {
+		return dst.do(func() error {
+			if err := clear(dDir, dname, where); err != nil {
 				return err
 			}
-		}
-		return dst.root.Chmod(dp, mode.Perm())
-	case mode&fs.ModeSymlink != 0:
-		link, err := src.root.Readlink(sp)
-		if err != nil {
-			return cpErr(sp, err)
-		}
-		if err := dst.root.Remove(dp); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return cpErr(dp, err)
-		}
-		if err := dst.root.Symlink(link, dp); err != nil {
-			return cpErr(dp, err)
-		}
-		return cpOwn(dst, dp, true)
+			return cpErr(where, dDir.Symlink(link, dname))
+		})
+
 	case mode.IsRegular():
-		in, err := src.root.Open(sp)
-		if err != nil {
-			return cpErr(sp, err)
+		var in *os.File
+		if err := src.do(func() (err error) { in, err = openRegular(sDir, name, fi); return }); err != nil {
+			return src.skip(where, err)
 		}
 		defer in.Close()
-		out, err := dst.root.OpenFile(dp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode.Perm())
-		if err != nil {
-			return cpErr(dp, err)
+		var out *os.File
+		if err := dst.do(func() (err error) {
+			if err := clear(dDir, dname, where); err != nil {
+				return err
+			}
+			// Made new, never written through what is there.
+			out, err = dDir.OpenFile(dname, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+			return cpErr(where, err)
+		}); err != nil {
+			return err
 		}
-		if _, err := io.Copy(out, in); err != nil {
-			_ = out.Close()
-			return cpErr(dp, err)
+		_, err := io.Copy(out, in)
+		if err == nil {
+			err = dst.do(func() error { return out.Chmod(perm) })
 		}
-		// Its own mode, whatever the umask made of it.
-		if err := out.Chmod(mode.Perm()); err != nil {
-			_ = out.Close()
-			return cpErr(dp, err)
+		if cerr := out.Close(); err == nil {
+			err = cerr
 		}
-		if err := out.Close(); err != nil {
-			return cpErr(dp, err)
+		return cpErr(where, err)
+
+	case mode.IsDir():
+		var from *os.Root
+		if err := src.do(func() (err error) { from, err = openSubdir(sDir, name, fi); return }); err != nil {
+			return src.skip(where, err)
 		}
-		return cpOwn(dst, dp, false)
+		defer from.Close()
+		// A directory that is there is copied into, its mode left as it is.
+		made := false
+		var into *os.Root
+		if err := dst.do(func() error {
+			if dfi, err := dDir.Lstat(dname); err != nil || !dfi.IsDir() {
+				if err := clear(dDir, dname, where); err != nil {
+					return err
+				}
+				if err := dDir.Mkdir(dname, 0o700); err != nil {
+					return cpErr(where, err)
+				}
+				made = true
+			}
+			dfi, err := dDir.Lstat(dname)
+			if err != nil {
+				return cpErr(where, err)
+			}
+			into, err = openSubdir(dDir, dname, dfi)
+			return cpErr(where, err)
+		}); err != nil {
+			return err
+		}
+		defer into.Close()
+		if err := cpEach(src, from, dst, into, where); err != nil {
+			return err
+		}
+		if !made {
+			return nil
+		}
+		// Its own mode last, once what it holds is in.
+		return dst.do(func() error {
+			d, err := into.Open(".")
+			if err != nil {
+				return cpErr(where, err)
+			}
+			defer d.Close()
+			return cpErr(where, d.Chmod(perm))
+		})
 	}
 	// A device, pipe or socket is not copied.
-	return fmt.Errorf("/%s is not a file, directory or link: not copied", sp)
+	return src.skip(where, errNotCopied)
 }
 
-func cpOwn(dst cpEnd, p string, link bool) error {
-	if dst.owner < 0 {
+// cpEach copies everything in from into into, each once.
+func cpEach(src cpSide, from *os.Root, dst cpSide, into *os.Root, where string) error {
+	var names []string
+	if err := src.do(func() error {
+		d, err := from.Open(".")
+		if err != nil {
+			return err
+		}
+		names, err = d.Readdirnames(-1)
+		_ = d.Close()
+		return err
+	}); err != nil {
+		return src.skip(where, err)
+	}
+	// A directory that changes while it is read can give a name twice.
+	seen := map[string]bool{}
+	for _, n := range names {
+		if seen[n] || n == "." || n == ".." || strings.Contains(n, "/") {
+			continue
+		}
+		seen[n] = true
+		var fi fs.FileInfo
+		err := src.do(func() (err error) { fi, err = from.Lstat(n); return })
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // gone since
+		}
+		if err != nil {
+			if err := src.skip(path.Join(where, n), err); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := cpNode(src, from, n, fi, dst, into, n, path.Join(where, n)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// clear makes way for name in dir: what is there that is not a directory
+// is removed, and not written through.
+func clear(dir *os.Root, name, where string) error {
+	fi, err := dir.Lstat(name)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		return nil
+	case err != nil:
+		return cpErr(where, err)
+	case fi.IsDir():
+		return fmt.Errorf("/%s is a directory: not replaced by a file or link", where)
 	}
-	var err error
-	if link {
-		err = dst.root.Lchown(p, dst.owner, dst.owner)
-	} else {
-		err = dst.root.Chown(p, dst.owner, dst.owner)
-	}
-	return cpErr(p, err)
+	return cpErr(where, dir.Remove(name))
 }
 
-// cpErr says which path an error is of, as the side it is on names it.
+// openRegular opens name in dir for reading if it is still the regular file
+// fi says: not a link, pipe or device put in its place since, which could
+// lead out of the directory, block or never end.
+func openRegular(dir *os.Root, name string, fi fs.FileInfo) (*os.File, error) {
+	f, err := dir.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	now, err := f.Stat()
+	if err != nil || !now.Mode().IsRegular() || !os.SameFile(now, fi) {
+		_ = f.Close()
+		return nil, errors.New("changed while it was copied")
+	}
+	return f, nil
+}
+
+// openDir opens the directory at p under root.
+func openDir(root *os.Root, p string) (*os.Root, error) {
+	if p == "." || p == "" {
+		return root.OpenRoot(".")
+	}
+	return root.OpenRoot(p)
+}
+
+// openSubdir opens directory name in dir if it is still the directory fi
+// says: not a link to one put in its place.
+func openSubdir(dir *os.Root, name string, fi fs.FileInfo) (*os.Root, error) {
+	sub, err := dir.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	now, err := sub.Stat(".")
+	if err != nil || !now.IsDir() || !os.SameFile(now, fi) {
+		_ = sub.Close()
+		return nil, errors.New("changed while it was copied")
+	}
+	return sub, nil
+}
+
+// errNotCopied is a device, pipe or socket: what cp does not copy.
+var errNotCopied = errors.New("not a file, directory or link")
+
+// cpErr says which path an error is of, as its side names it.
 func cpErr(p string, err error) error {
 	if err == nil {
 		return nil
