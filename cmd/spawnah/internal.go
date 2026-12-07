@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -44,6 +45,7 @@ func cmdInternal(e env, args []string) int {
 		"cred-wait":   internalCredWait,
 		"ct-net-down": internalCtNetDown,
 		"ct-net-up":   internalCtNetUp,
+		"ct-ready":    internalCtReady,
 		"netd":        internalNetd,
 		"net-down":    internalNetDown,
 		"tap-attach":  internalTapAttach,
@@ -211,6 +213,61 @@ func internalCtNetUp(e env, fs *flag.FlagSet, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 	return ctnet.Up(ctx, name, links, func(format string, a ...any) { fmt.Fprintf(e.stdout, format+"\n", a...) })
+}
+
+// internalCtReady waits, after nspawn has said the container is up, for the
+// container's init to be ready for the signal that stops it. Until it has
+// blocked SIGTERM, which it then takes from a signalfd, a SIGTERM sent to it
+// is lost: the kernel drops a signal an init has no handler for. nspawn
+// sends it one at a stop, and waits; systemd gives up a minute later, and on
+// Fedora aborts nspawn, which leaves behind a mount point that the next
+// start refuses. A container stopped as soon as it is started, by a
+// restart or a script, would get all of that.
+//
+// Not being ready in time is left to the stop, as before: the container
+// itself is running.
+func internalCtReady(e env, fs *flag.FlagSet, args []string) error {
+	project := fs.String("project", "", "project the container belongs to")
+	name := fs.String("name", "", "the container's name")
+	timeout := fs.Duration("timeout", 10*time.Second, "how long to wait")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *project == "" || *name == "" {
+		return fmt.Errorf("--project and --name are required")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+	for {
+		if leader, err := e.containerLeader(ctx, *project, *name); err == nil && blocksTerm(e.proc, leader) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			fmt.Fprintf(e.stderr, "spawnah internal ct-ready: the container's init is not ready to be stopped after %s; a stop may take until its timeout\n", *timeout)
+			return nil
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+// blocksTerm is whether process pid has SIGTERM blocked or handled.
+func blocksTerm(proc string, pid int) bool {
+	status, err := os.ReadFile(filepath.Join(proc, strconv.Itoa(pid), "status")) //nolint:gosec // a number
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(status), "\n") {
+		for _, field := range []string{"SigBlk:", "SigCgt:"} {
+			if v, ok := strings.CutPrefix(line, field); ok {
+				mask, err := strconv.ParseUint(strings.TrimSpace(v), 16, 64)
+				if err == nil && mask&(1<<(syscall.SIGTERM-1)) != 0 {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // internalCtNetDown takes it away again once the container has stopped.

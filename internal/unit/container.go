@@ -141,11 +141,13 @@ Delegate=yes
 KillMode=mixed
 TimeoutStopSec=60
 %s%s%sExecStart=%s
+ExecStartPost=%s
 %sRestart=%s
 
 [Install]
 WantedBy=multi-user.target
 
 %s`, r.Project, r.Name, deps, load, limits, netPre,
-		strings.ReplaceAll(quoteArgs(args...), credsDir, "%d"), netPost, restart, metadata(r))
+		strings.ReplaceAll(quoteArgs(args...), credsDir, "%d"),
+		quoteArgs(o.Bin, "internal", "ct-ready", "--project", r.Project, "--name", r.Name), netPost, restart, metadata(r))
 }
