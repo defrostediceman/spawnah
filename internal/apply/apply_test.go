@@ -898,6 +898,47 @@ func TestRefreshStartsAStoppedVM(t *testing.T) {
 	}
 }
 
+// One that down or stop stopped stays stopped for a refresh, which a timer
+// runs, and is started by up.
+func TestRefreshLeavesAVMStoppedOnPurposeStopped(t *testing.T) {
+	for _, c := range []struct {
+		leave bool
+		want  string
+	}{
+		{true, "reload"},
+		{false, "reload, enable spawnah-lab-vm-web.service, start spawnah-lab-vm-web.service"},
+	} {
+		f := newFixture(t)
+		eph := strings.Replace(spec, "memory = \"4G\"", "memory = \"4G\"\nephemeral = true", 1)
+		f.converge(eph)
+		cfg, err := config.Parse(eph, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		desired, existing := resource.FromConfig(cfg), f.existing()
+		for i := range desired {
+			if desired[i].Kind == resource.KindVM {
+				desired[i].ImageDigest = "sha256:new"
+				existing[i].ImageDigest = "sha256:old"
+				existing[i].Active = false
+				existing[i].Disabled = true
+			}
+		}
+		actions := plan.Diff(desired, existing)
+		if len(actions) != 1 || actions[0].Op != plan.Refresh {
+			t.Fatalf("actions = %v", actions)
+		}
+		f.sd.calls = nil
+		f.a.LeaveStopped = c.leave
+		if err := f.a.Apply(context.Background(), actions); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(f.sd.calls, ", "); got != c.want {
+			t.Errorf("leave %v: systemd calls = %s", c.leave, got)
+		}
+	}
+}
+
 // One that is started by hand gets its new disk and stays stopped.
 func TestRefreshLeavesAStoppedManualVMStopped(t *testing.T) {
 	f := newFixture(t)

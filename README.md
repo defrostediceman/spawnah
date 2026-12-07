@@ -22,6 +22,7 @@ spawnah status  -f examples/lab.toml   # state and addresses
 spawnah ps      -f spawnah.toml            # what is up; "ps caddy": the processes in a VM or container
 spawnah exec    -f spawnah.toml -it caddy  # a shell in a VM or container; or a command after its name
 spawnah logs    -f spawnah.toml -F caddy   # what it printed, and goes on printing
+spawnah stop    -f spawnah.toml caddy      # stop one, until "start caddy" or up; also start and restart
 spawnah check                          # does this host have what spawnah needs?
 spawnah images                         # the disks kept for making VMs; "images prune" and "images rm" remove them
 spawnah down    -f examples/lab.toml   # stop everything, keep disks
@@ -56,6 +57,19 @@ restarts what it runs. One that was kept from starting at boot with
 `systemctl disable` shows as `enable`, and `up` enables it without a restart.
 Units written by an older spawnah are not checked until they are next
 written.
+
+`stop`, `start` and `restart`, each with the names of VMs and containers,
+act on those alone, as podman's commands of those names do. `stop web` is
+`down` for `web`: it stays stopped, at boot too and through `refresh`, until
+`start web` or `up` starts it, and the plan shows it as one to start unless
+it has `autostart = false`. `start` and `restart` have it, and the networks
+it is on, start at boot again, unless it has `autostart = false`; `restart`
+starts one that is stopped. A VM held back for being in trouble is not made
+to wait (see `healthy_status`). Each runs its unit as `up` last wrote it, and
+none builds anything: a VM or container that `up` has not made yet, or
+whose disk or unpacked image has gone, is refused. One that fails does not
+keep the others named from being done, and the failures are named at the
+end. Restarting an ephemeral VM gives it a new root.
 
 `plan --json` and `status --json` print the same as JSON, for a program to
 read. A plan has `actions`, each with its `id`, `kind`, `name`, `op`
@@ -99,7 +113,7 @@ spawnah destroy -l role=ci    # only those, disks and all; never a network
 `autostart = false` keeps a VM from being started at boot or by `up`. `up`
 still makes it, rebuilds it and puts its unit right, and a VM of that kind
 that is stopped is not a change in the plan. Start and stop it with
-`systemctl start` and `systemctl stop` on its unit
+`spawnah start NAME` and `spawnah stop NAME`, or `systemctl` on its unit
 (`spawnah-PROJECT-vm-NAME.service`). A change to one that is running
 restarts it, as for any VM; one that is stopped stays stopped.
 
@@ -703,13 +717,16 @@ replace for it, which loses the disk and is `up`'s to do, with its question.
 - The cached disk of the old image is removed once no VM on the host is
   copied from it, so a tag that moves often does not fill the disk.
 - A VM changes over when it next starts, so one that never stops never does.
-  A VM that is not running when the disk is put by is started on it.
+  A VM that is not running when the disk is put by is started on it,
+  unless `down` or `stop` stopped it: `refresh` leaves that one stopped,
+  and `up` starts it.
 - `refresh` exits 1 if it could not look an image up, having done what it
   could: a registry it cannot reach, or a login that has stopped working, is
   then a failed timer and not a silent one.
-- Only one of `up`, `refresh`, `down` and `destroy` changes a project at a
-  time. `refresh` stands aside for another that is running; the others say
-  so and stop.
+- Only one of `up`, `refresh`, `down`, `destroy`, `start`, `stop` and
+  `restart` changes a project at a time. `refresh` stands aside for another
+  that is running; the others say so and stop: a `stop` while an `up` or
+  `refresh` is building a disk is refused, to be run again once it is done.
 - After a new version of spawnah has changed how ephemeral VMs are run, the
   plan shows them as updates, and `refresh` leaves them alone until one `up`
   has been run.
