@@ -770,28 +770,41 @@ func (e env) resolved(ctx context.Context, cfg *config.Config, kinds ...resource
 	defer cancel()
 	digests := map[string]string{}
 	for i := range desired {
-		// A name with a digest in it cannot come to mean something else, and
-		// "localhost/" is where podman keeps images built on this host:
-		// there is no registry behind it to ask.
-		var image string
+		// A name with a digest in it cannot come to mean something else. One
+		// under "localhost/", where podman keeps images built on this host,
+		// is asked of root's podman: building it again gives it a new
+		// digest, as a registry's tag that moved.
+		var ref string
 		switch {
 		case !slices.Contains(kinds, desired[i].Kind):
 		case desired[i].Kind == resource.KindVM:
-			image = desired[i].VM.Image
+			ref = desired[i].VM.Image
 		case desired[i].Kind == resource.KindContainer:
-			image = desired[i].Container.Image
+			ref = desired[i].Container.Image
 		}
-		if image == "" || strings.Contains(image, "@sha256:") || strings.HasPrefix(image, "localhost/") {
+		if ref == "" || strings.Contains(ref, "@sha256:") {
 			continue
 		}
-		digest, done := digests[image]
+		digest, done := digests[ref]
 		if !done {
 			var err error
-			if digest, err = e.digest(ctx, image, e.authFile(cfg)); err != nil {
-				fmt.Fprintf(e.stderr, "note: could not check whether %s has moved: %v\n", image, err)
+			switch {
+			case image.IsLocal(ref) && !e.root:
+				// Another user's podman has images of its own, not root's.
+				err = errors.New("only root's podman has the images spawnah builds from; run it with sudo")
+			case image.IsLocal(ref):
+				digest, err = image.LocalDigest(ctx, e.run, ref)
+			default:
+				digest, err = e.digest(ctx, ref, e.authFile(cfg))
+			}
+			if err != nil {
+				fmt.Fprintf(e.stderr, "note: could not check whether %s has moved: %v\n", ref, err)
+				if h := hint.Of(err); h != "" {
+					fmt.Fprintf(e.stderr, "hint: %s\n", h)
+				}
 				unchecked++
 			}
-			digests[image] = digest
+			digests[ref] = digest
 		}
 		desired[i].ImageDigest = digest
 	}
@@ -865,6 +878,7 @@ func cmdPlan(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 		return exitError, err
 	}
 	desired, unchecked := e.resolved(ctx, cfg, resource.KindVM, resource.KindContainer)
+	e.builtHere(cfg, existing)
 	actions, held, err := e.diff(cfg, desired, existing)
 	if err != nil {
 		return exitError, err
@@ -875,6 +889,47 @@ func cmdPlan(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 		return exitChanges, nil
 	}
 	return exitOK, nil
+}
+
+// builtHere fills in what a VM's disk or a container's unpacked image was
+// made from, where its unit has none on record but it was made from an image
+// built on this host: the cache's note of it says, as podman had it then,
+// which is what is asked of podman now. Such a unit was written before
+// spawnah checked these images; with this, a rebuild since is seen, and one
+// that is not costs nothing. Only root can read the cache.
+func (e env) builtHere(cfg *config.Config, existing []host.Existing) {
+	var disks []image.Cached
+	var trees []image.Tree
+	for i, x := range existing {
+		var ref string
+		switch x.Kind {
+		case resource.KindVM:
+			if v, ok := cfg.VMs[x.Name]; ok {
+				ref = v.Image
+			}
+		case resource.KindContainer:
+			if ct, ok := cfg.Containers[x.Name]; ok {
+				ref = ct.Image
+			}
+		}
+		if x.ImageDigest != "" || x.Base == "" || !image.IsLocal(ref) {
+			continue
+		}
+		if disks == nil && trees == nil {
+			disks, _ = image.List(e.cacheDir)
+			trees, _ = image.Trees(e.cacheDir)
+		}
+		for _, d := range disks {
+			if x.Kind == resource.KindVM && d.Name == x.Base && d.Image == ref {
+				existing[i].ImageDigest = d.Digest
+			}
+		}
+		for _, t := range trees {
+			if x.Kind == resource.KindContainer && t.Name == x.Base && t.Image == ref {
+				existing[i].ImageDigest = t.Digest
+			}
+		}
+	}
 }
 
 // noteUnrecorded says which VMs a moved tag would not be seen for: a disk
@@ -1012,6 +1067,7 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 		return exitError, err
 	}
 	desired, unchecked := e.resolved(ctx, cfg, resource.KindVM)
+	e.builtHere(cfg, existing)
 	all, _, err := e.diff(cfg, desired, existing)
 	if err != nil {
 		return exitError, err
@@ -1069,6 +1125,7 @@ func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error
 			fmt.Sprintf("the spec defines no resources, but project %q has %d on this host; nothing was changed", cfg.Project, len(existing)),
 			"to remove them, run: spawnah destroy")
 	}
+	e.builtHere(cfg, existing)
 	actions, held, err := e.diff(cfg, desired, existing)
 	if err != nil {
 		return exitError, err
