@@ -15,7 +15,7 @@ import (
 )
 
 // ctSchema is mixed into every container's Hash, as vmSchema is into VMs'.
-const ctSchema = "4"
+const ctSchema = "5"
 
 // Container is a program run under systemd-nspawn from an OCI image. See
 // config.Container for each setting.
