@@ -853,6 +853,10 @@ memory   = "256M"
   its own. `--json` prints them for a program.
 - `destroy` leaves its binds as they are, and removes the unpacked image
   once no container runs from it. Changing a setting restarts it.
+- A new version of spawnah that runs containers differently shows each in
+  the plan as an update, "rendered differently by this version of spawnah",
+  and `up` restarts it once. This version does: a container stopped just
+  after it started used to take a minute to stop and fail its next start.
 - A VM and a container may not have the same name: both are machines.
 - Not yet: devices such as GPUs, seccomp changes.
 
