@@ -157,6 +157,10 @@ type VM struct {
 	// Credentials maps a credential's name to the host file it is loaded
 	// from at each start. Values never appear here.
 	Credentials map[string]string `json:"credentials,omitempty"`
+	// Files are what inject.files writes in the guest at each boot: where,
+	// from which host file, and a sum of what it held, so that a change to
+	// it is a change to the VM. What they hold never appears here.
+	Files []File `json:"files,omitempty"`
 	// CredentialCommands maps a credential's name to the command whose
 	// output is its value, run before each start.
 	CredentialCommands map[string][]string `json:"credential_commands,omitempty"`
@@ -226,6 +230,14 @@ func (r Resource) SpecJSON() string {
 }
 
 func (r Resource) UnitName() string { return UnitName(r.Project, r.Kind, r.Name) }
+
+// File is one of a VM's inject.files.
+type File struct {
+	Path string `json:"path"`
+	From string `json:"from"`
+	Mode uint32 `json:"mode"`
+	Sum  string `json:"sum"`
+}
 
 func UnitName(project string, kind Kind, name string) string {
 	return fmt.Sprintf("spawnah-%s-%s-%s.service", project, kind, name)
@@ -370,6 +382,9 @@ func FromConfig(c *config.Config) []Resource {
 			CredentialCommands: v.Inject.CredentialCommands,
 			CredentialEnv:      v.Inject.CredentialEnv,
 			Secrets:            v.Inject.Secrets,
+		}
+		for _, f := range v.Inject.FileList {
+			spec.Files = append(spec.Files, File{Path: f.Path, From: f.From, Mode: f.Mode, Sum: f.Sum})
 		}
 		if in := v.Install; in.Filesystem != "" || in.Bootloader != "" || in.Composefs || len(in.KernelArgs) > 0 {
 			spec.Install = &Install{

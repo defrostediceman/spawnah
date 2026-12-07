@@ -420,3 +420,47 @@ func TestDiskFrom(t *testing.T) {
 		}
 	}
 }
+
+// inject.files: guest paths tmpfiles can take, host files read for their
+// mode and a sum of what they hold, and no more than a credential has room
+// for.
+func TestInjectFiles(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(filepath.Join(dir, name), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("motd", "hi\n", 0o644)
+	write("app.conf", "secret\n", 0o600)
+	write("big", strings.Repeat("x", maxFiles+1), 0o644)
+	head := "project=\"lab\"\n[vm.a]\nimage=\"x\"\n[vm.a.inject]\n"
+	c, err := Parse(head+`files = { "/etc/motd" = "motd", "/etc/app/app.conf" = "app.conf" }`+"\n", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := c.VMs["a"].Inject.FileList
+	if len(got) != 2 || got[0].Path != "/etc/app/app.conf" || got[0].From != filepath.Join(dir, "app.conf") || got[0].Mode != 0o600 ||
+		got[1].Path != "/etc/motd" || got[1].Mode != 0o644 || got[1].Sum == "" || got[0].Sum == got[1].Sum {
+		t.Errorf("files = %+v", got)
+	}
+	for _, c := range []struct{ toml, want string }{
+		{`files = { "etc/motd" = "motd" }`, "a full path in the guest"},
+		{`files = { "/etc/../motd" = "motd" }`, "a full path in the guest"},
+		{`files = { "/etc/my motd" = "motd" }`, "a full path in the guest"},
+		{`files = { "/etc/%h" = "motd" }`, "a full path in the guest"},
+		{`files = { "/" = "motd" }`, "a full path in the guest"},
+		{`files = { "/etc/motd" = "nope" }`, "no such file"},
+		{`files = { "/etc/motd" = "." }`, "not a file"},
+		{`files = { "/etc/big" = "big" }`, "a credential has room for"},
+		{`files = { "/etc/motd" = "motd" }` + "\n[vm.a.inject.credentials]\n\"tmpfiles.extra\" = \"motd\"", "has tmpfiles.extra too"},
+	} {
+		if _, err := Parse(head+c.toml+"\n", dir); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", c.toml, err)
+		}
+	}
+}

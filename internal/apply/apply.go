@@ -7,6 +7,8 @@ package apply
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -714,7 +716,14 @@ func (a *Applier) prepareFiles(r resource.Resource, dir string) error {
 		// No trailing newline: systemd rejects the hostname with one.
 		want[unit.CredHostname] = r.VM.Hostname
 	}
-	for _, name := range []string{unit.CredConsole, unit.CredSysctl, unit.CredSSHKeys, unit.CredHostname} {
+	if len(r.VM.Files) > 0 {
+		lines, err := tmpfilesLines(r.VM.Files)
+		if err != nil {
+			return err
+		}
+		want[unit.CredTmpfiles] = lines
+	}
+	for _, name := range []string{unit.CredConsole, unit.CredSysctl, unit.CredSSHKeys, unit.CredHostname, unit.CredTmpfiles} {
 		path := filepath.Join(creds, name)
 		content, ok := want[name]
 		if !ok {
@@ -728,6 +737,24 @@ func (a *Applier) prepareFiles(r resource.Resource, dir string) error {
 		}
 	}
 	return nil
+}
+
+// tmpfilesLines are systemd-tmpfiles' lines that write each of a VM's
+// inject.files at boot, over what is there, its content in base64: f+~.
+// Each host file is read again here, and must hold what the plan saw.
+func tmpfilesLines(files []resource.File) (string, error) {
+	var b strings.Builder
+	for _, f := range files {
+		data, err := os.ReadFile(f.From)
+		if err != nil {
+			return "", fmt.Errorf("inject.files: %s: %w", f.Path, err)
+		}
+		if sum := sha256.Sum256(data); fmt.Sprintf("%x", sum[:8]) != f.Sum {
+			return "", hint.New(fmt.Sprintf("inject.files: %s: %s changed since the plan was made", f.Path, f.From), "run spawnah up again")
+		}
+		fmt.Fprintf(&b, "f+~ %s %04o root root - %s\n", f.Path, f.Mode, base64.StdEncoding.EncodeToString(data))
+	}
+	return b.String(), nil
 }
 
 // prepareData makes sure the VM's data disk exists at the size the spec

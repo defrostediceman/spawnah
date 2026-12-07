@@ -714,3 +714,21 @@ func TestContainerNetworkDetails(t *testing.T) {
 		t.Error("network hashes do not follow the containers on them")
 	}
 }
+
+// inject.files reach the guest as one credential, written beside the VM's
+// others, and their content is never in the unit.
+func TestInjectFilesUnit(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "motd"), []byte("SECRET"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, err := config.Parse("project = \"lab\"\n[vm.web]\nimage = \"x\"\n[vm.web.inject]\nfiles = { \"/etc/motd\" = \"motd\" }\n", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := resource.FromConfig(c)[0]
+	content := render(r, opts(t)).Content
+	if !strings.Contains(content, "--load-credential="+CredTmpfiles+":") || strings.Contains(content, "SECRET") {
+		t.Errorf("unit:\n%s", content)
+	}
+}

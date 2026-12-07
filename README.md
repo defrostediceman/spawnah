@@ -299,6 +299,7 @@ run VMs.
 | `vm.NAME.inject.credential_env` | none | A table of environment variables for the VM's credential commands. See credentials, below |
 | `vm.NAME.inject.secrets` | none | A table of names and files encrypted with `systemd-creds`, decrypted in memory for the VM's credential commands. See secrets, below |
 | `vm.NAME.inject.credentials` | none | A table of systemd credential names and the host files that hold their values. See credentials, below |
+| `vm.NAME.inject.files` | none | A table of paths in the guest and the host files written there at every boot. See files, below |
 
 ## Networks
 
@@ -614,6 +615,35 @@ every start, such as a token that works once:
   as the VM runs. The command's words are in the VM's unit, and what it prints
   as errors is in the journal, which others on the host can read: keep secrets
   out of both.
+
+## Files
+
+```toml
+[vm.web.inject.files]
+"/etc/motd" = "motd"
+"/etc/app/app.conf" = "~/lab/app.conf"
+```
+
+Each host file is written to its path in the guest at every boot, over what
+is there, with the host file's mode, owned by root; directories on the way
+are made. It is for a few small files a template should not hold, such as
+a VM's own configuration. They go to the guest as the `tmpfiles.extra`
+credential, which its `systemd-tmpfiles` reads at boot, so the image needs
+nothing of spawnah's.
+
+- `up` reads the files, and a change to one restarts the VM at the next
+  `up`, its disk kept. A file changed after the plan and before `up` used
+  it stops `up`: run it again.
+- What they hold is kept beside the VM's other credentials, which only root
+  can read, and is in no unit or plan. The guest has them in
+  `/run/credentials/@system/` as well, for root there.
+- They may be 30 KiB in all. A VM's credentials go to it in its firmware's
+  tables, which hold about 36 KiB of these; past that the guest is given
+  none of its credentials, its SSH keys included. Put what is larger in the
+  image.
+- A path under `/usr` is read-only in a bootc guest and cannot be written.
+- `inject.credentials` cannot have a `tmpfiles.extra` of its own as well:
+  put those lines in a file here, or the files in those lines.
 
 ## Secrets
 

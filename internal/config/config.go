@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"os/user"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -199,7 +200,30 @@ type Inject struct {
 	// for what a command needs in order to make a credential, such as the
 	// token that lets it ask for one.
 	Secrets map[string]string `toml:"secrets"`
+	// Files maps a path in the guest to the host file whose content is
+	// written there at every boot, by the guest's systemd-tmpfiles from the
+	// tmpfiles.extra credential. Load makes the host paths absolute.
+	Files map[string]string `toml:"files"`
+	// FileList is Files as Load read them, in the guest's paths' order.
+	FileList []File `toml:"-"`
 }
+
+// File is one of inject.files: where it goes in the guest, the host file
+// it is from, the mode it is given there, the host file's own, and a sum of
+// its content, which is the VM's to change on.
+type File struct {
+	Path string
+	From string
+	Mode uint32
+	Sum  string
+}
+
+// maxFiles is the most inject.files may hold in all. They reach the guest as
+// one credential, an entry in the firmware's SMBIOS tables, and in base64
+// twice over: tmpfiles' and vmspawn's. An entry has room for 64 KiB, so
+// files of about 36 KiB; past that the guest is given none of its
+// credentials at all, its SSH keys and hostname included. This leaves room.
+const maxFiles = 30 << 10
 
 var (
 	nameRe       = regexp.MustCompile(`^[a-z][a-z0-9-]{0,23}$`)
@@ -678,8 +702,70 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 			errs = append(errs, fmt.Errorf("inject.credential_env: %q: the value contains a control character", name))
 		}
 	}
+	errs = append(errs, v.resolveFiles(baseDir)...)
 	if len(v.Inject.CredentialEnv) > 0 && len(v.Inject.CredentialCommands) == 0 {
 		errs = append(errs, errors.New("inject.credential_env: the VM has no inject.credential_commands to give it to"))
+	}
+	return errs
+}
+
+// tmpfilesCred is the credential inject.files reaches the guest in.
+const tmpfilesCred = "tmpfiles.extra" //nolint:gosec // a credential's name, not a secret
+
+// resolveFiles reads inject.files: each guest path is checked and each host
+// file read for its mode and a sum of what it holds.
+func (v *VM) resolveFiles(baseDir string) []error {
+	if len(v.Inject.Files) == 0 {
+		return nil
+	}
+	var errs []error
+	if _, both := v.Inject.Credentials[tmpfilesCred]; both {
+		errs = append(errs, fmt.Errorf("inject.files: the VM's inject.credentials has %s too, which they reach the guest in: put those lines in a file of inject.files' own, or the files in those lines", tmpfilesCred))
+	}
+	if _, both := v.Inject.CredentialCommands[tmpfilesCred]; both {
+		errs = append(errs, fmt.Errorf("inject.files: the VM's inject.credential_commands has %s too, which they reach the guest in", tmpfilesCred))
+	}
+	total := 0
+	v.Inject.FileList = nil
+	for _, guest := range sortedKeys(v.Inject.Files) {
+		// The path goes on a line of systemd-tmpfiles', which splits at
+		// spaces and expands "%" and "\\".
+		if !strings.HasPrefix(guest, "/") || path.Clean(guest) != guest || guest == "/" ||
+			strings.ContainsFunc(guest, func(r rune) bool { return r <= ' ' || r >= 0x7f || strings.ContainsRune(`"'\%`, r) }) {
+			errs = append(errs, fmt.Errorf("inject.files: %q: a full path in the guest, in plain characters with no spaces, quotes, \"%%\" or \"..\"", guest))
+			continue
+		}
+		from, err := expandHome(v.Inject.Files[guest])
+		if err == nil && !filepath.IsAbs(from) {
+			from = filepath.Join(baseDir, from)
+		}
+		if err == nil {
+			from, err = filepath.Abs(from)
+		}
+		var info os.FileInfo
+		if err == nil {
+			info, err = os.Stat(from)
+		}
+		if err == nil && !info.Mode().IsRegular() {
+			err = fmt.Errorf("%s: not a file", from)
+		}
+		var data []byte
+		if err == nil {
+			data, err = os.ReadFile(from) //nolint:gosec // the spec names the file
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("inject.files: %q: %w", guest, err))
+			continue
+		}
+		total += len(data)
+		sum := sha256.Sum256(data)
+		v.Inject.Files[guest] = from
+		v.Inject.FileList = append(v.Inject.FileList, File{
+			Path: guest, From: from, Mode: uint32(info.Mode().Perm()), Sum: fmt.Sprintf("%x", sum[:8]),
+		})
+	}
+	if total > maxFiles {
+		errs = append(errs, fmt.Errorf("inject.files: %d bytes in all, more than the %d a credential has room for: put what is large in the image, or have the guest fetch it", total, maxFiles))
 	}
 	return errs
 }

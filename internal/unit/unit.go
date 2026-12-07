@@ -326,6 +326,9 @@ const (
 	CredConsole = "systemd.unit-dropin.serial-getty@hvc0.service" //nolint:gosec // a credential's name, not a secret
 	// CredSysctl is read by the guest's systemd-sysctl at boot.
 	CredSysctl = "sysctl.extra" //nolint:gosec // a credential's name, not a secret
+	// CredTmpfiles is read by the guest's systemd-tmpfiles at boot: it
+	// writes inject.files.
+	CredTmpfiles = "tmpfiles.extra" //nolint:gosec // a credential's name, not a secret
 )
 
 // PanicSysctl makes the guest's kernel reboot ten seconds after it panics
@@ -408,6 +411,9 @@ func vmSpawnArgs(v *resource.VM, dir, volume string) []string {
 	}
 	if v.Hostname != "" {
 		args = append(args, "--load-credential="+CredHostname+":"+filepath.Join(creds, CredHostname))
+	}
+	if len(v.Files) > 0 {
+		args = append(args, "--load-credential="+CredTmpfiles+":"+filepath.Join(creds, CredTmpfiles))
 	}
 	// The spec's own credentials are loaded from where they are: vmspawn
 	// reads the file at each start and hands it to QEMU as a file, so the
