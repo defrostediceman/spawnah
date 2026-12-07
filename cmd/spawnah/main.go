@@ -69,6 +69,7 @@ Commands:
   status    Show the spec's resources, their state and addresses
   ps        Show the VMs and containers that are up; with one's name,
             the processes running in it: spawnah ps [VM|CONTAINER]
+  top       The processes running in a VM or container, as ps NAME
   exec      Run a command, or a shell, in a running VM or container:
             spawnah exec [-f FILE] [-u USER] [-it] NAME [COMMAND [ARG...]];
             with --console, attach this terminal to a VM's console, which
@@ -77,7 +78,8 @@ Commands:
             the journal: spawnah logs [--follow] [-n LINES] [--since TIME] NAME
   images    List the disks built from images and kept for making VMs;
             "spawnah images prune" removes those no VM was made from,
-            "spawnah images rm DISK..." the ones named
+            "spawnah images rm DISK..." the ones named; podman's
+            "image ls", "image rm", "rmi" and "image prune -a" do the same
   check     Check that this host has what spawnah needs
   version   Print the version
 
@@ -223,6 +225,15 @@ func run(e env, args []string) int {
 		return cmdCheck(e)
 	case "images":
 		return cmdImages(e, args[1:])
+	case "image", "rmi":
+		// podman's names for the same, for hands used to them.
+		images, err := podmanImages(args)
+		if err != nil {
+			return e.fail(err)
+		}
+		return cmdImages(e, images)
+	case "top":
+		return cmdSpec(e, "top", args[1:])
 	case "internal":
 		return cmdInternal(e, args[1:])
 	case "version", "--version":
@@ -239,9 +250,77 @@ func run(e env, args []string) int {
 // the VMs and containers named.
 func startStop(name string) bool { return name == "start" || name == "stop" || name == "restart" }
 
+// podmanImages turns podman's image commands, "image ls|list|rm|prune" and
+// "rmi", into the arguments spawnah images takes. Nothing it does not know is
+// passed on: a word after ls is not a command of its own, and a flag is not
+// a name to remove.
+func podmanImages(args []string) ([]string, error) {
+	const names = "name them as spawnah image ls lists them, or by the start of the name"
+	remove := func(cmd string, rest []string) ([]string, error) {
+		if len(rest) == 0 {
+			return nil, hint.New(cmd+" needs the disks or unpacked images to remove", names)
+		}
+		for _, a := range rest {
+			if a == "-f" || a == "--force" {
+				// podman's removes one that is in use, and what uses it.
+				return nil, hint.New(cmd+" "+a+": spawnah never removes a disk or image in use", "drop %s; spawnah image ls shows what uses each", a)
+			}
+			if strings.HasPrefix(a, "-") {
+				return nil, hint.New(fmt.Sprintf("%s: unexpected flag %q", cmd, a), names)
+			}
+		}
+		return append([]string{"rm"}, rest...), nil
+	}
+	if args[0] == "rmi" {
+		return remove("rmi", args[1:])
+	}
+	const commands = "spawnah image ls, spawnah image rm DISK..., or spawnah image prune -a"
+	if len(args) == 1 {
+		return nil, hint.New("image needs a command", commands)
+	}
+	switch sub, rest := args[1], args[2:]; sub {
+	case "ls", "list":
+		for _, a := range rest {
+			// Every one is listed already.
+			if a != "-a" && a != "--all" {
+				return nil, hint.New(fmt.Sprintf("image %s: unexpected argument %q", sub, a), "spawnah image ls lists every cached disk and unpacked image; it takes nothing else")
+			}
+		}
+		return nil, nil
+	case "rm":
+		return remove("image rm", rest)
+	case "prune":
+		// podman's plain prune removes only the images nothing is built on,
+		// and asks first; with -a, every one no container uses. spawnah's
+		// is always the latter and never asks, so it is asked for with -a.
+		all := false
+		for _, a := range rest {
+			switch a {
+			case "-a", "--all", "-af", "-fa":
+				all = true
+			case "-f", "--force":
+			default:
+				return nil, hint.New(fmt.Sprintf("image prune: unexpected argument %q", a), "spawnah image prune -a removes every disk and unpacked image nothing uses; it takes nothing else")
+			}
+		}
+		if !all {
+			return nil, hint.New("image prune removes every cached disk and unpacked image nothing uses, without asking",
+				"say so with: spawnah image prune -a; spawnah image ls shows what each is used by")
+		}
+		return []string{"prune"}, nil
+	}
+	return nil, hint.New(fmt.Sprintf("unknown image command %q", args[1]), commands)
+}
+
 // cmdSpec runs the commands that work from a spec file.
 func cmdSpec(e env, name string, args []string) int {
-	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	// top is podman's name for ps with a name: the processes in one.
+	// Messages name the command as it was typed.
+	top, typed := name == "top", name
+	if top {
+		name = "ps"
+	}
+	fs := flag.NewFlagSet(typed, flag.ContinueOnError)
 	fs.SetOutput(e.stderr)
 	file := fs.String("f", defaultSpec, "spec file")
 	fs.BoolVar(&e.verbose, "v", false, "show the output of a command that failed")
@@ -305,6 +384,10 @@ func cmdSpec(e env, name string, args []string) int {
 		if fs.NArg() == 0 {
 			return e.fail(hint.New(name+" takes the VMs and containers to "+name, "usage: spawnah %s [-f FILE] NAME...; spawnah up or down for all of them", name))
 		}
+	} else if top {
+		if fs.NArg() != 1 {
+			return e.fail(hint.New("top takes one VM or container name", "usage: spawnah top [-f FILE] [--json] VM|CONTAINER, flags before the name; spawnah ps lists them"))
+		}
 	} else if name == "ps" {
 		if fs.NArg() > 1 {
 			return e.fail(hint.New(fmt.Sprintf("ps: unexpected argument %q", fs.Arg(1)), psUsage))
@@ -315,7 +398,7 @@ func cmdSpec(e env, name string, args []string) int {
 	// logs is the journal's to allow: root, or a member of systemd-journal
 	// or wheel.
 	if name != "plan" && name != "status" && name != "logs" && (name != "ps" || fs.NArg() == 1) && !e.root {
-		return e.fail(hint.New(name+" must be run as root", "run it with sudo"))
+		return e.fail(hint.New(typed+" must be run as root", "run it with sudo"))
 	}
 
 	// SIGHUP too: a terminal that goes away must not leave what a command
