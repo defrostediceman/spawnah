@@ -27,7 +27,6 @@ func TestLogs(t *testing.T) {
 		got = nil
 		return run(f.env, append([]string{"logs", "-f", f.specPath}, args...)), f.out.String()
 	}
-	// Not root: the journal decides.
 	for _, c := range []struct {
 		args []string
 		want string

@@ -17,7 +17,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// dhcpServer answers DHCP on one bridge from a Pool.
 type dhcpServer struct {
 	pool *Pool
 	mask net.IPMask
@@ -25,10 +24,7 @@ type dhcpServer struct {
 	router bool
 	dns    []net.IP
 	logf   func(format string, args ...any)
-	// busy bounds the requests handled at once. One that arrives when it is
-	// full is dropped, and the client asks again: a guest flooding the
-	// server cannot make it queue work without limit.
-	busy chan struct{}
+	busy   chan struct{}
 	// granted, when set, is called once a client has been given an address
 	// and before it is told so.
 	granted func()
@@ -48,18 +44,13 @@ func newDHCPServer(pool *Pool, out bool, logf func(string, ...any)) *dhcpServer 
 	return s
 }
 
-// dhcpConn reads and writes DHCP as raw frames on the bridge.
-//
-// A packet socket sees frames before the host's packet filter does, so a host
-// firewall that drops DHCP on an interface it does not know (firewalld's
-// default zone does) cannot starve the guests of addresses, and spawnah needs
-// no arrangement with it. Requests are read whatever address they were sent
-// to; replies leave from the gateway address.
+// dhcpConn uses a packet socket, which sees frames before the host firewall:
+// one that drops DHCP cannot starve the guests.
 type dhcpConn struct {
 	net.PacketConn // reads
 	out            net.PacketConn
 	// held keeps UDP port 67 bound on the gateway so the kernel does not
-	// answer a unicast renewal with "port unreachable". Nothing reads it.
+	// answer a unicast renewal with "port unreachable".
 	held *net.UDPConn
 }
 
@@ -91,9 +82,6 @@ func newDHCPConn(bridge string, gateway net.IP) (*dhcpConn, error) {
 	}, nil
 }
 
-// serve answers DHCP on the bridge until the returned server is closed.
-// stopped receives the reason serving ended, which it does on its own if the
-// socket fails, when the bridge is taken away for instance.
 func (s *dhcpServer) serve(bridge string) (srv *server4.Server, stopped <-chan error, err error) {
 	conn, err := newDHCPConn(bridge, net.IP(s.pool.Gateway().AsSlice()))
 	if err != nil {
@@ -128,13 +116,11 @@ func (s *dhcpServer) handle(conn net.PacketConn, _ net.Addr, req *dhcpv4.DHCPv4)
 	}
 }
 
-// reply builds the answer to req, or nil when there is nothing to say.
 func (s *dhcpServer) reply(req *dhcpv4.DHCPv4) *dhcpv4.DHCPv4 {
 	if req.OpCode != dhcpv4.OpcodeBootRequest || len(req.ClientHWAddr) == 0 {
 		return nil
 	}
 	gateway := net.IP(s.pool.Gateway().AsSlice())
-	// The client picked another server's offer.
 	if id := req.ServerIdentifier(); id != nil && !id.Equal(gateway) {
 		return nil
 	}
@@ -208,9 +194,8 @@ func (s *dhcpServer) build(req *dhcpv4.DHCPv4, kind dhcpv4.MessageType, ip netip
 	return resp
 }
 
-// hostResolvers returns the DNS servers this host uses, for guests to use
-// too. systemd-resolved's stub (127.0.0.53) is no use to a guest, so its list
-// of upstream servers is read first.
+// hostResolvers prefers resolved's upstream list: its stub at 127.0.0.53 is
+// useless to a guest.
 func hostResolvers() []net.IP {
 	for _, path := range []string{"/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"} {
 		if ips := resolversIn(path); len(ips) > 0 {

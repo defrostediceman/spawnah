@@ -15,8 +15,6 @@ import (
 	"github.com/defrostediceman/spawnah/internal/hint"
 )
 
-// fakeUnpack answers as podman and tar would for an image whose digest is
-// digest, writing a file where tar would unpack.
 type fakeUnpack struct {
 	digest  string
 	calls   []string
@@ -72,7 +70,6 @@ func TestTreeUnpacksOnceAndCaches(t *testing.T) {
 		}
 	}
 
-	// The same digest again is the same tree, and nothing is unpacked.
 	n := len(p.calls)
 	again, err := b.Tree(context.Background(), "docker.io/library/caddy:2", false)
 	if err != nil || again.Name != tree.Name || !slices.Equal(again.Config.Cmd, tree.Config.Cmd) {
@@ -86,7 +83,6 @@ func TestTreeUnpacksOnceAndCaches(t *testing.T) {
 		t.Errorf("trees = %+v, %v", trees, err)
 	}
 
-	// A new digest is a tree of its own.
 	p.digest = "sha256:" + strings.Repeat("b", 64)
 	other, err := b.Tree(context.Background(), "docker.io/library/caddy:2", false)
 	if err != nil || other.Name == tree.Name {
@@ -128,8 +124,7 @@ func TestTreeFailedUnpackLeavesNothing(t *testing.T) {
 }
 
 // One built on this host is never pulled, even when the plan asked what it
-// is now: podman would look for a registry at localhost. One root's podman
-// does not have is said how to build.
+// is now: podman would look for a registry at localhost.
 func TestLocalImageIsNotPulled(t *testing.T) {
 	p := &fakeUnpack{digest: "sha256:" + strings.Repeat("c", 64)}
 	cache := filepath.Join(t.TempDir(), "images")

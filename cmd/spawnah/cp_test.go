@@ -77,7 +77,6 @@ func TestCp(t *testing.T) {
 		return string(data)
 	}
 
-	// In: a file into a directory, as a new name, and a directory.
 	for _, c := range [][2]string{
 		{filepath.Join(hostDir, "notes.txt"), "web:/tmp"},
 		{filepath.Join(hostDir, "notes.txt"), "web:/tmp/renamed.txt"},
@@ -105,8 +104,6 @@ func TestCp(t *testing.T) {
 		t.Errorf("mode or owner: %v %v", fi, err)
 	}
 
-	// Out: a file, a link the container followed in it, and a directory
-	// with its links as links.
 	for _, c := range [][2]string{
 		{"web:/etc/hostname", hostDir},
 		{"web:/tmp/hn", filepath.Join(hostDir, "hn")},
@@ -127,7 +124,6 @@ func TestCp(t *testing.T) {
 	if code, out := cp("web:/tmp/hn", hostDir+"/"); code != exitOK || read(filepath.Join(hostDir, "hn")) != "web\n" {
 		t.Errorf("by the name given: code %d\n%s", code, out)
 	}
-	// What a directory holds, with SRC/.
 	if code, out := cp("web:/srv/site/.", filepath.Join(hostDir, "contents")); code != exitOK || read(filepath.Join(hostDir, "contents/index.html")) != "hi" {
 		t.Errorf("contents: code %d\n%s", code, out)
 	}

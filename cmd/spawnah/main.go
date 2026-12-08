@@ -46,7 +46,6 @@ var (
 
 const defaultSpec = "spawnah.toml"
 
-// Exit codes. plan uses exitChanges to say the host differs from the spec.
 const (
 	exitOK      = 0
 	exitError   = 1
@@ -104,81 +103,54 @@ Flags:
   -v        Show the output of a command that failed
 `
 
-// state is what spawnah needs to ask of systemd beyond changing it.
 type state interface {
 	apply.Systemd
-	// State is the unit's ActiveState, such as "active", "inactive" or "failed".
 	State(ctx context.Context, unit string) string
-	// Disabled is whether the unit has been kept from starting at boot.
 	Disabled(ctx context.Context, unit string) bool
-	// Health is how often systemd has restarted the unit since it was last
-	// started by `up` or by hand (-1 if it does not say), and the
-	// credential commands whose last run failed.
+	// Health is how often systemd has restarted the unit (-1 if unknown), and
+	// the credential commands whose last run failed.
 	Health(ctx context.Context, unit string) (restarts int, failed []credFailure)
 }
 
 type env struct {
 	stdin          io.Reader
 	stdout, stderr io.Writer
-	// json has plan and status print JSON.
-	json bool
-	// replace names the VMs whose disks plan and up build again.
-	replace []string
+	json           bool
+	replace        []string
 	// selector, each key=value, limits a command to the VMs with all of
 	// those labels.
 	selector []string
-	// unitDir is where spawnah's systemd units live.
-	unitDir string
+	unitDir  string
 	// dataRoot is put before the paths of VMs' files; empty outside tests.
 	dataRoot string
 	// leaveStopped has a refresh leave stopped the VMs down or stop stopped.
 	leaveStopped bool
-	// cacheDir holds the base disks VMs' own are copied from.
-	cacheDir string
+	cacheDir     string
 	// lockDir is where a project is locked against two commands changing
 	// it at once; empty for no locking.
 	lockDir string
 	// tmpDir is where a decrypted login file is kept for the length of a
-	// command: in memory. authPlain is that file, when there is one.
-	tmpDir    string
-	authPlain string
-	systemd   state
-	run       image.Runner
-	// bin is the path units use to call back into spawnah. checkBin, when
-	// set, says whether units may safely be pointed at it.
-	bin      string
-	checkBin func(path string) error
-	// digest, when set, asks the registry what an image's name stands for
-	// now.
-	digest func(ctx context.Context, image, authFile string) (string, error)
-	root   bool
-	// proc is where the processes are, /proc outside tests.
-	proc string
-	// cgroup is where the control groups are, /sys/fs/cgroup outside tests.
-	cgroup string
-	// interact runs a command for the one at this terminal, in the
-	// environment given and connected as mode says, and returns its exit
-	// status.
-	interact func(args, environ []string, mode console.Mode) (int, error)
-	// journal runs journalctl for logs: see runJournal.
-	journal func(ctx context.Context, args []string, stdout, stderr io.Writer) (int, error)
-	// onConsole types a command at a VM's console: see console.RunOnConsole.
-	onConsole func(ctx context.Context, socket, command string, out io.Writer) (int, error)
-	// running has status show only the VMs and containers that are up: ps.
-	running bool
-	// statsEvery is how often stats refreshes, 2s if unset; statsRounds,
-	// for tests, how many times before it ends.
-	statsEvery  time.Duration
-	statsRounds int
-	// stdoutTerminal is whether standard output is a terminal, which
-	// stats redraws in place.
+	// command: in memory.
+	tmpDir         string
+	authPlain      string
+	systemd        state
+	run            image.Runner
+	bin            string
+	checkBin       func(path string) error
+	digest         func(ctx context.Context, image, authFile string) (string, error)
+	root           bool
+	proc           string
+	cgroup         string
+	interact       func(args, environ []string, mode console.Mode) (int, error)
+	journal        func(ctx context.Context, args []string, stdout, stderr io.Writer) (int, error)
+	onConsole      func(ctx context.Context, socket, command string, out io.Writer) (int, error)
+	running        bool
+	statsEvery     time.Duration
+	statsRounds    int
 	stdoutTerminal bool
-	// verbose adds a failed command's own output to the error.
-	verbose bool
+	verbose        bool
 }
 
-// fail prints an error as one line for the cause and one for what to do
-// about it. A failed command's own output is shown only when asked for.
 func (e env) fail(err error) int {
 	fmt.Fprintf(e.stderr, "spawnah: %v\n", err)
 	h := hint.Of(err)
@@ -243,7 +215,6 @@ func run(e env, args []string) int {
 	case "images":
 		return cmdImages(e, args[1:])
 	case "image", "rmi":
-		// podman's names for the same, for hands used to them.
 		images, err := podmanImages(args)
 		if err != nil {
 			return e.fail(err)
@@ -263,14 +234,10 @@ func run(e env, args []string) int {
 	return e.fail(hint.New(fmt.Sprintf("unknown command %q", args[0]), "spawnah help lists the commands"))
 }
 
-// startStop is whether name is one of the commands that start or stop
-// the VMs and containers named.
 func startStop(name string) bool { return name == "start" || name == "stop" || name == "restart" }
 
 // podmanImages turns podman's image commands, "image ls|list|rm|prune" and
-// "rmi", into the arguments spawnah images takes. Nothing it does not know is
-// passed on: a word after ls is not a command of its own, and a flag is not
-// a name to remove.
+// "rmi", into the arguments spawnah images takes.
 func podmanImages(args []string) ([]string, error) {
 	const names = "name them as spawnah image ls lists them, or by the start of the name"
 	remove := func(cmd string, rest []string) ([]string, error) {
@@ -298,7 +265,6 @@ func podmanImages(args []string) ([]string, error) {
 	switch sub, rest := args[1], args[2:]; sub {
 	case "ls", "list":
 		for _, a := range rest {
-			// Every one is listed already.
 			if a != "-a" && a != "--all" {
 				return nil, hint.New(fmt.Sprintf("image %s: unexpected argument %q", sub, a), "spawnah image ls lists every cached disk and unpacked image; it takes nothing else")
 			}
@@ -308,8 +274,7 @@ func podmanImages(args []string) ([]string, error) {
 		return remove("image rm", rest)
 	case "prune":
 		// podman's plain prune removes only the images nothing is built on,
-		// and asks first; with -a, every one no container uses. spawnah's
-		// is always the latter and never asks, so it is asked for with -a.
+		// and asks first; with -a, every one no container uses.
 		all := false
 		for _, a := range rest {
 			switch a {
@@ -329,10 +294,7 @@ func podmanImages(args []string) ([]string, error) {
 	return nil, hint.New(fmt.Sprintf("unknown image command %q", args[1]), commands)
 }
 
-// cmdSpec runs the commands that work from a spec file.
 func cmdSpec(e env, name string, args []string) int {
-	// top is podman's name for ps with a name: the processes in one.
-	// Messages name the command as it was typed.
 	top, typed := name == "top", name
 	if top {
 		name = "ps"
@@ -422,7 +384,6 @@ func cmdSpec(e env, name string, args []string) int {
 			return e.fail(hint.New("inspect takes the VMs, containers or networks to show", inspectUsage))
 		}
 	} else if name == "stats" {
-		// Any number of names, or none for all that are up.
 	} else if name == "ps" {
 		if fs.NArg() > 1 {
 			return e.fail(hint.New(fmt.Sprintf("ps: unexpected argument %q", fs.Arg(1)), psUsage))
@@ -460,8 +421,6 @@ func cmdSpec(e env, name string, args []string) int {
 			defer cleanup()
 			e.authPlain = plain
 		case name == "plan":
-			// A plan can still be made without it; it says what it could
-			// not check.
 			e.digest = func(context.Context, string, string) (string, error) {
 				return "", fmt.Errorf("auth_file %s could not be decrypted: %w", cfg.AuthFile, err)
 			}
@@ -476,7 +435,6 @@ func cmdSpec(e env, name string, args []string) int {
 		return e.fail(err)
 	}
 	if name == "console" {
-		// What exec --console now does.
 		fmt.Fprintf(e.stderr, "spawnah: console is now: spawnah exec --console %s\n", fs.Arg(0))
 		if _, ok := cfg.VMs[fs.Arg(0)]; !ok {
 			return e.fail(hint.New(fmt.Sprintf("no VM %q in the spec", fs.Arg(0)), "the spec's VMs are: %s", strings.Join(vmNames(cfg), ", ")))
@@ -537,9 +495,6 @@ func cmdSpec(e env, name string, args []string) int {
 		}
 		return code
 	}
-	// One command at a time changes a project. Two would each act on a plan
-	// the other has since made untrue: a refresh that took minutes to build
-	// a disk would write a unit from the spec as it was before an `up`.
 	if (name == "up" || name == "refresh" || name == "down" || name == "destroy" || startStop(name)) && e.lockDir != "" {
 		unlock, err := lockProject(e.lockDir, cfg.Project)
 		if errors.Is(err, image.ErrBusy) {
@@ -571,11 +526,8 @@ func cmdSpec(e env, name string, args []string) int {
 	return code
 }
 
-// diskFormat is the format of a disk file to be copied, raw or qcow2, as
-// qemu-img sees it. A qcow2 file that reads another file, a backing file or
-// an external data file, is refused: copying it as root would put that
-// other file in the VM's disk, whatever it is, and a guest can write such a
-// header into a raw disk of its own.
+// diskFormat refuses a qcow2 with a backing or external data file: copied as
+// root, that other file would end up in the VM's disk.
 func diskFormat(ctx context.Context, run image.Runner, path string) (string, error) {
 	out, err := run(ctx, "qemu-img", "info", "--output=json", path)
 	if err != nil {
@@ -605,7 +557,6 @@ func diskFormat(ctx context.Context, run image.Runner, path string) (string, err
 	return info.Format, nil
 }
 
-// names is a flag that may be given more than once, each time with one name.
 type names []string
 
 func (n *names) String() string { return strings.Join(*n, ",") }
@@ -645,10 +596,6 @@ func (e env) diff(cfg *config.Config, desired []resource.Resource, existing []ho
 			have = append(have, x)
 		}
 	}
-	// Nothing outside what is picked is deleted, since nothing outside it is
-	// planned for. A network is made or started for the VMs and containers
-	// on it, but not changed: a change restarts every one on it, picked or
-	// not.
 	for _, a := range plan.DiffReplacing(want, have, e.replace) {
 		if a.Kind() == resource.KindNetwork && a.Op != plan.Create && a.Op != plan.Start {
 			fmt.Fprintf(e.stderr, "note: %s is left as it is with -l: changing it restarts the VMs and containers on it; run without -l for it\n", a.ID())
@@ -660,9 +607,8 @@ func (e env) diff(cfg *config.Config, desired []resource.Resource, existing []ho
 	return actions, held, nil
 }
 
-// checkSelector refuses a -l that is not key=value, or that picks out no VM
-// of the spec: a typo would otherwise plan nothing and look like a host that
-// matches.
+// checkSelector refuses a malformed -l, or one that picks out nothing: a typo
+// would otherwise look like a matching host.
 func (e env) checkSelector(cfg *config.Config) error {
 	if len(e.selector) == 0 {
 		return nil
@@ -686,9 +632,6 @@ func (e env) checkSelector(cfg *config.Config) error {
 		"labels are under vm.NAME.labels and container.NAME.labels in the spec")
 }
 
-// picked reports whether -l, if given, picks out a resource: a VM with all
-// its labels, or a network such a VM is on. A VM the spec no longer has is
-// never picked.
 func (e env) picked(cfg *config.Config, kind resource.Kind, name string) bool {
 	if len(e.selector) == 0 {
 		return true
@@ -715,8 +658,6 @@ func (e env) picked(cfg *config.Config, kind resource.Kind, name string) bool {
 	return false
 }
 
-// pickedVMs is what exists of the VMs that -l picks out, or everything that
-// exists without it.
 func (e env) pickedVMs(cfg *config.Config, existing []host.Existing) []host.Existing {
 	if len(e.selector) == 0 {
 		return existing
@@ -730,7 +671,6 @@ func (e env) pickedVMs(cfg *config.Config, existing []host.Existing) []host.Exis
 	return out
 }
 
-// discover returns the project's resources on this host with their run state.
 func discover(ctx context.Context, e env, project string) ([]host.Existing, error) {
 	existing, err := host.Discover(e.unitDir, project)
 	if err != nil {
@@ -751,14 +691,8 @@ func lookUp(ctx context.Context, image, authFile string) (string, error) {
 	return registry.Digest(ctx, http.DefaultClient, image, authFile)
 }
 
-// resolved is the spec's resources with each VM's and container's image
-// looked up, so the
-// plan can tell a tag that has moved. An image that cannot be looked up is
-// said so and planned as if it had not moved: `up` works without a network,
-// and a registry's bad day must not stop a plan.
-//
-// Only the images of the kinds named are looked up: `refresh` acts on VMs
-// alone, and a container's registry being down is nothing for it to report.
+// resolved is the spec's resources with each image looked up, so the plan can
+// tell a tag has moved.
 func (e env) resolved(ctx context.Context, cfg *config.Config, kinds ...resource.Kind) (desired []resource.Resource, unchecked int) {
 	desired = resource.FromConfig(cfg)
 	if e.digest == nil {
@@ -770,10 +704,6 @@ func (e env) resolved(ctx context.Context, cfg *config.Config, kinds ...resource
 	defer cancel()
 	digests := map[string]string{}
 	for i := range desired {
-		// A name with a digest in it cannot come to mean something else. One
-		// under "localhost/", where podman keeps images built on this host,
-		// is asked of root's podman: building it again gives it a new
-		// digest, as a registry's tag that moved.
 		var ref string
 		switch {
 		case !slices.Contains(kinds, desired[i].Kind):
@@ -790,7 +720,6 @@ func (e env) resolved(ctx context.Context, cfg *config.Config, kinds ...resource
 			var err error
 			switch {
 			case image.IsLocal(ref) && !e.root:
-				// Another user's podman has images of its own, not root's.
 				err = errors.New("only root's podman has the images spawnah builds from; run it with sudo")
 			case image.IsLocal(ref):
 				digest, err = image.LocalDigest(ctx, e.run, ref)
@@ -857,8 +786,6 @@ func (e env) applier(cfg *config.Config) *apply.Applier {
 			if err == nil {
 				return nil
 			}
-			// The same test as for spawnah's own binary, with the advice
-			// that fits a program of the operator's.
 			return hint.New(err.Error(), "make the program and every directory above it root's own, and writable by nobody else")
 		},
 		Decrypts: func(ctx context.Context, name, path string) error {
@@ -891,12 +818,8 @@ func cmdPlan(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 	return exitOK, nil
 }
 
-// builtHere fills in what a VM's disk or a container's unpacked image was
-// made from, where its unit has none on record but it was made from an image
-// built on this host: the cache's note of it says, as podman had it then,
-// which is what is asked of podman now. Such a unit was written before
-// spawnah checked these images; with this, a rebuild since is seen, and one
-// that is not costs nothing. Only root can read the cache.
+// builtHere fills in the digest of a local image a unit has none recorded for,
+// from the cache's note.
 func (e env) builtHere(cfg *config.Config, existing []host.Existing) {
 	var disks []image.Cached
 	var trees []image.Tree
@@ -932,11 +855,9 @@ func (e env) builtHere(cfg *config.Config, existing []host.Existing) {
 	}
 }
 
-// noteUnrecorded says which VMs a moved tag would not be seen for: a disk
-// built while the image could not be looked up has nothing on record to
-// compare with what the registry says now. Recording what podman had then
-// would not do: it can differ from the registry's for the same image, and a
-// difference reads as a move, which rebuilds the disk.
+// noteUnrecorded names the VMs whose disks have no image digest on record, for
+// which a moved tag cannot be seen. Only the registry's digest is recorded:
+// podman's can differ, through a lagging mirror, and would read as a move.
 func (e env) noteUnrecorded(desired []resource.Resource, existing []host.Existing) {
 	for _, d := range desired {
 		if d.Kind != resource.KindVM || d.ImageDigest == "" {
@@ -952,27 +873,22 @@ func (e env) noteUnrecorded(desired []resource.Resource, existing []host.Existin
 	}
 }
 
-// render prints a plan. One with nothing in it only says the host matches
-// the spec if every image could be looked up: otherwise that is not known.
 func (e env) render(actions []plan.Action, unchecked, held int) {
 	if e.json {
 		type action struct {
-			ID      string   `json:"id"`
-			Kind    string   `json:"kind"`
-			Name    string   `json:"name"`
-			Op      string   `json:"op"`
-			Changes []string `json:"changes,omitempty"`
-			// LosesData: the action rebuilds or removes a VM's disk.
-			LosesData bool `json:"loses_data"`
+			ID        string   `json:"id"`
+			Kind      string   `json:"kind"`
+			Name      string   `json:"name"`
+			Op        string   `json:"op"`
+			Changes   []string `json:"changes,omitempty"`
+			LosesData bool     `json:"loses_data"`
 		}
 		out := struct {
 			Actions []action `json:"actions"`
 			// Unchecked counts the images that could not be looked up: with
 			// any, no actions does not mean the host matches the spec.
 			Unchecked int `json:"unchecked_images"`
-			// HeldBack counts the changes -l left out: with any, no actions
-			// does not mean the host matches the spec either.
-			HeldBack int `json:"held_back,omitempty"`
+			HeldBack  int `json:"held_back,omitempty"`
 		}{Actions: []action{}, Unchecked: unchecked, HeldBack: held}
 		for _, a := range actions {
 			name := ""
@@ -997,12 +913,6 @@ func (e env) render(actions []plan.Action, unchecked, held int) {
 	plan.Render(e.stdout, actions)
 }
 
-// dropSuperseded removes the cached disks named, where no VM on the host is
-// on record as copied from one any more. A VM that has moved to a new image
-// has no use for the disk of the old, and with a tag that moves often and a
-// timer that follows it, the old ones would otherwise pile up without end.
-// It is done only if the cache can be had alone, and never fails a command
-// that has otherwise worked: `spawnah images prune` removes what is left.
 func (e env) dropSuperseded(names []string) {
 	if e.cacheDir == "" || len(names) == 0 {
 		return
@@ -1040,11 +950,6 @@ func (e env) dropSuperseded(names []string) {
 	}
 }
 
-// superseded names the cached disks that the VMs of these actions were
-// copied from before a new one took their place, and the unpacked images
-// the containers of these actions, changed or removed, ran from. Any that a
-// container still runs from is kept: after a change not to the image, the
-// container itself.
 func superseded(actions []plan.Action) []string {
 	var names []string
 	for _, a := range actions {
@@ -1058,8 +963,7 @@ func superseded(actions []plan.Action) []string {
 }
 
 // cmdRefresh applies the part of a plan that can be left to a timer: new
-// disks for ephemeral VMs whose image has moved. It stops nothing and loses
-// nothing, so it asks nothing; everything else in the plan is `up`'s.
+// disks for ephemeral VMs whose image has moved.
 func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error) {
 	e.leaveStopped = true
 	existing, err := discover(ctx, e, cfg.Project)
@@ -1082,7 +986,6 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 		}
 	}
 	if len(actions) > 0 {
-		// The units are written again, with this binary in them.
 		if e.checkBin != nil {
 			if err := e.checkBin(e.bin); err != nil {
 				return exitError, err
@@ -1099,9 +1002,8 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 	if rest > 0 {
 		fmt.Fprintf(e.stdout, "%d other change(s) are left for spawnah up; spawnah plan shows them.\n", rest)
 	}
-	// Looking images up is all this command is for: one that could not be
-	// is a failure, or a timer would go on reporting success for ever with
-	// a registry it cannot reach.
+	// A refresh that could not look images up has failed, or a timer would
+	// report success for ever.
 	if unchecked > 0 {
 		return exitError, hint.New(fmt.Sprintf("%d image(s) could not be looked up, so their VMs were not checked", unchecked),
 			"the notes above say why")
@@ -1157,7 +1059,6 @@ func cmdDown(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 	if err != nil {
 		return exitError, err
 	}
-	// With -l only the VMs picked out are stopped, and no network.
 	if err := e.applier(cfg).Down(ctx, e.pickedVMs(cfg, existing)); err != nil {
 		return exitError, err
 	}
@@ -1194,7 +1095,6 @@ func cmdDestroy(ctx context.Context, e env, cfg *config.Config, yes bool) (int, 
 var errNotConfirmed = hint.New("nothing was changed: this plan destroys data and was not confirmed",
 	"answer \"yes\" at the question, or pass -y to skip it")
 
-// confirm asks before a plan that destroys data, unless -y was given.
 func confirm(e env, actions []plan.Action, yes bool) bool {
 	var losing []string
 	for _, a := range actions {
@@ -1262,15 +1162,11 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 	return exitOK, nil
 }
 
-// statusRows is what status shows of each of the spec's resources that -l
-// picks out: its state, address and notes.
 func (e env) statusRows(ctx context.Context, cfg *config.Config) []statusRow {
 	rows := []statusRow{}
 	// A running VM has the MAC its unit was installed with, which is not
 	// the spec's if that was edited since.
 	installed := map[string]string{}
-	// Its credential commands are likewise the ones its unit has, in the
-	// order the unit has them.
 	commands := map[string][]string{}
 	if existing, err := host.Discover(e.unitDir, cfg.Project); err == nil {
 		for _, x := range existing {
@@ -1311,11 +1207,6 @@ func (e env) statusRows(ctx context.Context, cfg *config.Config) []statusRow {
 				said = append(said, fmt.Sprintf("%s: the command for credential %s failed (%s) at %s; see why with: journalctl -e -u %s",
 					r.ID(), name, f.how, f.when, r.UnitName()))
 			}
-			// The VM's own note says more: since when it has been in
-			// trouble, and what last went wrong, at any point in its loop
-			// of tries. It is root's to read; another user gets what
-			// systemd says, above. A note is only news while the VM is
-			// down and still being tried.
 			if t, ok := readTrouble(resource.TroubleFile(r.Project, r.Name)); ok && r.Kind == resource.KindVM &&
 				!t.Since.IsZero() && st != "inactive" &&
 				// A VM held to its guest's report is in trouble while it
@@ -1329,13 +1220,12 @@ func (e env) statusRows(ctx context.Context, cfg *config.Config) []statusRow {
 					r.ID(), t.Since.Local().Format("2006-01-02 15:04:05"), t.Error, again)}
 			}
 			// systemd forgets its outcomes when it reloads its units, which
-			// any `up` makes it do. A unit that is down still gets a pointer.
+			// any `up` makes it do.
 			switch {
 			case len(said) > 0:
 			case st == "failed":
 				said = []string{fmt.Sprintf("%s is not up; see why with: journalctl -e -u %s", r.ID(), r.UnitName())}
 			case st == "activating":
-				// Most often a VM between two runs, or one still starting.
 				said = []string{fmt.Sprintf("%s is starting, or between a stop and its next start; if it stays so, see why with: journalctl -e -u %s", r.ID(), r.UnitName())}
 			}
 			row.Notes = said
@@ -1348,13 +1238,10 @@ func (e env) statusRows(ctx context.Context, cfg *config.Config) []statusRow {
 		case r.Kind == resource.KindNetwork:
 			row.Subnet = r.Network.Subnet.String()
 		case r.Kind == resource.KindContainer && len(r.Container.NICs) == 0:
-			// On the host's network the host's address is its own; on one
-			// of the host's it has the one it was given.
 			if hl := r.Container.HostLink; hl != nil {
 				row.Address, _, _ = strings.Cut(hl.Address, "/")
 			}
 		case r.Kind == resource.KindContainer:
-			// The first interface's, which it was given before it started.
 			nic := r.Container.NICs[0]
 			row.MAC = nic.MAC
 			if st == "active" {
@@ -1365,8 +1252,6 @@ func (e env) statusRows(ctx context.Context, cfg *config.Config) []statusRow {
 			row.Address = leasedAddress(r.Project, r.VM.Network, installed[r.Name])
 			row.awaited = row.Address == ""
 		case r.VM.HostBridge != "":
-			// Its address comes from the host's network; the MAC is what
-			// a reservation there is made for.
 			row.MAC = r.VM.MAC
 		}
 		rows = append(rows, row)
@@ -1374,30 +1259,19 @@ func (e env) statusRows(ctx context.Context, cfg *config.Config) []statusRow {
 	return rows
 }
 
-// statusRow is what `status` knows of one resource. With --json it is
-// printed as it is; the names are part of spawnah's interface.
 type statusRow struct {
-	ID   string `json:"id"`
-	Kind string `json:"kind"`
-	Name string `json:"name"`
-	// State is systemd's word for the unit, or "absent" for a resource the
-	// host does not have.
-	State string `json:"state"`
-	// Restarts is left out when systemd could not be asked.
-	Restarts *int `json:"restarts,omitempty"`
-	// Address is the VM's or container's lease on one of the spec's
-	// networks.
-	Address string `json:"address,omitempty"`
-	MAC     string `json:"mac,omitempty"`
-	// Subnet is a network's.
-	Subnet string   `json:"subnet,omitempty"`
-	Notes  []string `json:"notes,omitempty"`
-	// awaited: the VM is up on a network of the spec's and has no lease yet.
-	awaited bool
+	ID       string   `json:"id"`
+	Kind     string   `json:"kind"`
+	Name     string   `json:"name"`
+	State    string   `json:"state"`
+	Restarts *int     `json:"restarts,omitempty"`
+	Address  string   `json:"address,omitempty"`
+	MAC      string   `json:"mac,omitempty"`
+	Subnet   string   `json:"subnet,omitempty"`
+	Notes    []string `json:"notes,omitempty"`
+	awaited  bool
 }
 
-// kindWord is a resource's kind as the spec and the plan write it, "vm" or
-// "network": the first part of its ID.
 func kindWord(id string) string {
 	kind, _, _ := strings.Cut(id, ".")
 	return kind
@@ -1410,8 +1284,7 @@ func writeJSON(w io.Writer, v any) error {
 }
 
 // rootOwned refuses a spawnah binary that someone other than root could
-// replace. The units run it as root at every start, so a binary in a home
-// directory would hand root to whoever can write there.
+// replace: the units run it as root at every start.
 func rootOwned(bin string) error {
 	for p := bin; ; p = filepath.Dir(p) {
 		info, err := os.Stat(p)
@@ -1430,8 +1303,6 @@ func rootOwned(bin string) error {
 	}
 }
 
-// specError puts a spec's problems under one cause line, so that several of
-// them still read as one error.
 func specError(file string, err error) error {
 	joined, ok := err.(interface{ Unwrap() []error }) //nolint:errorlint // Load returns the joined error itself
 	if !ok || len(joined.Unwrap()) < 2 {
@@ -1446,8 +1317,6 @@ func specError(file string, err error) error {
 	return hint.New(b.String(), "fix them and run the command again")
 }
 
-// cmdConsole attaches the terminal to a VM's console until it is detached.
-// attach attaches this terminal to a VM's console until the escape key.
 func (e env) attach(cfg *config.Config, vm, escape string) (int, error) {
 	detach, err := console.ParseKey(escape)
 	if err != nil {
@@ -1476,8 +1345,6 @@ func vmNames(cfg *config.Config) []string {
 	return names
 }
 
-// leasedAddress is the address a spec's network leased to the card or
-// interface with the MAC. Empty if it has none yet.
 func leasedAddress(project, netName, mac string) string {
 	leases, err := network.ReadLeases(resource.LeaseFile(project, netName))
 	if err != nil {
@@ -1491,8 +1358,7 @@ func leasedAddress(project, netName, mac string) string {
 	return ""
 }
 
-// lockProject takes the project's lock, or says image.ErrBusy at once if
-// another command has it.
+// lockProject keeps two commands from each acting on a plan the other made stale.
 func lockProject(dir, project string) (unlock func(), err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -1524,8 +1390,6 @@ func (e env) applyLocked(ctx context.Context, cfg *config.Config, actions []plan
 	return e.applier(cfg).Apply(ctx, actions)
 }
 
-// authFile is the login file to pull and look images up with: the spec's,
-// or the decrypted copy of it.
 func (e env) authFile(cfg *config.Config) string {
 	if e.authPlain != "" {
 		return e.authPlain
@@ -1533,16 +1397,12 @@ func (e env) authFile(cfg *config.Config) string {
 	return cfg.AuthFile
 }
 
-// decryptAuthFile has systemd-creds decrypt a login file and returns the
-// path of the plain copy, which is in memory and for root only, and what
-// removes it. The name the file was encrypted under is not checked: it is
-// used here as a file, not as a named credential. --no-ask-password keeps a
-// user's `plan` from stopping to ask for one.
+// decryptAuthFile decrypts a login file into memory, readable by root only, and
+// returns its path and a cleanup.
 func (e env) decryptAuthFile(ctx context.Context, path string) (plain string, cleanup func(), err error) {
 	if e.run == nil || e.tmpDir == "" {
 		return "", nil, errors.New("nothing to decrypt it with")
 	}
-	// A copy left by a command that was killed is of no use to anyone.
 	stale, _ := filepath.Glob(filepath.Join(e.tmpDir, "spawnah-auth-*"))
 	for _, old := range stale {
 		if info, err := os.Stat(old); err == nil && time.Since(info.ModTime()) > time.Hour {

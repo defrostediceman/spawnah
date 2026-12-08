@@ -40,30 +40,12 @@ const (
 	settle, settleMax = 300 * time.Millisecond, 2 * time.Second
 	// shownMax is how much of that is kept: the end is what counts.
 	shownMax = 4 << 10
-	// grace is how long an interrupted command has to say how it ended.
-	grace = 5 * time.Second
+	grace    = 5 * time.Second
 )
 
-// RunOnConsole runs a shell command on a VM's console, by typing it there as
-// someone would, and copies what it prints to out, its standard output and
-// error together. It returns the command's exit status.
-//
-// It is a last resort, for a guest that can be reached no other way, and it
-// only types a command where a root shell is waiting for one:
-//
-//   - The console must show a prompt ending in "# ", with nothing typed
-//     after it and no program's screen of its own, such as an editor's, up.
-//   - What is typed first only asks the shell to print a marker, joined from
-//     two words, if it runs as root: an editor, a database's prompt or a
-//     shell of another user's does not print it, and nothing more is typed.
-//   - The command goes in encoded, so that nothing in it is a key the
-//     terminal or the shell acts on, and runs from a file, with no input
-//     and its output through a pipe, so that it does not start a pager.
-//   - Its output comes between markers that carry a number made for this
-//     run; the lines typed have them in another form, so that their echo is
-//     not taken for them.
-//
-// Interrupted, it is interrupted on the console too.
+// RunOnConsole types a shell command at a VM's console and copies its combined
+// output to out. It types only at an idle root prompt, encodes the command, and
+// uses `command NAME` and `>|` so aliases and noclobber cannot change it.
 func RunOnConsole(ctx context.Context, socket, command string, out io.Writer, begin time.Duration) (int, error) {
 	if len(command) > MaxConsoleCommand {
 		return 0, fmt.Errorf("the command is longer than the %d bytes that can be typed at a console", MaxConsoleCommand)
@@ -84,7 +66,6 @@ func RunOnConsole(ctx context.Context, socket, command string, out io.Writer, be
 	defer conn.Close()
 	r := newReader(conn)
 
-	// What the console last showed comes first, at once.
 	shown, err := r.settle(ctx)
 	if err != nil {
 		return 0, err
@@ -99,8 +80,6 @@ func RunOnConsole(ctx context.Context, socket, command string, out io.Writer, be
 	}
 	id := hex.EncodeToString(nonce)
 	// A leading space keeps a line out of bash's history where it is set to.
-	// Each command is run as "command NAME", so that root's aliases for
-	// them do not apply; a file is written with >| in case of noclobber.
 	ready := " [ \"$(command id -u)\" = 0 ] && command printf '\\n%s%s\\n' SPAWNAH-READY- " + id + "\r"
 	if err := write(conn, ready); err != nil {
 		return 0, err
@@ -180,15 +159,12 @@ func write(conn net.Conn, s string) error {
 	return err
 }
 
-// readerMax is how much a reader holds that has not been taken.
 const readerMax = 8 << 20
 
-// errTooFast is a reader's when what comes outruns what takes it.
 var errTooFast = errors.New("the console printed faster than its output was taken, by 8 MiB")
 
-// reader reads the console's socket for as long as it is open, so that the
-// broker, which drops a client that falls behind, never waits on it while
-// what came is written out: up to readerMax of it.
+// reader drains the console socket continuously, since the broker drops a
+// client that falls behind.
 type reader struct {
 	mu   sync.Mutex
 	buf  []byte
@@ -220,7 +196,6 @@ func newReader(conn net.Conn) *reader {
 	return r
 }
 
-// nudge wakes a wait.
 func (r *reader) nudge() {
 	select {
 	case r.more <- struct{}{}:
@@ -228,8 +203,6 @@ func (r *reader) nudge() {
 	}
 }
 
-// take returns what has come and the error that ended the reading, if it
-// has ended.
 func (r *reader) take() ([]byte, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -241,7 +214,6 @@ func (r *reader) take() ([]byte, error) {
 	return nil, r.err
 }
 
-// wait waits for more to come, or a nudge, until deadline if it is not zero.
 func (r *reader) wait(ctx context.Context, deadline time.Time) error {
 	if !deadline.IsZero() && !time.Now().Before(deadline) {
 		return os.ErrDeadlineExceeded
@@ -262,8 +234,6 @@ func (r *reader) wait(ctx context.Context, deadline time.Time) error {
 	}
 }
 
-// settle reads until the console has been quiet for a moment, keeping the
-// end of what it showed.
 func (r *reader) settle(ctx context.Context) ([]byte, error) {
 	var shown []byte
 	end := time.Now().Add(settleMax)
@@ -293,11 +263,6 @@ func (r *reader) settle(ctx context.Context) ([]byte, error) {
 	}
 }
 
-// until reads until mark has come, and returns what came after it. What
-// came before it is given to each, if it is not nil, as it comes, but for
-// what could be the start of the mark; otherwise it is dropped. It gives up
-// at deadline, or at what more, if not nil, says, which can change as it
-// waits; a zero time is no deadline.
 func (r *reader) until(ctx context.Context, mark []byte, deadline time.Time, each func([]byte) error, more ...func() time.Time) ([]byte, error) {
 	var pending []byte
 	for {
@@ -312,7 +277,6 @@ func (r *reader) until(ctx context.Context, mark []byte, deadline time.Time, eac
 			return pending[i+len(mark):], nil
 		}
 		if cut := len(pending) - len(mark); cut > 0 {
-			// Never half of a line's end.
 			if pending[cut-1] == '\r' {
 				cut--
 			}
@@ -349,8 +313,6 @@ func (r *reader) until(ctx context.Context, mark []byte, deadline time.Time, eac
 	}
 }
 
-// line reads the rest of a line that began with have, of at most maxLen
-// bytes, giving up at what deadline says.
 func (r *reader) line(have []byte, maxLen int, deadline func() time.Time) (string, error) {
 	for {
 		if i := bytes.IndexByte(have, '\r'); i >= 0 {
@@ -376,9 +338,8 @@ func (r *reader) line(have []byte, maxLen int, deadline func() time.Time) (strin
 	}
 }
 
-// AtRootPrompt is whether a console's output ends at a root shell's prompt,
-// with nothing typed after it, and not on the screen of its own that a
-// program such as an editor switches to and back from.
+// AtRootPrompt reports whether output ends at an empty root shell prompt, not
+// on an alternate screen.
 func AtRootPrompt(shown []byte) bool {
 	on, off := -1, -1
 	for _, mode := range []string{"1049", "1047", "47"} {
@@ -395,7 +356,6 @@ func AtRootPrompt(shown []byte) bool {
 	return bytes.HasSuffix(last, []byte("# "))
 }
 
-// crlf turns the terminal's line ends back into a program's.
 func crlf(b []byte) []byte {
 	return bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n"))
 }

@@ -1,13 +1,5 @@
 name: Release
 
-# A tag vMAJOR.MINOR.PATCH (with an optional -prerelease) on a commit that is
-# on main publishes a GitHub release of that commit: `just ci` and the end to
-# end test first, then both binaries stamped with the tag, checked static, and
-# their sums. A tag with a -prerelease part makes a prerelease.
-# The build job runs the code being released and holds no write token; only
-# the job that publishes what it built does, and that job checks out and runs
-# nothing of the repo's.
-
 on:
   push:
     tags: ["v*"]
@@ -27,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # to tell whether the tag is on main
+          fetch-depth: 0
           persist-credentials: false
       - name: The tag is on main
         env:
@@ -67,7 +59,6 @@ jobs:
           TAG: ${{ github.ref_name }}
           DIR: ${{ runner.temp }}/release
         run: |
-          # a tag moved while this was building names another commit now
           now=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
           [[ "$now" == "$GITHUB_SHA" ]] || { echo "::error::$TAG now names $now, not the $GITHUB_SHA that was built"; exit 1; }
           cd "$DIR"

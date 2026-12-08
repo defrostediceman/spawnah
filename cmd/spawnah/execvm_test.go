@@ -76,12 +76,10 @@ func TestExecVM(t *testing.T) {
 			t.Errorf("args %s: no %q", got, want)
 		}
 	}
-	// A shell; -it.
 	exec("-it", "db")
 	if got := strings.Join(gotArgs, " "); !strings.HasSuffix(got, " -tt -- root@vsock/42") || gotMode != console.Terminal {
 		t.Errorf("shell: %s, mode %d", got, gotMode)
 	}
-	// Another user.
 	exec("-u", "1000:10", "db", "id")
 	if got := gotArgs[len(gotArgs)-1]; got != `exec setpriv --reuid=1000 --regid=10 --clear-groups -- /bin/sh -c ''\''id'\'''` {
 		t.Errorf("-u: %s", got)
@@ -98,14 +96,12 @@ func TestExecVM(t *testing.T) {
 		!strings.Contains(out, "from the console") {
 		t.Errorf("console: code %d, typed %q\n%s", code, typed, out)
 	}
-	// A shell is the console's, attached.
 	for _, args := range [][]string{{"db"}, {"-it", "db"}, {"-u", "root", "db"}} {
 		if code, out := exec(args...); code != exitError || typed != "" || gotArgs != nil ||
 			!strings.Contains(out, "attaching to its console, which ^] detaches from\nspawnah: the console needs a terminal") {
 			t.Errorf("%q: code %d\n%s", args, code, out)
 		}
 	}
-	// Not what the console cannot do.
 	for _, args := range [][]string{{"-i", "db", "cat"}, {"-u", "1000", "db"}, {"-i", "db"}} {
 		if code, out := exec(args...); code != exitError || typed != "" || !strings.Contains(out, "attach to its console with: spawnah exec db") {
 			t.Errorf("%q: code %d\n%s", args, code, out)
@@ -143,7 +139,6 @@ func TestExecVM(t *testing.T) {
 	}
 	state = "running"
 
-	// ps: the guest's own.
 	f.out.Reset()
 	if code := run(f.env, []string{"ps", "-f", f.specPath, "db"}); code != exitError ||
 		!strings.HasSuffix(strings.Join(gotArgs, " "), "root@vsock/42 'ps' '-ww' '-eo' 'pid,user,time,rss,args'") {

@@ -15,15 +15,12 @@ import (
 	"strings"
 )
 
-// Container is a program run under systemd-nspawn from an OCI image, as
-// podman would run it: the image's files under a layer that goes with the
-// container, so that nothing it writes outlasts it but what is in a bind.
+// Container is a program run under systemd-nspawn from an OCI image, as podman
+// would run it.
 type Container struct {
-	// Image is the image it runs, such as docker.io/library/caddy:2. `up`
-	// pulls it with podman and unpacks it.
+	// Image is the image it runs, such as docker.io/library/caddy:2.
 	Image string `toml:"image"`
-	// Entrypoint replaces the image's. Set, the image's command is dropped
-	// too, as podman's --entrypoint does.
+	// Entrypoint replaces the image's.
 	Entrypoint []string `toml:"entrypoint"`
 	// Command replaces the image's command: the arguments after the
 	// entrypoint, or with none the program and its arguments.
@@ -35,18 +32,13 @@ type Container struct {
 	// of the image's.
 	Workdir string `toml:"workdir"`
 	// User is the user, inside the container, it runs as, in place of the
-	// image's. Unset in both is root, which is an unprivileged user on the
-	// host. nspawn looks any other up with the container's own getent, so
-	// the image must have one.
+	// image's.
 	User string `toml:"user"`
 	// Binds are host paths mounted in the container, each
-	// "HOST:CONTAINER" or "HOST:CONTAINER:ro". A writable one is mounted so
-	// that a file the host's user N owns is user N's in the container too:
-	// nothing is chowned.
+	// "HOST:CONTAINER" or "HOST:CONTAINER:ro".
 	Binds []string `toml:"binds"`
-	// Credentials maps a systemd credential's name to the host file it is
-	// read from at each start, for the program to read from
-	// $CREDENTIALS_DIRECTORY. Load makes the paths absolute.
+	// Credentials maps a credential's name to a host file read at each start,
+	// for $CREDENTIALS_DIRECTORY.
 	Credentials map[string]string `toml:"credentials"`
 	// Capabilities are added to the ones nspawn gives a container.
 	Capabilities []string `toml:"capabilities"`
@@ -62,7 +54,7 @@ type Container struct {
 	DependsOn []string          `toml:"depends_on"`
 	Labels    map[string]string `toml:"labels"`
 	// Networks are the spec's networks the container is on, an interface on
-	// each, in the order given. With none it shares the host's network.
+	// each, in the order given.
 	Networks []string `toml:"networks"`
 	// MAC is the first interface's address; derived from the names if unset.
 	MAC string `toml:"mac"`
@@ -71,18 +63,14 @@ type Container struct {
 	// IP is an address reserved for it on the first network.
 	IP string `toml:"ip"`
 
-	// At most one of these gives it an interface on a network of the
-	// host's, with Address on it: a veth on the host's bridge, a macvlan or
-	// an ipvlan on a NIC of the host's, or that NIC itself, taken from the
-	// host while the container runs.
+	// At most one of these gives it an interface on a network of the host's,
+	// with Address on it.
 	Bridge    string `toml:"bridge"`
 	Macvlan   string `toml:"macvlan"`
 	Ipvlan    string `toml:"ipvlan"`
 	Interface string `toml:"interface"`
 	// Address is that interface's, with its prefix length, such as
-	// 192.168.1.50/24. Nothing on such a network gives it one: it would
-	// need asking again before it ran out, which nothing in the container
-	// does.
+	// 192.168.1.50/24.
 	Address string `toml:"address"`
 	// Gateway is the default route through that network, preferred to the
 	// spec's networks'.
@@ -91,9 +79,8 @@ type Container struct {
 	HostMAC string `toml:"-"`
 }
 
-// HostLink is the kind of interface it has on a network of the host's, and
-// the host's interface that is made with: "bridge", "macvlan", "ipvlan" or
-// "interface", or "" for none.
+// HostLink is the kind of host-network interface ("bridge", "macvlan",
+// "ipvlan", "interface" or "") and its parent.
 func (ct *Container) HostLink() (kind, parent string) {
 	for _, l := range []struct{ kind, parent string }{
 		{"bridge", ct.Bridge}, {"macvlan", ct.Macvlan}, {"ipvlan", ct.Ipvlan}, {"interface", ct.Interface},
@@ -316,14 +303,12 @@ func (ct *Container) validateHostLink(nets map[string]Network) []error {
 	return errs
 }
 
-// isBroadcast reports whether ip is the last address of p's network.
 func isBroadcast(p netip.Prefix, ip netip.Addr) bool {
 	return p.Contains(ip) && !p.Contains(ip.Next())
 }
 
-// hostLinkClashes reports a host interface that one container would take
-// for itself while something else, VM or container, uses it too, and a NIC
-// that would carry both a macvlan and an ipvlan, which no NIC can.
+// hostLinkClashes reports a host interface taken by one container but used by
+// others, and a NIC with both a macvlan and an ipvlan.
 func hostLinkClashes(vms map[string]VM, cts map[string]Container) []error {
 	type use struct{ who, how string }
 	uses := map[string][]use{}

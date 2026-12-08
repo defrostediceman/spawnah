@@ -1,8 +1,5 @@
 name: Vulnerability scan
 
-# govulncheck against main every week, so a new advisory for the stdlib or a
-# module shows up without waiting for the next PR.
-
 on:
   schedule:
     - cron: "0 6 * * 1"

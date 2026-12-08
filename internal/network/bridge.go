@@ -22,8 +22,8 @@ func isNotFound(err error) bool {
 	return errors.As(err, &nf)
 }
 
-// bridgeMAC is a stable, locally administered address. Without one a bridge
-// takes the lowest MAC of its ports, so it would change as VMs come and go.
+// bridgeMAC is fixed: a bridge otherwise takes its lowest port's MAC, which
+// changes as VMs come and go.
 func bridgeMAC(name string) net.HardwareAddr {
 	sum := sha256.Sum256([]byte("spawnah bridge " + name))
 	mac := net.HardwareAddr(sum[:6])
@@ -31,9 +31,6 @@ func bridgeMAC(name string) net.HardwareAddr {
 	return mac
 }
 
-// ensureBridge creates the bridge if it is missing, gives it the gateway
-// address and brings it up. An existing bridge is adopted with its ports, so
-// a restarted daemon does not disconnect running VMs.
 func ensureBridge(name string, gateway netip.Addr, bits int) error {
 	link, err := netlink.LinkByName(name)
 	switch {
@@ -52,19 +49,15 @@ func ensureBridge(name string, gateway netip.Addr, bits int) error {
 		return fmt.Errorf("%s exists and is a %s, not a bridge", name, link.Type())
 	}
 
-	// The network is IPv4 only. Left on, IPv6 would give the bridge a
-	// link-local address guests can reach, and let a guest's router
-	// advertisement give the host an address and a default route.
+	// IPv4 only: a guest's router advertisement could otherwise give the host
+	// an address and a default route.
 	off := fmt.Sprintf("/proc/sys/net/ipv6/conf/%s/disable_ipv6", name)
 	if err := os.WriteFile(off, []byte("1\n"), 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("turning IPv6 off on bridge %s: %w", name, err)
 	}
 
-	// A bridge learns which port a MAC is on from the frames it sees, and
-	// frames to the link-local group addresses are learnt from before any
-	// rule can drop them: a guest sending one in another's MAC would have
-	// the other's traffic sent to it. With this the bridge does not learn
-	// from them.
+	// Link-local frames are learnt from before any rule can drop them, which
+	// would let a guest spoof another's MAC.
 	learn := fmt.Sprintf("/sys/class/net/%s/bridge/no_linklocal_learn", name)
 	if err := os.WriteFile(learn, []byte("1\n"), 0o600); err != nil {
 		return fmt.Errorf("bridge %s: turning off learning from link-local frames: %w", name, err)
@@ -84,8 +77,7 @@ func ensureBridge(name string, gateway netip.Addr, bits int) error {
 }
 
 // subnetFree refuses a subnet that overlaps an address already on another
-// interface: another project's network, or a network the host is on. Two
-// interfaces with one subnet leave the kernel with conflicting routes.
+// interface: another project's network, or a network the host is on.
 func subnetFree(bridge string, subnet netip.Prefix) error {
 	addrs, err := netlink.AddrList(nil, netlink.FAMILY_V4)
 	if err != nil {
@@ -127,13 +119,10 @@ func deleteBridge(name string) error {
 }
 
 // AttachTap waits for a VM's tap device to appear, then joins it to the
-// bridge and brings it up. systemd-vmspawn creates the tap down and
-// unattached shortly after it starts.
+// bridge and brings it up.
 func AttachTap(ctx context.Context, tap, bridge string) error {
 	// Both are waited for: the tap is made by vmspawn a moment after it
-	// starts, and a bridge of the host's may be made late in its boot. A
-	// failure here stops the VM that has just started, so it is not one to
-	// report early.
+	// starts, and a bridge of the host's may be made late in its boot.
 	wait := func(what string, err error) error {
 		if !isNotFound(err) {
 			return err
@@ -186,8 +175,7 @@ func IsBridge(name string) error {
 }
 
 // enableForwarding turns on IPv4 routing for the host, which a network
-// with a way out needs in both directions. It is left on at teardown: other software on the
-// host may depend on it by then.
+// with a way out needs. It is left on at teardown: other software may rely on it.
 func enableForwarding() error {
 	return os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1\n"), 0o600)
 }

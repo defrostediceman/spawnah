@@ -17,11 +17,10 @@ version() {
     printf '%s' "$v"
 }
 gobuild() { # out version arch
-    # reproducible: no paths, no VCS stamp, no build ID, so the same commit and Go give the same bytes
+    # reproducible: no paths, VCS stamp or build ID
     local out commit
     out=$(realpath -e "$1")
     commit=$(git rev-parse HEAD 2>/dev/null || echo unknown)
-    # dirty only if what's compiled changed
     [[ -z "$(git status --porcelain --untracked-files=all -- cmd internal go.mod go.sum 2>/dev/null)" ]] || commit+="-dirty"
     CGO_ENABLED=0 GO_OUT="$out" just go env GOOS=linux GOARCH="$3" go build -trimpath -buildvcs=false \
         -ldflags "-s -w -buildid= -X main.version=$2 -X main.commit=$commit" -o "$out/spawnah-linux-$3" ./cmd/spawnah
@@ -37,11 +36,7 @@ default:
 go *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    # Every Go command runs in the pinned image, so each machine and CI get the
-    # same Go; GOTOOLCHAIN=local refuses a go.mod newer than the image. Only the
-    # repo, and GO_OUT if set, are mounted (at their own paths). CGO_ENABLED
-    # (default 0) passes through, host GOFLAGS don't. -buildvcs=false: git in
-    # the container can't follow a worktree's .git. GO_FRESH_CACHE=1 starts empty.
+    # -buildvcs=false: git in the container can't follow a worktree's .git
     root={{ quote(root) }}
     mounts=(-v "$root:$root:z")
     if [[ -n "${GO_OUT:-}" ]]; then o=$(realpath -e "$GO_OUT"); [[ "$o" == "$root" || "$o" == "$root"/* ]] || mounts+=(-v "$o:$o:z"); fi
@@ -60,7 +55,6 @@ fmt:
 spawnah *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    # built in the Go image, run here
     just go go build -o dist/dev/spawnah ./cmd/spawnah
     exec dist/dev/spawnah "$@"
 
@@ -68,9 +62,7 @@ spawnah *args:
 install dir="/usr/local/bin":
     #!/usr/bin/env bash
     set -euo pipefail
-    # spawnah's units call back into the binary, so it has to live where
-    # systemd may run it: a home directory will not do under SELinux. On an
-    # image-based host /usr/local is read-only; /var/opt/spawnah/bin works there
+    # not under /home (SELinux); on an image-based host use /var/opt/spawnah/bin
     just go go build -o dist/dev/spawnah ./cmd/spawnah
     sudo install -D -m 0755 dist/dev/spawnah "{{ dir }}/spawnah"
     ! command -v restorecon >/dev/null || sudo restorecon -F "{{ dir }}/spawnah"
@@ -83,7 +75,7 @@ clean:
 ci: check build static-check reproducible
 
 [group('ci')]
-check: mod fmt-check vet lint license-check vuln test test-race
+check: mod fmt-check vet lint licence-check vuln test test-race
 
 [group('ci')]
 mod:
@@ -98,8 +90,7 @@ test:
 test-e2e:
     #!/usr/bin/env bash
     set -euo pipefail
-    # not part of `just ci`: needs sudo. Makes a real bridge, nftables table & DHCP
-    # exchange on this host, and removes them again
+    # needs sudo: a real bridge, nftables table & DHCP exchange on this host
     mkdir -p dist/e2e
     just go go test -tags e2e -c -o dist/e2e/network.test ./internal/network
     sudo dist/e2e/network.test -test.run E2E -test.v
@@ -124,7 +115,7 @@ fmt-check:
     [[ -z "$out" ]] || { echo "needs gofmt:"; echo "$out"; exit 1; }
 
 [group('ci')]
-license-check:
+licence-check:
     #!/usr/bin/env bash
     set -euo pipefail
     rc=0
@@ -141,7 +132,6 @@ vuln:
 
 [group('ci')]
 commitlint from to="HEAD":
-    # checks the commits after FROM up to TO against commitlint.config.mjs
     podman run --rm -v "{{ root }}:{{ root }}:ro,z" -w "{{ root }}" -e GIT_CONFIG_COUNT=1 \
         -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0="{{ root }}" \
         {{ commitlint_image }} --config commitlint.config.mjs --from "{{ from }}" --to "{{ to }}" --verbose
@@ -159,15 +149,12 @@ build out=dist:
 static-check dir=dist:
     #!/usr/bin/env bash
     set -euo pipefail
-    # every binary in DIR must be static, stripped & built without cgo: no libc
-    # at all, no loader, no symbol table, no debug info
     n=0 d=$(realpath -e "{{ dir }}")
     for f in "$d"/spawnah-linux-{amd64,arm64}; do
         [[ -e "$f" ]] || continue
         n=$((n + 1))
         fail() { echo "$f: $1" >&2; exit 1; }
-        # readelf only warns on a truncated file, and its section names are then
-        # lost. The Go image's, so the host needs no binutils
+        # readelf only warns on a truncated file
         hdr=$(GO_OUT="$d" just go env LC_ALL=C readelf -lW "$f" 2>&1) || fail "$hdr"
         dyn=$(GO_OUT="$d" just go env LC_ALL=C readelf -dW "$f" 2>&1) || fail "$dyn"
         sec=$(GO_OUT="$d" just go env LC_ALL=C readelf -SW "$f" 2>&1) || fail "$sec"
@@ -187,7 +174,6 @@ static-check dir=dist:
 reproducible:
     #!/usr/bin/env bash
     set -euo pipefail
-    # build twice, the second time with an empty Go cache, and require identical output
     a=$(mktemp -d) b=$(mktemp -d)
     trap 'rm -rf "$a" "$b"' EXIT
     just build "$a"
@@ -200,13 +186,10 @@ reproducible:
 release-assets tag out=(dist / "release"):
     #!/usr/bin/env bash
     set -euo pipefail
-    # the files a release publishes, for TAG: both binaries, stamped with it,
-    # checked static, and their sums. The tag is an argument, never script
-    # text: a git tag may hold "$(".
+    # the tag is an argument, never script text: a tag may hold "$("
     tag=$1 out=$2
     [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]] \
         || { echo "tag '$tag' is not vMAJOR.MINOR.PATCH, with an optional -prerelease" >&2; exit 1; }
-    # never a directory with something in it: that could be anything
     if [[ -e "$out" ]] && [[ -n "$(ls -A "$out")" ]]; then echo "$out is not empty; give a new or empty directory" >&2; exit 1; fi
     RELEASE_TAG="$tag" just build "$out"
     just static-check "$out"
@@ -217,7 +200,6 @@ release-assets tag out=(dist / "release"):
 runner-podman:
     #!/usr/bin/env bash
     set -euo pipefail
-    # rootless podman on a GitHub runner: allow user namespaces & skip systemd
     [[ "${CI:-}" == true ]] || { echo "runner-podman is for CI runners only" >&2; exit 1; }
     sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0 || true
     mkdir -p ~/.config/containers
@@ -228,8 +210,6 @@ runner-podman:
 deps-bump-go:
     #!/usr/bin/env bash
     set -euo pipefail
-    # moves to the newest Go (the golang image & go.mod's go line), the newest
-    # of every module & the newest Go tools; dependencies.yml runs it weekly
     latest() { just go env GOTOOLCHAIN=auto go list -m -f '{{{{.Version}}' "$1@latest"; }
     v=$(latest go)
     [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "unexpected Go version '$v'" >&2; exit 1; }
@@ -243,8 +223,7 @@ deps-bump-go:
     just go go mod edit -go="$v"
     just go go get -u ./...
     just go go mod tidy
-    # one to a line: a lookup that fails must fail the recipe, and only the
-    # last of several on one line would
+    # one lookup per line, so a failed one fails the recipe
     lint=$(latest github.com/golangci/golangci-lint/v2)
     vuln=$(latest golang.org/x/vuln)
     sem='^v[0-9]+\.[0-9]+\.[0-9]+$'
@@ -257,10 +236,8 @@ deps-bump-go:
 deps-check:
     #!/usr/bin/env bash
     set -euo pipefail
-    # fails unless the working tree differs from HEAD only by what deps-bump-go
-    # writes: the job that opens the PR holds a write token & must not commit
-    # anything else the bump job, which ran the new modules' code, handed it
-    export LC_ALL=C # every byte is a character: no line is skipped as invalid UTF-8
+    # the PR job holds a write token: only deps-bump-go's pins may change
+    export LC_ALL=C
     bad() { echo "::error::$1" >&2; exit 1; }
     for f in justfile go.mod go.sum; do [[ -f "$f" && ! -L "$f" ]] || bad "$f is not a regular file"; done
     ! git status --porcelain | grep -vE '^ M (justfile|go\.mod|go\.sum)$' || bad "more than justfile, go.mod & go.sum changed"
@@ -273,7 +250,6 @@ deps-check:
     done
     grep -qxE "go_image := \"docker\.io/library/golang:${v//./\\.}-trixie@sha256:[0-9a-f]{64}\"" justfile \
         || bad "go_image is not golang:$v-trixie pinned by digest"
-    # never backwards: the go line and the tool pins only move up
     ver() { sed -nE "$2" | head -1; }
     for e in 's/^go ([0-9.]+)$/\1/p go.mod' 's/^golangci_lint := ".*@v([0-9.]+)"$/\1/p justfile' 's/^govulncheck := ".*@v([0-9.]+)"$/\1/p justfile'; do
         f=${e##* } x=${e% *}
@@ -298,8 +274,7 @@ deps-check:
 open-deps-pr branch title +paths:
     #!/usr/bin/env bash
     set -euo pipefail
-    # commits PATHS to BRANCH and opens (or updates) its PR; never over a
-    # human's commit on that branch
+    # never over a human's commit on BRANCH
     branch=$1 title=$2; shift 2
     if git diff --quiet -- "$@"; then echo "no changes in $*"; exit 0; fi
     bot="41898282+github-actions[bot]@users.noreply.github.com"
@@ -308,7 +283,6 @@ open-deps-pr branch title +paths:
     rc=0; git ls-remote --exit-code --heads origin "$branch" >/dev/null || rc=$?
     if ((rc == 0)); then
         git fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch"
-        # author and committer both: amending the bot's commit keeps the bot as author
         who=$(git log --format='%ae%n%ce' "HEAD..origin/$branch")
         if [[ -n "$who" ]] && grep -qvxF -- "$bot" <<<"$who"; then
             echo "::warning::$branch has commits not by the bot; leaving it alone"; exit 0

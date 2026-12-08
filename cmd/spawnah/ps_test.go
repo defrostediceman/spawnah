@@ -105,7 +105,6 @@ func TestPsContainer(t *testing.T) {
 		t.Errorf("got:\n%s\nwant:\n%s", out, strings.Join(want, "\n"))
 	}
 
-	// podman's top: the same, and only with a name.
 	f.out.Reset()
 	if code := run(f.env, []string{"top", "-f", f.specPath, "web"}); code != exitOK || f.out.String() != out {
 		t.Errorf("top: code %d\n%s", code, f.out)
@@ -145,7 +144,6 @@ func TestPsContainer(t *testing.T) {
 
 		{[]string{"cache"}, nil, `no VM or container "cache" in the spec`},
 		{[]string{"web", "db"}, nil, "unexpected argument"},
-		// A leader of another unit's is not the container's.
 		{[]string{"web"}, func() { write(f.env.proc, "100/cgroup", "0::/system.slice/other.service\n") }, "lab-web is not running"},
 		{[]string{"web", "--json"}, nil, "unexpected argument"},
 		{[]string{"web"}, func() {

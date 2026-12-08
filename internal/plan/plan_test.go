@@ -173,7 +173,6 @@ func TestMovedImageIsAReplace(t *testing.T) {
 	existing := []host.Existing{have(d[0]), have(d[1])}
 	existing[1].ImageDigest = "sha256:old"
 
-	// Not looked up, or the same: nothing to do.
 	for _, now := range []string{"", "sha256:old"} {
 		d[1].ImageDigest = now
 		if got := Diff(d, existing); len(got) != 0 {
@@ -193,8 +192,7 @@ func TestMovedImageIsAReplace(t *testing.T) {
 }
 
 // An ephemeral VM whose image moved gets a new disk put by, not a replace:
-// it keeps nothing on its disk, so nothing has to stop. Any other change
-// with it, or a VM that keeps its disk, and it is a replace like any other.
+// it keeps nothing on its disk, so nothing has to stop.
 func TestMovedImageOfEphemeralVMIsARefresh(t *testing.T) {
 	job := vm("job", "h", "d")
 	job.VM = &resource.VM{Image: "quay.io/example/os:1", Ephemeral: true}
@@ -259,11 +257,9 @@ func TestDiffReplacing(t *testing.T) {
 	if !actions[0].Destructive() || len(actions[0].Changes) != 1 || actions[0].Changes[0] != Asked {
 		t.Errorf("replace = %+v", actions[0])
 	}
-	// A network of the same name is not a VM.
 	if got := summarise(DiffReplacing(d, e, []string{"lan"})); got != "+vm.new" {
 		t.Errorf("plan = %q", got)
 	}
-	// It wins over what would otherwise be an update or a start.
 	e[1].Hash, e[2].Active = "old", false
 	if got := summarise(DiffReplacing(d, e, []string{"web", "db"})); got != "-/+vm.web -/+vm.db +vm.new" {
 		t.Errorf("plan = %q", got)

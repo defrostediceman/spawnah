@@ -23,9 +23,8 @@ import (
 	"github.com/defrostediceman/spawnah/internal/resource"
 )
 
-// TreeDir is where, under the cache, containers' images are kept unpacked:
-// one directory per image digest, holding the image's files in "rootfs" and
-// what it was unpacked from in "image.json".
+// TreeDir holds unpacked container images, one directory per digest with
+// "rootfs" and "image.json".
 const TreeDir = "trees"
 
 // Tree is one unpacked image.
@@ -45,14 +44,13 @@ func (t Tree) Root(cacheDir string) string {
 	return filepath.Join(cacheDir, TreeDir, t.Name, "rootfs")
 }
 
-// treeName is the name of the tree of the image with that digest.
 func treeName(digest string) string {
 	sum := sha256.Sum256([]byte("tree\n" + digest))
 	return hex.EncodeToString(sum[:])[:32]
 }
 
 // Tree pulls image and returns its tree, unpacking it if it is not
-// unpacked already. mustPull is as for Base.
+// unpacked already.
 func (b *Builder) Tree(ctx context.Context, image string, mustPull bool) (Tree, error) {
 	// The image is used by its ID from here on: the tag could be moved by
 	// someone else between one podman command and the next.
@@ -103,8 +101,7 @@ func (b *Builder) Tree(ctx context.Context, image string, mustPull bool) (Tree, 
 		return Tree{}, err
 	}
 	// What is in the way is no tree: one whose note cannot be read, or whose
-	// removal was cut short. It is no container's either, since a tree is
-	// only removed under the cache's exclusive lock and `up` holds it shared.
+	// removal was cut short.
 	if _, err := os.Lstat(dir); err == nil {
 		if err := os.RemoveAll(dir); err != nil {
 			return Tree{}, err
@@ -123,7 +120,6 @@ func (b *Builder) Tree(ctx context.Context, image string, mustPull bool) (Tree, 
 	return t, nil
 }
 
-// readTree reads the tree in dir, if there is a whole one there.
 func readTree(dir string) (Tree, bool) {
 	note, err := os.ReadFile(filepath.Join(dir, "image.json"))
 	if err != nil {
@@ -136,7 +132,6 @@ func readTree(dir string) (Tree, bool) {
 	return t, true
 }
 
-// syncDir writes everything of the filesystem dir is on to disk.
 func syncDir(dir string) error {
 	f, err := os.Open(dir)
 	if err != nil {
@@ -146,13 +141,9 @@ func syncDir(dir string) error {
 	return unix.Syncfs(int(f.Fd())) //nolint:gosec // a descriptor fits an int
 }
 
-// unpack writes the files of image to work/rootfs, by way of a container
-// that is never started: podman exports its files as one archive, with the
-// owners, modes and extended attributes, file capabilities among them, that
-// the image gives them.
-//
-// The container is given a program, which it never runs, since podman
-// refuses to create one from an image that names none, and no volumes.
+// unpack exports image's files to work/rootfs through a container that is never
+// started, keeping owners, modes and xattrs. It is given a dummy program, as
+// podman refuses an image with no command.
 func (b *Builder) unpack(ctx context.Context, image, imageID, work string) error {
 	out, err := b.Run(ctx, "podman", "create", "--quiet", "--image-volume=ignore", "--entrypoint=/spawnah-never-run", "--", imageID)
 	if err != nil {
@@ -241,8 +232,7 @@ func LocalDigest(ctx context.Context, run Runner, image string) (string, error) 
 	return digest, nil
 }
 
-// Trees returns the unpacked images, oldest first. Only directories with a
-// tree's name and its note are trees: anything else is left alone.
+// Trees returns the unpacked images, oldest first.
 func Trees(cacheDir string) ([]Tree, error) {
 	entries, err := os.ReadDir(filepath.Join(cacheDir, TreeDir))
 	if errors.Is(err, os.ErrNotExist) {
@@ -279,7 +269,6 @@ func Trees(cacheDir string) ([]Tree, error) {
 	return out, nil
 }
 
-// usage is the space the files under dir take, each hard link once.
 func usage(dir string) uint64 {
 	var n uint64
 	seen := map[[2]uint64]bool{}
@@ -303,8 +292,8 @@ func usage(dir string) uint64 {
 	return n
 }
 
-// RemoveTree deletes an unpacked image. Its note goes first, so that one cut
-// short is no longer taken for a tree, and is cleared by Leftovers.
+// RemoveTree deletes an unpacked image, its note first so one cut short is
+// redone by Leftovers.
 func RemoveTree(cacheDir, name string) error {
 	dir := filepath.Join(cacheDir, TreeDir, name)
 	if err := os.Remove(filepath.Join(dir, "image.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -313,8 +302,6 @@ func RemoveTree(cacheDir, name string) error {
 	return os.RemoveAll(dir)
 }
 
-// treeLeftovers removes what unpacks that were killed left, and trees whose
-// removal was cut short.
 func treeLeftovers(cacheDir string) (int, error) {
 	entries, err := os.ReadDir(filepath.Join(cacheDir, TreeDir))
 	if errors.Is(err, os.ErrNotExist) {

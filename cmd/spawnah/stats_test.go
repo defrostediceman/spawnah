@@ -78,7 +78,6 @@ func TestStats(t *testing.T) {
 		return run(f.env, append([]string{"stats", "-f", f.specPath}, args...)), f.out.String()
 	}
 
-	// Not as root, and only those that are up.
 	code, out := stats("--no-stream")
 	lines := strings.Split(strings.TrimSpace(out), "\n")
 	if code != exitOK || len(lines) != 3 || len(shows) != 2 || strings.Contains(out, "idle") {
@@ -90,7 +89,6 @@ func TestStats(t *testing.T) {
 		t.Errorf("got:\n%s", out)
 	}
 
-	// JSON, and only those named.
 	code, out = stats("--json", "db")
 	var got struct {
 		Project string     `json:"project"`
@@ -103,7 +101,6 @@ func TestStats(t *testing.T) {
 		t.Errorf("json: %+v", r)
 	}
 
-	// Refreshed, each over the time between.
 	f.env.statsRounds = 3
 	if code, out := stats("db"); code != exitOK || strings.Count(out, "NAME") != 3 || len(shows) != 4 {
 		t.Errorf("stream: code %d, asked %d times\n%s", code, len(shows), out)
@@ -123,7 +120,6 @@ func TestStats(t *testing.T) {
 	}
 	onShow = nil
 
-	// Nothing up: an empty list for a program, not null.
 	sd.stopped = map[string]bool{"spawnah-lab-vm-idle.service": true, "spawnah-lab-vm-db.service": true, "spawnah-lab-ct-web.service": true}
 	if code, out := stats("--json"); code != exitOK || !strings.Contains(out, `"stats": []`) {
 		t.Errorf("nothing up: code %d\n%s", code, out)

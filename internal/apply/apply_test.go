@@ -56,21 +56,17 @@ func (s *fakeSystemd) Restart(_ context.Context, u string) error { return s.do("
 func (s *fakeSystemd) Stop(_ context.Context, u string) error    { return s.do("stop " + u) }
 
 type fixture struct {
-	t       *testing.T
-	root    string
-	unitDir string
-	sd      *fakeSystemd
-	a       *Applier
-	builds  int
-	// mustPull is what the last disk build or unpack was told.
+	t        *testing.T
+	root     string
+	unitDir  string
+	sd       *fakeSystemd
+	a        *Applier
+	builds   int
 	mustPull bool
-	// unpacks counts the images unpacked; tree is the one they give, by
-	// digest, and getent whether it has one.
-	unpacks int
-	digest  string
-	getent  bool
-	downs   []string
-	// converts are the disk files copied.
+	unpacks  int
+	digest   string
+	getent   bool
+	downs    []string
 	converts []string
 }
 
@@ -130,7 +126,6 @@ func newFixture(t *testing.T) *fixture {
 	return f
 }
 
-// converge plans the spec against what is installed and applies it.
 func (f *fixture) converge(toml string) []plan.Action {
 	f.t.Helper()
 	c, err := config.Parse(toml, f.t.TempDir())
@@ -668,7 +663,6 @@ func TestUnitRecordsBaseDisk(t *testing.T) {
 	f.converge(strings.Replace(spec, "memory = \"4G\"", "memory = \"2G\"", 1))
 	want("update", "base")
 
-	// From here the cache hands out another disk.
 	other := filepath.Join(f.root, "other.raw")
 	if err := os.WriteFile(other, []byte("other disk"), 0o600); err != nil {
 		t.Fatal(err)
@@ -765,7 +759,6 @@ func TestApplyGoesOnPastAVMThatFails(t *testing.T) {
 		}
 	}
 
-	// All that fail are named.
 	f = newFixture(t)
 	f.sd.failOn = "restart spawnah-lab-vm-"
 	err = f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), nil))
@@ -850,14 +843,12 @@ func TestRefreshPutsADiskBy(t *testing.T) {
 	if !strings.Contains(unit, "\nImageDigest=sha256:new\n") || !strings.Contains(unit, "\nBase=newer\n") {
 		t.Errorf("the unit does not record the new disk:\n%s", unit)
 	}
-	// The host now matches: the next plan has nothing to do.
 	if again := plan.Diff(desired, f.existing()); len(again) != 0 {
 		t.Errorf("planned again: %v", again)
 	}
 
-	// The VM is made to keep its disk before it ever changed over: the disk
-	// that was waiting becomes its disk at that update, since nothing would
-	// take it up afterwards and the unit already records it.
+	// A waiting disk is taken when the VM stops being ephemeral, since nothing
+	// would take it later.
 	f.converge(spec)
 	if read(t, f.vmFile("disk.raw")) != "newer disk" {
 		t.Error("the waiting disk was not taken when the VM stopped being ephemeral")
@@ -1058,7 +1049,6 @@ func TestMissingDataDiskIsNotMadeAgain(t *testing.T) {
 	if _, err := os.Stat(data); err != nil {
 		t.Errorf("a VM made anew did not get a data disk: %v", err)
 	}
-	// A VM that never had one gets one, as before.
 	f2 := newFixture(t)
 	f2.converge(spec)
 	f2.converge(withData)
@@ -1147,7 +1137,6 @@ func TestOtherSecureBootKeysStartNewVariables(t *testing.T) {
 	if err := os.WriteFile(first, []byte("vars"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Nothing changed: the variables stay.
 	f.converge(own)
 	if vars() != first {
 		t.Fatalf("variables = %q; want %q", vars(), first)
@@ -1180,7 +1169,6 @@ func TestVMThatIsNotStartedByUp(t *testing.T) {
 	f := newFixture(t)
 	manual := strings.Replace(spec, "memory = \"4G\"\n", "memory = \"4G\"\nautostart = false\n", 1)
 	f.converge(manual)
-	// Made and kept from boot, and not started.
 	want := "reload, enable spawnah-lab-net-lan.service, restart spawnah-lab-net-lan.service, " +
 		"reload, disable spawnah-lab-vm-web.service"
 	if got := strings.Join(f.sd.calls, ", "); got != want {
@@ -1189,7 +1177,6 @@ func TestVMThatIsNotStartedByUp(t *testing.T) {
 	if read(t, f.vmFile("disk.raw")) != "base disk" {
 		t.Error("the VM has no disk")
 	}
-	// Stopped is as it should be: there is nothing to do.
 	c, err := config.Parse(manual, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -1208,7 +1195,6 @@ func TestVMThatIsNotStartedByUp(t *testing.T) {
 	if got := strings.Join(f.sd.calls, ", "); got != "reload, disable spawnah-lab-vm-web.service, restart spawnah-lab-vm-web.service" {
 		t.Errorf("systemd calls: %s", got)
 	}
-	// Turned back on, it is enabled and started like any other.
 	f.converge(spec)
 	if got := strings.Join(f.sd.calls, ", "); got != "reload, enable spawnah-lab-vm-web.service, restart spawnah-lab-vm-web.service" {
 		t.Errorf("systemd calls: %s", got)
@@ -1235,7 +1221,6 @@ func TestDiskFromAFile(t *testing.T) {
 	if info.Size() != 10<<30 || info.Mode().Perm() != 0o600 {
 		t.Errorf("disk is %d bytes, mode %v", info.Size(), info.Mode().Perm())
 	}
-	// Kept as it is from then on.
 	f.converge(from)
 	if len(f.converts) != 1 {
 		t.Errorf("the disk was copied again: %v", f.converts)

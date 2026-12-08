@@ -14,9 +14,6 @@ import (
 	"time"
 )
 
-// fakeVM serves one varlink call on a machine's control socket, answering
-// with reply, then (if it accepted) removes the socket as an exiting vmspawn
-// does.
 func fakeVM(t *testing.T, reply string, exitAfter bool) (runtimeDir string, got chan string) {
 	t.Helper()
 	runtimeDir = t.TempDir()

@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package network runs one virtual network: a bridge, its firewall rules and
-// a DHCP server, with nothing needed from the host but the kernel. It talks
-// netlink and nftables directly and serves DHCP itself.
+// a DHCP server, with nothing needed from the host but the kernel.
 package network
 
 import (
@@ -23,15 +22,10 @@ type Config struct {
 	// LeaseFile is where DHCP leases are kept.
 	LeaseFile string
 	// Reserved returns the addresses kept for particular clients, by MAC.
-	// It is asked again from time to time, so it may change while serving.
-	// When it fails, the last list it gave stays in force.
 	Reserved func() (map[string]netip.Addr, error)
-	// Guests returns the VMs on the network. With it, each VM's port is
-	// held to the VM's own MAC and address; without it nothing is, as for a
-	// network whose ports are not VMs' taps. It is asked once a second.
+	// Guests returns the VMs on the network.
 	Guests func() ([]Guest, error)
 	// IsolateGuests keeps the VMs on the network from reaching each other.
-	// It needs Guests.
 	IsolateGuests bool
 	Logf          func(format string, args ...any)
 }
@@ -45,9 +39,8 @@ const (
 	// NAT guests reach the outside through the host, as the host: the
 	// outside sees the host's address and cannot open a connection to them.
 	NAT
-	// Routed guests reach the outside through the host with their own
-	// addresses, and the outside reaches them: whatever is to answer them
-	// needs a route to the network by way of the host.
+	// Routed guests reach the outside with their own addresses, and are
+	// reachable from it.
 	Routed
 )
 
@@ -98,9 +91,7 @@ func Run(ctx context.Context, c Config) error {
 	g.refresh()
 	g.sync(true)
 	// The guard is a protection a network may have to do without, on a
-	// kernel that cannot take its rules. Keeping guests apart is something
-	// the spec asked for by name: a network that cannot do it does not come
-	// up as if it had.
+	// kernel that cannot take its rules.
 	if c.IsolateGuests && !g.working() {
 		return fmt.Errorf("network %s: the rules that keep its guests apart could not be installed", c.Bridge)
 	}
@@ -138,14 +129,11 @@ func Run(ctx context.Context, c Config) error {
 	}
 }
 
-// Down removes a network's firewall rules and bridge. It is safe to call for
-// a network that is already gone.
+// Down removes a network's firewall rules and bridge.
 func Down(bridge string) error {
 	return errors.Join(removeFirewall(bridge), removeGuard(bridge), deleteBridge(bridge))
 }
 
-// notifyReady tells systemd a Type=notify service has finished starting. It
-// does nothing when not run by systemd.
 func notifyReady() error {
 	path := os.Getenv("NOTIFY_SOCKET")
 	if path == "" {

@@ -20,9 +20,7 @@ import (
 // RuntimeDir is where systemd-vmspawn keeps each machine's sockets.
 const RuntimeDir = "/run/systemd/vmspawn"
 
-// SocketPath is a machine's control socket. runtimeDir is RuntimeDir unless
-// vmspawn was started with another in $RUNTIME_DIRECTORY; either way it makes
-// a directory there named after the machine.
+// SocketPath is a machine's control socket.
 func SocketPath(runtimeDir, machine string) string {
 	return filepath.Join(runtimeDir, machine, "control")
 }
@@ -66,13 +64,8 @@ func call(ctx context.Context, socket, method string) error {
 }
 
 // PowerOff asks the guest to shut down cleanly and waits until the VM is
-// gone, which is when vmspawn removes its control socket. A machine that is
-// not running is already off. The error when ctx ends first tells the caller
-// the VM is still up; systemd then stops what is left.
-//
-// The machine's socket is looked for in each of runtimeDirs: the unit that
-// stops a VM may be a newer one than started it, with another idea of where
-// vmspawn keeps its sockets.
+// gone, which is when vmspawn removes its control socket. It tries each of
+// runtimeDirs: the unit stopping a VM may be newer than the one that started it.
 func PowerOff(ctx context.Context, machine string, runtimeDirs ...string) error {
 	socket := ""
 	for _, dir := range runtimeDirs {
@@ -87,9 +80,8 @@ func PowerOff(ctx context.Context, machine string, runtimeDirs ...string) error 
 	if err := call(ctx, socket, "io.systemd.MachineInstance.PowerOff"); err != nil {
 		return err
 	}
-	// A guest still in its firmware or early in its boot has nothing yet
-	// that hears the request, and does not hear it later: it is asked
-	// again until it goes.
+	// A guest early in boot misses the request, so it is asked again until it
+	// goes.
 	again := time.Now().Add(Again)
 	for {
 		if _, err := os.Stat(socket); errors.Is(err, os.ErrNotExist) {
