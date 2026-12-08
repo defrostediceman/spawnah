@@ -12,35 +12,15 @@ import (
 	"github.com/defrostediceman/spawnah/internal/resource"
 )
 
-// containerService runs a container under systemd-nspawn, as systemd's own
-// systemd-nspawn@.service does: in the unit's cgroup, which it is given to
-// manage, and ready when nspawn says so.
-//
-// The image's unpacked files are the lower layer of the container's root,
-// with a layer over them that goes with the container: it can write
-// anywhere, as under podman, and only what is in a bind outlasts it. The
-// unpacked image is never written, so containers of one image share it. The
-// container gets users of its own, mapped onto the image's files without
-// changing one. Writable binds are mapped likewise, so a host file of user N
-// is user N's in the container. nspawn's own small init is PID 1 and the
-// program PID 2: a program that is not an init system would otherwise ignore
-// the signal to stop. SIGRTMIN+3 has that init stop the program with SIGTERM
-// and wait for it. With no network of its own it shares the host's.
-//
-// r.Container.Run must be set: it is what the unit runs.
+// containerService runs a container as systemd-nspawn@.service does: in a
+// delegated cgroup, ready when nspawn says.
 func containerService(r resource.Resource, o Options) string {
 	ct, run := r.Container, r.Container.Run
 	args := []string{"/usr/bin/systemd-nspawn", "--quiet", "--keep-unit", "--machine=" + ct.Machine,
 		"--directory=" + run.Root, "--volatile=overlay", "--private-users=pick", "--private-users-ownership=map",
 		"--as-pid2", "--kill-signal=SIGRTMIN+3"}
-	// One on networks of its own has an address on each and none of the
-	// host's, so the host's stub resolver, at 127.0.0.53, is not one it can
-	// reach: it is given the servers the host's resolver uses, which are the
-	// ones the networks' DHCP servers give out too.
-	// The namespace is taken away after every stop, whatever the unit now
-	// says: the unit an update writes is read before the stop that comes
-	// with it, and one that has lost its networks must still lose its
-	// namespace. Down copes with one that is not there.
+	// The host's stub resolver is unreachable from a container's own networks,
+	// so it gets the upstream servers.
 	netPre, netPost := "", "ExecStopPost="+quoteArgs(o.Bin, "internal", "ct-net-down", "--netns", ct.Netns())+"\n"
 	if ct.OwnNetwork() {
 		netArgs := []string{"--netns", ct.Netns()}
@@ -79,8 +59,6 @@ func containerService(r resource.Resource, o Options) string {
 	if run.User != "" && run.User != "root" {
 		args = append(args, "--uid="+run.User)
 	}
-	// As podman: / where nothing says otherwise. nspawn would start a user
-	// other than root in its home directory.
 	dir := run.Dir
 	if dir == "" {
 		dir = "/"
@@ -99,9 +77,8 @@ func containerService(r resource.Resource, o Options) string {
 	if len(ct.Capabilities) > 0 {
 		args = append(args, "--capability="+strings.Join(ct.Capabilities, ","))
 	}
-	// Encrypted files are decrypted by systemd into the unit's credentials
-	// directory, and passed on from there; plain ones are passed on as they
-	// are. Either way the program reads them from $CREDENTIALS_DIRECTORY.
+	// systemd decrypts encrypted files into the credentials directory; plain
+	// ones are passed as they are.
 	var load string
 	for _, name := range sortedNames(ct.Credentials) {
 		from := ct.Credentials[name]

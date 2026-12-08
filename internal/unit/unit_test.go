@@ -58,11 +58,8 @@ func opts(t *testing.T) Options {
 	return Options{Bin: "/usr/local/bin/spawnah", UnitDir: t.TempDir()}
 }
 
-// testTree is where the tests' containers run from.
 const testTree = "/var/lib/spawnah/images/trees/0123/rootfs"
 
-// render is Render, with a container's image taken to say nothing of how to
-// run it, as `up` would have settled it.
 func render(r resource.Resource, o Options) File {
 	if r.Kind == resource.KindContainer && r.Container.Run == nil {
 		ct := *r.Container
@@ -245,7 +242,6 @@ func TestSeveralCardsUnit(t *testing.T) {
 	}
 	one := parse("networks = [\"lan\"]\n")
 	r := parse("networks = [\"lan\", \"san\"]\nbridge = \"br0\"\n")
-	// The first card is what it was with one.
 	if r.VM.Network != "lan" || r.VM.MAC != one.VM.MAC || r.VM.HostBridge != "" || len(r.VM.NICs) != 2 {
 		t.Fatalf("vm = %+v", r.VM)
 	}
@@ -303,7 +299,6 @@ plain = "/etc/spawnah/plain"
 		t.Fatal(err)
 	}
 	rs := resource.FromConfig(c)
-	// The container first: the VM depends on it.
 	if len(rs) != 2 || rs[0].ID() != "container.mqtt" || rs[1].ID() != "vm.web" {
 		t.Fatalf("resources = %v, %v", rs[0].ID(), rs[1].ID())
 	}
@@ -384,7 +379,6 @@ ip = "10.9.0.50"
 	}
 	wantAll(t, "container on a macvlan", render(rs2[len(rs2)-1], o).Content,
 		" --link kind=macvlan,parent=eno1,mac="+hl.MAC+",address=192.168.1.50/24,gateway=192.168.1.1\n")
-	// One on no network of its own is left as it was.
 	if c, err := config.Parse("project = \"lab\"\n[container.a]\nimage = \"x\"\ncommand = [\"/bin/x\"]\n", t.TempDir()); err != nil {
 		t.Fatal(err)
 	} else if got := render(resource.FromConfig(c)[0], o).Content; strings.Contains(got, "ct-net-up") || strings.Contains(got, "network-namespace") {
@@ -392,7 +386,6 @@ ip = "10.9.0.50"
 	}
 }
 
-// Every unit must be readable back by discovery.
 func TestMetadataRoundTrip(t *testing.T) {
 	rs, o := resources(t), opts(t)
 	for _, r := range rs {
@@ -576,9 +569,7 @@ func TestHostBridgeUnit(t *testing.T) {
 	}
 }
 
-// A VM with credential commands on a network: attaching it reports to the
-// VM's note of trouble, and the VM is not taken for settled until it is
-// attached. One without commands has none of it.
+// Attaching a VM with credential commands reports to its trouble note.
 func TestCredentialCommandUnitOnANetwork(t *testing.T) {
 	c, err := config.Parse(`project = "lab"
 [network.lan]
@@ -639,10 +630,8 @@ func TestLogConsoleUnit(t *testing.T) {
 	}
 }
 
-// Encrypted files are named to systemd, which decrypts them; the commands
-// find the host's secrets in the unit's credentials directory, and vmspawn
-// loads the guest's encrypted credentials from there. A plain file is loaded
-// from where it is, as before.
+// Encrypted files are decrypted by systemd for the commands and for vmspawn to
+// load.
 func TestEncryptedCredentialsUnit(t *testing.T) {
 	c, err := config.Parse(`project = "lab"
 [vm.job]
@@ -735,9 +724,8 @@ func TestInjectFilesUnit(t *testing.T) {
 	}
 }
 
-// Each file is a line that writes it over what is there, with its mode,
-// setuid and the like included; an empty one with nothing to decode; and
-// no more than the guest's credentials have room for.
+// Each file is a line that writes it with its mode; an empty one has nothing to
+// decode; the total is bounded.
 func TestTmpfilesLines(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, content string, mode os.FileMode) string {

@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package host finds the spawnah resources that already exist on this
-// machine. There is no state file: each generated unit records what it is in
-// an [X-Spawnah] section, which systemd ignores.
+// machine.
 package host
 
 import (
@@ -31,21 +30,17 @@ type Existing struct {
 	// ImageDigest is the image the VM's disk was built from, if the
 	// registry could be asked at the time.
 	ImageDigest string
-	// Base names the cached disk the VM's own was copied from. Empty for
-	// units written before it was recorded.
+	// Base names the cached disk the VM's own was copied from.
 	Base string
-	// Spec is the spec the unit was rendered from, as JSON. Empty for units
-	// written before it was recorded.
+	// Spec is the spec the unit was rendered from, as JSON.
 	Spec     string
 	UnitPath string
-	// Active is whether the unit is running. Discover leaves it false; the
-	// caller fills it in from systemd.
+	// Active is whether the unit is running.
 	Active bool
 	// Disabled is whether the unit has been kept from starting at boot,
 	// filled in likewise.
 	Disabled bool
-	// Edited is whether the file is no longer what spawnah wrote. Never
-	// true of a unit written before the sum was recorded.
+	// Edited is whether the file is no longer what spawnah wrote.
 	Edited bool
 }
 

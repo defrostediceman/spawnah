@@ -18,17 +18,15 @@ import (
 	"time"
 )
 
-// LeaseTime is how long an address is handed out for. A client keeps the same
-// address across renewals and, while the pool has room, after expiry too.
+// LeaseTime is how long an address is handed out for.
 const LeaseTime = time.Hour
 
 // offerTime is how long an offered address is held for a client that has not
-// yet asked for it. Only a request makes a lease, so a guest that floods
-// discovers ties addresses up for a minute, not an hour.
+// yet asked for it.
 const offerTime = time.Minute
 
 // declined prefixes the key of an address a client reported as already in
-// use on the network. It is kept out of the pool for a lease time.
+// use on the network.
 const declined = "declined "
 
 var leaseHostnameRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
@@ -66,8 +64,6 @@ type Pool struct {
 	leases  map[string]Lease // by MAC
 	offers  map[string]offer // by MAC; never stored
 
-	// reserved, when set, returns the addresses kept for particular MACs.
-	// Its answer is used for reservedFor before it is asked again.
 	reserved    func() (map[string]netip.Addr, error)
 	fixed       map[string]netip.Addr
 	fixedByIP   map[netip.Addr]string
@@ -75,12 +71,6 @@ type Pool struct {
 	fixedErr    string
 }
 
-// addresses returns what each client may call its own: the address the pool
-// has down for it, and the one reserved for it, by MAC. A lease that has run
-// out still counts: the pool gives the address to nobody else until it has
-// to, and takes the record away when it does, so the address is one client's
-// at any time; and a guest that never renews, or whose lease another guest
-// gave up in its name, is not cut off.
 func (p *Pool) addresses() (leased, reserved map[string]netip.Addr) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -97,12 +87,8 @@ func (p *Pool) addresses() (leased, reserved map[string]netip.Addr) {
 	return leased, reserved
 }
 
-// reservedFor is how long a list of reservations is used before it is read
-// again. Reading it costs a look at the host's units, which a guest must not
-// be able to cause with every packet; a new VM takes longer than this to boot.
 const reservedFor = 2 * time.Second
 
-// reservations refreshes and returns the fixed addresses. Callers hold p.mu.
 func (p *Pool) reservations() (byMAC map[string]netip.Addr, byIP map[netip.Addr]string) {
 	if p.reserved == nil {
 		return nil, nil
@@ -132,9 +118,7 @@ func (p *Pool) reservations() (byMAC map[string]netip.Addr, byIP map[netip.Addr]
 	return p.fixed, p.fixedByIP
 }
 
-// NewPool loads the leases stored at path, if any. Leases outside subnet (the
-// subnet was changed) are dropped. A lease file that cannot be read as leases
-// is started afresh: refusing to serve would take the network down for it.
+// NewPool loads the leases stored at path, if any.
 func NewPool(subnet netip.Prefix, path string, logf func(format string, args ...any)) (*Pool, error) {
 	if logf == nil {
 		logf = func(string, ...any) {}
@@ -183,8 +167,6 @@ func ReadLeases(path string) ([]Lease, error) {
 
 func (p *Pool) Gateway() netip.Addr { return p.gateway }
 
-// usable reports whether ip can be leased: inside the subnet and not the
-// network, gateway or broadcast address.
 func (p *Pool) usable(ip netip.Addr) bool {
 	if !ip.Is4() || !p.subnet.Contains(ip) || ip == p.subnet.Addr() || ip == p.gateway {
 		return false
@@ -192,11 +174,8 @@ func (p *Pool) usable(ip netip.Addr) bool {
 	return p.subnet.Contains(ip.Next()) // the broadcast address has no successor in the subnet
 }
 
-// Offer returns the address for mac: the one reserved for it, else the one it
-// already holds or was just offered, else a free one, else one whose lease
-// has expired. ok is false when the pool is full, or when mac's reserved
-// address was declined as in use. The address is held for a short while; it
-// becomes a lease only when the client asks for it with Request.
+// Offer returns mac's reserved, held or offered address, else a free one, else
+// an expired one.
 func (p *Pool) Offer(mac string) (ip netip.Addr, ok bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -253,8 +232,6 @@ func (p *Pool) Offer(mac string) (ip netip.Addr, ok bool) {
 
 // Request makes or renews mac's lease on want, if want is the address
 // reserved for mac, or mac has no reservation and holds or was offered want.
-// A client holding an address since reserved for another is refused, and so
-// asks again and is given a different one.
 func (p *Pool) Request(mac string, want netip.Addr, hostname string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -291,8 +268,7 @@ func (p *Pool) Request(mac string, want netip.Addr, hostname string) bool {
 	return true
 }
 
-// Release ends mac's lease on ip. The address is kept for mac until the pool
-// needs it, so a VM that restarts gets the same address back.
+// Release ends mac's lease on ip.
 func (p *Pool) Release(mac string, ip netip.Addr) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -318,16 +294,11 @@ func (p *Pool) Decline(mac string, ip netip.Addr) {
 	}
 }
 
-// inUseElsewhere reports whether a client declined ip, having found it in
-// use on the network, within the last lease time. Callers hold p.mu.
 func (p *Pool) inUseElsewhere(ip netip.Addr) bool {
 	l, ok := p.leases[declined+ip.String()]
 	return ok && l.Expires.After(p.now())
 }
 
-// save writes the pool atomically. A failure is not fatal to serving: the
-// leases in memory stay authoritative until the next successful write.
-// Callers hold p.mu.
 func (p *Pool) save() {
 	if p.path == "" {
 		return

@@ -1,12 +1,9 @@
 name: Setup just (pinned)
-description: >
-  Install just 1.59.0 from its release tarball, checked against a pinned SHA-256
-  on every run, with no cache: a cache could be written by a job that ran
-  untrusted code and restored into one that holds secrets or a write token.
+description: Install just 1.59.0, hash-checked and uncached
 runs:
   using: composite
   steps:
-    - name: Install just 1.59.0 (hash-checked, uncached)
+    - name: Install just
       shell: bash
       run: |
         [[ "$(uname -m)" == x86_64 ]] || { echo "::error::these jobs run on x86_64"; exit 1; }

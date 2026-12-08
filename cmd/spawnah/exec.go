@@ -27,20 +27,14 @@ import (
 const execUsage = "usage: spawnah exec [-f FILE] [-u USER] [-it] NAME [COMMAND [ARG...]]"
 
 // execUserRe is what -u takes: root, or a user and group number inside the
-// container. A name would have to be looked up in the container's files.
+// container.
 var execUserRe = regexp.MustCompile(`^(root|[0-9]{1,10}(:[0-9]{1,10})?)$`)
 
-// termRe is a terminal's name that goes into a shell command as it is.
 var termRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
 
-// cmdExec runs a command in a running container, as podman exec does: in
-// every one of its namespaces and in its cgroup, so that its memory limit
-// holds and a stop ends it too, as the user its program runs as, in its
-// program's directory and with its program's environment. With no command
-// it runs a shell. It returns the command's own exit status.
-//
-// In a VM it runs it over SSH, as root unless -u says otherwise: see
-// execVM.
+// cmdExec runs a command in a running container, as podman exec does: in all
+// its namespaces and its cgroup, as its program's user, directory and
+// environment.
 func cmdExec(ctx context.Context, e env, cfg *config.Config, name string, argv []string, o execOpts) (int, error) {
 	user, mode := o.user, o.mode
 	if user != "" && !execUserRe.MatchString(user) {
@@ -65,17 +59,12 @@ func cmdExec(ctx context.Context, e env, cfg *config.Config, name string, argv [
 		// An image with none, such as a distroless one, gets nsenter's own
 		// word for it: "failed to execute /bin/sh".
 		argv = []string{"/bin/sh"}
-		// The terminal is this one, which the program's environment knows
-		// nothing of. Its name goes in by way of the shell, being only
-		// letters and the like: see below for why not by nsenter's.
 		if term := os.Getenv("TERM"); termRe.MatchString(term) {
 			argv = []string{"/bin/sh", "-c", "TERM=" + term + " exec /bin/sh"}
 		}
 	}
 	// nsenter takes the program's environment itself, once in the
-	// container, with --env. The program sets it, and so the container,
-	// which must have no say in how nsenter runs on the host as root: with
-	// LD_PRELOAD, for one, it would. nsenter is given only a PATH.
+	// container, with --env.
 	args := []string{"--target", pid, "--all", "--join-cgroup", "--wd", "--env"}
 	switch user {
 	case "":
@@ -89,10 +78,7 @@ func cmdExec(ctx context.Context, e env, cfg *config.Config, name string, argv [
 		}
 		args = append(args, "--setuid="+uid, "--setgid="+gid)
 	}
-	// nsenter finds the program by its number. One that has ended since it
-	// was looked up may have left the number to a process of the host's,
-	// whose namespaces nsenter would then enter: it is looked up again just
-	// before. That leaves a moment, not a window.
+	// nsenter finds the program by its number.
 	if again, err := e.containerProgram(ctx, cfg.Project, name); err != nil || again != pid {
 		return exitError, hint.New(fmt.Sprintf("%s's program changed while exec was starting", machine), "run it again")
 	}
@@ -121,7 +107,6 @@ func (e env) containerProgram(ctx context.Context, project, name string) (string
 	if err != nil || n <= 0 {
 		return "", notRunning
 	}
-	// And it is still that child, in the container's unit.
 	status, err := os.ReadFile(filepath.Join(e.proc, strconv.Itoa(n), "status"))
 	if err != nil || !bytes.Contains(append([]byte("\n"), status...), []byte("\nPPid:\t"+strconv.Itoa(leader)+"\n")) {
 		return "", notRunning
@@ -149,8 +134,6 @@ func containerNotRunning(project, name string) error {
 		"start it with: spawnah up; see why it stopped with: spawnah status")
 }
 
-// unitCgroup is the control group of process pid, as its path under the
-// cgroup root, if it is one of the container's unit's.
 func (e env) unitCgroup(pid int, project, name string) (string, bool) {
 	cgroup, err := os.ReadFile(filepath.Join(e.proc, strconv.Itoa(pid), "cgroup")) //nolint:gosec // a number
 	if err != nil {
@@ -167,10 +150,6 @@ func (e env) unitCgroup(pid int, project, name string) (string, bool) {
 	return "", false
 }
 
-// interactive runs a command for the one at this terminal, without handing
-// it the terminal: see console.Run. No core is dumped: nsenter passes on a
-// crash of what it ran by crashing too, and it has the container's
-// environment in its memory.
 func interactive(argv, environ []string, mode console.Mode) (int, error) {
 	_ = unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{})
 	code, err := console.Run(argv, environ, os.Stdin, os.Stdout, mode)
@@ -180,21 +159,15 @@ func interactive(argv, environ []string, mode console.Mode) (int, error) {
 	return code, err
 }
 
-// execOpts are exec's flags.
 type execOpts struct {
-	// user is -u's.
-	user string
-	// mode is how the command is connected: -i, -t or neither.
-	mode console.Mode
-	// console attaches to a VM's console, whatever its guest answers.
+	user    string
+	mode    console.Mode
 	console bool
-	// escape is the key that detaches from a VM's console.
-	escape string
+	escape  string
 }
 
-// podmanFlags splits podman's -it and -ti into -i -t, which the flag
-// package takes one at a time, before the container's name only: what comes
-// after is the command's.
+// podmanFlags splits -it and -ti before the container's name; what follows it
+// is the command's.
 func podmanFlags(args []string) []string {
 	out := make([]string, 0, len(args)+1)
 	for i := 0; i < len(args); i++ {

@@ -1,14 +1,5 @@
 name: Dependencies
 
-# Weekly, keep moving to the newest Go: the golang image, go.mod's go line,
-# every module and the Go tools (`just deps-bump-go`), then everything pr.yml
-# runs, then a PR. A PR opened with github.token starts no pull_request run,
-# which is why the checks are run here first.
-# The bump job runs the new modules' code: it holds no write token, and nothing
-# it writes is run later. just comes uncached in every workflow, so no job can
-# plant a binary for another. The PR job refuses a diff that isn't only pins
-# (`just deps-check`, run from main's justfile).
-
 on:
   schedule:
     - cron: "0 6 * * 1"
@@ -62,7 +53,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # the bot-branch check walks main's history
+          fetch-depth: 0
       - uses: ./.github/actions/setup-just-pinned
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -72,7 +63,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PATCH: ${{ runner.temp }}/deps/deps.patch
         run: |
-          # the recipe runs from main's justfile, never from the patched one
           cp justfile "$RUNNER_TEMP/justfile"
           git apply --include=justfile --include=go.mod --include=go.sum -- "$PATCH"
           just --justfile "$RUNNER_TEMP/justfile" --working-directory . deps-check

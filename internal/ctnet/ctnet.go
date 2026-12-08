@@ -1,12 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The spawnah authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Package ctnet makes the network namespace a container runs in when it has
-// interfaces of its own: one veth per spec's network, the host's end a port
-// of the network's bridge and the container's end configured from the
-// network's DHCP server; and at most one on a network of the host's, with an
-// address of its own. A container runs one program and nothing in it asks
-// for an address, so it is asked for here, before the program starts.
+// Package ctnet makes the network namespace for a container with interfaces of
+// its own.
 package ctnet
 
 import (
@@ -45,8 +41,7 @@ const (
 	KindMacvlan = "macvlan"
 	KindIpvlan  = "ipvlan"
 	// KindInterface is the host's NIC Parent itself, moved into the
-	// namespace. The kernel gives it back to the host when the namespace
-	// goes.
+	// namespace.
 	KindInterface = "interface"
 )
 
@@ -147,8 +142,7 @@ func (l Link) String() string {
 	return strings.Join(fields, ",")
 }
 
-// Name is the container's end of the i'th link, as the program sees it. A
-// NIC moved in keeps its name, which it goes back to the host with.
+// Name is the container's end of the i'th link, as the program sees it.
 func (l Link) Name(i int) string {
 	if l.Kind == KindInterface {
 		return l.Parent
@@ -156,10 +150,8 @@ func (l Link) Name(i int) string {
 	return fmt.Sprintf("eth%d", i)
 }
 
-// Up makes the namespace name with the links, first taking away whatever is
-// left of an earlier one, and waits up to the context's end for each link's
-// address. A link on a network with a way out gets a default route; the
-// first such link's is preferred.
+// Up makes the namespace with the links, replacing any leftover, and waits for
+// each link's address.
 func Up(ctx context.Context, name string, links []Link, logf func(string, ...any)) (err error) {
 	if err := Down(name, links); err != nil {
 		return err
@@ -215,7 +207,6 @@ func newNamed(name string) (netns.NsHandle, error) {
 	}
 	if serr := netns.Set(orig); serr != nil {
 		// The thread is in the wrong namespace; it must not be used again.
-		// Not unlocking it makes the runtime end it.
 		runtime.LockOSThread()
 		return 0, serr
 	}
@@ -223,10 +214,7 @@ func newNamed(name string) (netns.NsHandle, error) {
 }
 
 // openUp sets, in the namespace the calling thread is in, what an
-// unprivileged program may do there. The namespace is the host's root's, and
-// the container's root is an unprivileged user on the host: without this it
-// could not take a port below 1024, which is what a web server listens on, or
-// ping. Both are the namespace's own settings and reach nothing beyond it.
+// unprivileged program may do there.
 func openUp() error {
 	for file, value := range map[string]string{
 		"/proc/sys/net/ipv4/ip_unprivileged_port_start": "0",
@@ -283,9 +271,8 @@ func addLink(ctx context.Context, h *netlink.Handle, ns netns.NsHandle, i int, l
 		}
 		attrs := netlink.LinkAttrs{Name: l.Name(i), ParentIndex: parent.Attrs().Index,
 			HardwareAddr: mac, Namespace: netlink.NsFd(int(ns))}
-		// Bridge mode, so that what else is on the NIC in that mode, the
-		// host's own macvlan for instance, reaches it; L2, so that it is on
-		// the NIC's network as itself, under the NIC's MAC.
+		// Bridge mode reaches other macvlans on the NIC, such as the host's
+		// own.
 		var link netlink.Link = &netlink.Macvlan{LinkAttrs: attrs, Mode: netlink.MACVLAN_MODE_BRIDGE}
 		if l.Kind == KindIpvlan {
 			link = &netlink.IPVlan{LinkAttrs: attrs, Mode: netlink.IPVLAN_MODE_L2}
@@ -314,9 +301,8 @@ func addLink(ctx context.Context, h *netlink.Handle, ns netns.NsHandle, i int, l
 	return h.LinkSetUp(inner)
 }
 
-// waitLink waits for an interface of the host's, of the type if one is
-// given: a network's bridge, which its daemon makes as it starts, or one the
-// host makes late in its boot.
+// waitLink waits for a host interface, of type typ if given, which may appear
+// late in boot.
 func waitLink(ctx context.Context, name, typ string) error {
 	for {
 		link, err := netlink.LinkByName(name)
@@ -338,7 +324,6 @@ func waitLink(ctx context.Context, name, typ string) error {
 	}
 }
 
-// configure sets the link's address: its own, or the one the network gives it.
 func configure(ctx context.Context, h *netlink.Handle, ns netns.NsHandle, i int, l Link, logf func(string, ...any)) error {
 	if l.Kind != KindNetwork {
 		return configureFixed(h, i, l, logf)
@@ -355,9 +340,8 @@ func configure(ctx context.Context, h *netlink.Handle, ns netns.NsHandle, i int,
 		if ip, ok = netip.AddrFromSlice(ack.YourIPAddr.To4()); !ok {
 			return fmt.Errorf("bridge %s: the answer has no address", l.Bridge)
 		}
-		// The network reads its reservations from the units every few
-		// seconds, and a container asks the moment it is made: one whose
-		// unit is new can be answered before its reservation is known.
+		// Reservations are read every few seconds, so a new container may be
+		// answered before its own is known.
 		if !l.IP.IsValid() || ip == l.IP {
 			break
 		}
@@ -380,8 +364,6 @@ func configure(ctx context.Context, h *netlink.Handle, ns netns.NsHandle, i int,
 	return setAddress(h, l.Name(i), netip.PrefixFrom(ip, bits), gw, 100+i)
 }
 
-// configureFixed sets a link's own address and default route. Its route is
-// preferred to the spec's networks'.
 func configureFixed(h *netlink.Handle, i int, l Link, logf func(string, ...any)) error {
 	where := l.Parent
 	if l.Kind == KindBridge {
@@ -395,8 +377,6 @@ func configureFixed(h *netlink.Handle, i int, l Link, logf func(string, ...any))
 	return setAddress(h, l.Name(i), l.Address, l.Gateway, 50)
 }
 
-// setAddress puts an address on an interface in the namespace, and a default
-// route through gw, if it is valid, with the metric.
 func setAddress(h *netlink.Handle, name string, addr netip.Prefix, gw netip.Addr, metric int) error {
 	link, err := h.LinkByName(name)
 	if err != nil {
@@ -415,9 +395,6 @@ func setAddress(h *netlink.Handle, name string, addr netip.Prefix, gw netip.Addr
 	return nil
 }
 
-// request runs one DHCP exchange on the link. The client's socket is opened
-// inside the namespace and stays in it, so the exchange itself can run on any
-// thread.
 func request(ctx context.Context, ns netns.NsHandle, link string) (*nclient4.Lease, error) {
 	c, err := clientIn(ns, link)
 	if err != nil {
@@ -460,8 +437,7 @@ func clientIn(ns netns.NsHandle, link string) (*nclient4.Client, error) {
 }
 
 // Down takes the namespace away, and with it the container's ends of the
-// links, and removes any host end still there. A namespace that is not there
-// is not an error.
+// links, and removes any host end still there.
 func Down(name string, links []Link) error {
 	if err := giveBack(name); err != nil {
 		return err
@@ -497,12 +473,6 @@ func Down(name string, links []Link) error {
 	return nil
 }
 
-// giveBack moves every NIC of the host's that is in the namespace back to
-// the host's. The kernel would give a physical one back when the namespace
-// goes, but it deletes a virtual one, a VLAN or a bond for instance, with the
-// namespace. What spawnah made there itself is left to go with it. It is
-// found in the namespace, not from the links: the unit that stops a
-// container may no longer have them.
 func giveBack(name string) error {
 	ns, err := netns.GetFromPath(Path(name))
 	if errors.Is(err, os.ErrNotExist) {

@@ -41,7 +41,6 @@ func rootShell(t *testing.T, shell string, extra ...string) string {
 	return socket
 }
 
-// waitPrompt waits for the console to show a prompt.
 func waitPrompt(t *testing.T, socket string) {
 	t.Helper()
 	for range 50 {
@@ -66,8 +65,7 @@ func runOn(t *testing.T, socket, command string) (int, string, error) {
 }
 
 // A command typed at a shell's prompt: what it printed, without the lines
-// typed or the prompt, and how it ended. At sh's and at bash's, whose
-// readline is what a Fedora guest has.
+// typed or the prompt, and how it ended.
 func TestRunOnConsole(t *testing.T) {
 	for _, shell := range []string{"sh", "bash"} {
 		t.Run(shell, func(t *testing.T) {
@@ -110,7 +108,6 @@ func TestRunOnConsoleInterrupted(t *testing.T) {
 	start := time.Now()
 	var out bytes.Buffer
 	code, err := RunOnConsole(ctx, socket, "echo started; sleep 30; echo not-here", &out, 5*time.Second)
-	// The terminal shows the ^C, as any does.
 	if err != nil || code != 130 || strings.TrimSuffix(out.String(), "^C") != "started\n" || time.Since(start) > 8*time.Second {
 		t.Errorf("code %d, err %v, out %q, took %s", code, err, out.String(), time.Since(start))
 	}

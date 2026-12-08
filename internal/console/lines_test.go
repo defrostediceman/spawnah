@@ -12,7 +12,6 @@ import (
 	"unicode/utf8"
 )
 
-// logged runs what is written through a Lines and returns what came out.
 func logged(t *testing.T, pieces ...string) string {
 	t.Helper()
 	var out safeBuffer
@@ -44,9 +43,7 @@ func (s *safeBuffer) String() string {
 }
 
 func TestLines(t *testing.T) {
-	// Written in pieces that do not end where lines do, with what a booting
-	// guest prints: carriage returns, colour, a window title, a terminal
-	// query, blank lines, a prompt with no newline.
+	// Pieces that do not end on lines, with what a booting guest prints.
 	got := logged(t,
 		"[  OK  ] Started \x1b[0;1;39msshd.ser", "vice\x1b[0m.\r\n\r\n",
 		"\x1b]0;root@web\x07\x1bP+q6E616D65\x1b\\login: ", "\n", "\tindented\x00\x08 line\n", "no newline yet")

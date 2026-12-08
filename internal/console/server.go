@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package console keeps a VM's serial console reachable while the VM runs as
-// a service. The server runs systemd-vmspawn on a pseudo-terminal and shares
-// that terminal on a unix socket; the client attaches a real terminal to it.
+// a service.
 package console
 
 import (
@@ -23,9 +22,7 @@ import (
 )
 
 // Detach is the byte that ends a client's session unless the client chose
-// another: Ctrl-], as in telnet and `virsh console`. It is never passed on
-// to the VM whichever the client's is, because systemd-vmspawn kills the VM
-// when it sees it three times in a row.
+// another: Ctrl-], as in telnet and `virsh console`.
 const Detach = 0x1d
 
 // scrollback is how much recent output a newly attached client is shown.
@@ -51,7 +48,7 @@ type Server struct {
 }
 
 // Run starts the command and serves its terminal until the command exits,
-// returning its exit code. Cancelling ctx sends the command SIGTERM.
+// returning its exit code.
 func (s *Server) Run(ctx context.Context) (int, error) {
 	master, slave, err := openPTY()
 	if err != nil {
@@ -114,8 +111,6 @@ func (s *Server) abort(cmd *exec.Cmd, err error) error {
 	return err
 }
 
-// output copies what the command prints to every client and remembers the
-// most recent of it for clients that attach later.
 func (s *Server) output(master *os.File) {
 	buf := make([]byte, 32<<10)
 	for {
@@ -162,7 +157,6 @@ func (s *Server) accept(ln net.Listener, master *os.File) {
 	}
 }
 
-// input copies a client's keystrokes to the command.
 func (s *Server) input(conn net.Conn, master *os.File) {
 	defer func() {
 		s.mu.Lock()
@@ -184,8 +178,6 @@ func (s *Server) input(conn net.Conn, master *os.File) {
 	}
 }
 
-// withoutDetach drops the detach byte in place. Clients do not send it; this
-// is so that nothing writing to the socket can kill the VM by accident.
 func withoutDetach(b []byte) []byte {
 	out := b[:0]
 	for _, c := range b {
@@ -196,8 +188,6 @@ func withoutDetach(b []byte) []byte {
 	return out
 }
 
-// openPTY returns both ends of a new pseudo-terminal, sized like a serial
-// terminal.
 func openPTY() (master, slave *os.File, err error) {
 	master, err = os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
 	if err != nil {

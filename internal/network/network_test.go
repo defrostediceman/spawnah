@@ -27,7 +27,6 @@ func testPool(t *testing.T, cidr string) (*Pool, *time.Time) {
 	return p, &now
 }
 
-// lease takes mac through an offer and the request that makes it a lease.
 func lease(t *testing.T, p *Pool, mac, hostname string) netip.Addr {
 	t.Helper()
 	ip, ok := p.Offer(mac)
@@ -403,9 +402,7 @@ func TestGuardRules(t *testing.T) {
 		}, nil
 	}}
 	g.refresh()
-	// Before any client has asked for anything, a reservation already
-	// counts: a guest set up by hand with its reserved address is let
-	// through.
+	// A reservation counts before any client has asked for an address.
 	want := "vt-a " + leased + " []\nvt-b " + fixed + " [10.9.0.20]\nvt-c " + both + " [10.9.0.30]\nvt-d " + fresh + " []\n"
 	if got := describeGuard(g.rules()); got != want {
 		t.Errorf("before any lease:\n%s\nwant:\n%s", got, want)
@@ -420,9 +417,8 @@ func TestGuardRules(t *testing.T) {
 		t.Errorf("after a lease:\n%s\nwant:\n%s", got, want)
 	}
 
-	// A lease that was given up, or ran out, still counts until the address
-	// goes to another: a guest that never renews is not cut off, and nor is
-	// one whose lease was given up in its name.
+	// A lapsed or released lease still counts until the address goes to
+	// another.
 	pool.Release(leased, ip)
 	if got := describeGuard(g.rules()); got != want {
 		t.Errorf("after a release:\n%s\nwant:\n%s", got, want)

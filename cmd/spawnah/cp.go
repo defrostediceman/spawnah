@@ -28,22 +28,15 @@ const cpUsage = "usage: spawnah cp [-f FILE] CONTAINER:PATH HOSTPATH, or HOSTPAT
 
 // cpSide is one side of a copy, the host's or a running container's.
 type cpSide struct {
-	// root is the whole of it: / for the host, the container's root.
 	root *os.Root
-	// user is root in the container, as the host numbers it: what is done
-	// on its side is done as that user, with no other rights, so that it
-	// reaches nothing the container's root could not, and what is made
-	// there is its. -1 on the host's side, where it is done as root.
+	// user is the container's root as the host numbers it: its side of the copy
+	// runs as that user and no more.
 	user, group int
-	// mask is taken off the modes of what is made here.
-	mask fs.FileMode
-	// skipped is what could not be read here, and was gone past.
-	skipped *[]string
-	// ctx ends the copy when it is done: Ctrl-C.
-	ctx context.Context
+	mask        fs.FileMode
+	skipped     *[]string
+	ctx         context.Context
 }
 
-// do runs f as the side's user, on this thread, which cmdCp has locked.
 func (s cpSide) do(f func() error) error {
 	if s.user < 0 {
 		return f()
@@ -66,9 +59,8 @@ func (s cpSide) skip(where string, err error) error {
 	return cpErr(where, err)
 }
 
-// asUser runs f with this thread's file access that of user id, group id,
-// with no other groups and none of root's rights over files; as it was
-// after. The thread must be locked: these are the thread's own.
+// asUser runs f with this thread's file access that of uid and gid, with no
+// supplementary groups or file capabilities.
 func asUser(uid, gid int, f func() error) error {
 	groups, err := unix.Getgroups()
 	if err != nil {
@@ -102,8 +94,6 @@ func asUser(uid, gid int, f func() error) error {
 	return f()
 }
 
-// cpArg is a path as given: the path itself, cleaned and from /, whether
-// it ended in a slash, and whether in /. , for a directory's contents.
 type cpArg struct {
 	path     string
 	dir      bool
@@ -112,16 +102,6 @@ type cpArg struct {
 
 // cmdCp copies a file or a directory between the host and a running
 // container, either way, as podman cp does.
-//
-// The container's side is reached through its init's root on the host. The
-// path given is followed there as the container would follow it, and never
-// out of it. Below that, nothing is followed on either side: every file,
-// directory and link is read and made by its name in a directory already
-// open, a link is copied as a link, a file is copied only if it is still the
-// regular file it was seen to be, and nothing that is there already is
-// written through. So what a container has made of its files, or makes of
-// them while they are copied, cannot have a copy written anywhere but where
-// it was asked for. What is copied in belongs to root in the container.
 func cmdCp(ctx context.Context, e env, cfg *config.Config, from, to string) error {
 	srcName, srcPath, srcIn := cpSplit(cfg, from)
 	dstName, dstPath, dstIn := cpSplit(cfg, to)
@@ -154,9 +134,8 @@ func cmdCp(ctx context.Context, e env, cfg *config.Config, from, to string) erro
 	var skipped []string
 	host := cpSide{root: hostRoot, user: -1, mask: 0o022, skipped: &skipped}
 	ct.skipped = &skipped
-	// The container's side is done as its root, which is this thread's
-	// alone: it is kept to this goroutine, and never handed back, so that
-	// no other goroutine runs on a thread whose rights were changed.
+	// Credentials are per thread: this goroutine keeps the thread and never
+	// hands it back.
 	runtime.LockOSThread()
 	host.ctx, ct.ctx = ctx, ctx
 	// Interrupted once, the copy ends where it is; a second Ctrl-C ends
@@ -191,9 +170,6 @@ func cmdCp(ctx context.Context, e env, cfg *config.Config, from, to string) erro
 	return nil
 }
 
-// cpSplit reads NAME:PATH, where NAME is one of the spec's VMs or
-// containers. A path that starts with / or . is the host's, whatever it
-// holds.
 func cpSplit(cfg *config.Config, s string) (string, string, bool) {
 	if strings.HasPrefix(s, "/") || strings.HasPrefix(s, ".") {
 		return "", "", false
@@ -208,7 +184,6 @@ func cpSplit(cfg *config.Config, s string) (string, string, bool) {
 	return name, p, true
 }
 
-// cpParse is p as a cpArg, relative to dir if it is relative.
 func cpParse(p, dir string) cpArg {
 	a := cpArg{
 		contents: p == "." || strings.HasSuffix(p, "/."),
@@ -232,11 +207,8 @@ func cwd() string {
 	return d
 }
 
-// inRoot is p with every link on the way to it followed as it would be
-// with root as /: an absolute link starts again from root, and .. goes no
-// higher than it. What is not there yet is left as it is. What it gives has
-// no links left in it, but they can change before it is used: root's own
-// checks still refuse a path that would leave it.
+// inRoot is p with every link on the way followed as it would be with root
+// as /: an absolute link starts again from root, and .. stops there.
 func inRoot(root *os.Root, p string) (string, error) {
 	var done []string
 	rest := strings.Split(p, "/")
@@ -255,8 +227,6 @@ func inRoot(root *os.Root, p string) (string, error) {
 		next := path.Join(append(done, c)...)
 		fi, err := root.Lstat(next)
 		if err != nil || fi.Mode()&fs.ModeSymlink == 0 {
-			// Not there, or not a link: taken as it is, and what follows
-			// is not there either.
 			done = append(done, c)
 			if err != nil {
 				done = append(done, rest...)
@@ -293,9 +263,8 @@ func (e env) containerRoot(ctx context.Context, project, name string) (cpSide, e
 	if err != nil {
 		return cpSide{}, fmt.Errorf("opening %s's root: %w", name, err)
 	}
-	// Opened, it is that process's for good: whether the process is still
-	// the container's init is asked after, so a number that passed to
-	// another process since is not taken for it.
+	// Checked after opening, so a PID reused by another process is not taken
+	// for the init.
 	uidMap, uerr := os.ReadFile(filepath.Join(e.proc, strconv.Itoa(leader), "uid_map")) //nolint:gosec // a number
 	gidMap, gerr := os.ReadFile(filepath.Join(e.proc, strconv.Itoa(leader), "gid_map")) //nolint:gosec // a number
 	if _, ok := e.unitCgroup(leader, project, name); !ok || uerr != nil || gerr != nil {
@@ -303,8 +272,7 @@ func (e env) containerRoot(ctx context.Context, project, name string) (cpSide, e
 		return cpSide{}, containerNotRunning(project, name)
 	}
 	// Who its root is, as nspawn mapped it: a whole range of the host's,
-	// and never the host's root. A map that is not so was not made by
-	// nspawn, but by what runs in the container, and is not taken.
+	// and never the host's root.
 	uid, gid := rootOf(uidMap), rootOf(gidMap)
 	if uid <= 0 || gid <= 0 {
 		_ = root.Close()
@@ -314,9 +282,8 @@ func (e env) containerRoot(ctx context.Context, project, name string) (cpSide, e
 	return cpSide{root: root, user: uid, group: gid}, nil
 }
 
-// rootOf is the host's number for root in a user namespace with this map,
-// if the map gives it a whole range of 65536 of the host's, as nspawn's
-// --private-users=pick does; -1 if it does not.
+// rootOf is the host uid of root in a user namespace mapping a whole 65536
+// range, as nspawn's --private-users=pick does; -1 otherwise.
 func rootOf(m []byte) int {
 	for _, line := range strings.Split(string(m), "\n") {
 		f := strings.Fields(line)
@@ -333,7 +300,7 @@ func rootOf(m []byte) int {
 }
 
 // cpCopy copies src to dst as cp -r would: into dst if that is a directory,
-// as dst if it is not there yet; with SRC/. , what the directory holds.
+// as dst if it is not there yet; SRC/. copies what the directory holds.
 func cpCopy(src cpSide, sa cpArg, dst cpSide, da cpArg) error {
 	// The paths given are followed, links and all, as each side would:
 	// the host's root is /, so that it follows its own as it does.
@@ -380,7 +347,6 @@ func cpCopy(src cpSide, sa cpArg, dst cpSide, da cpArg) error {
 	case err == nil && sfi.IsDir():
 		return fmt.Errorf("cannot copy directory /%s onto file /%s", sp, dp)
 	case err == nil:
-		// A file onto a file: replaced.
 	case errors.Is(err, fs.ErrNotExist):
 		if da.dir {
 			return fmt.Errorf("/%s: no such directory", dp)
@@ -391,7 +357,6 @@ func cpCopy(src cpSide, sa cpArg, dst cpSide, da cpArg) error {
 	return cpInto(src, sDir, sName, sfi, dst, path.Dir(dp), path.Base(dp), dp)
 }
 
-// cpInto copies name in sDir into the directory at dir, as dname.
 func cpInto(src cpSide, sDir *os.Root, name string, fi fs.FileInfo, dst cpSide, dir, dname, where string) error {
 	var to *os.Root
 	if err := dst.do(func() (err error) { to, err = openDir(dst.root, dir); return }); err != nil {
@@ -404,9 +369,6 @@ func cpInto(src cpSide, sDir *os.Root, name string, fi fs.FileInfo, dst cpSide, 
 	return cpNode(src, sDir, name, fi, dst, to, dname, where)
 }
 
-// cpNode copies the file, directory or link name in sDir to dname in dDir,
-// which was seen as fi. where is its path on the destination side, for
-// messages.
 func cpNode(src cpSide, sDir *os.Root, name string, fi fs.FileInfo, dst cpSide, dDir *os.Root, dname, where string) error {
 	mode := fi.Mode()
 	perm := mode.Perm() &^ dst.mask
@@ -440,9 +402,8 @@ func cpNode(src cpSide, sDir *os.Root, name string, fi fs.FileInfo, dst cpSide, 
 		}); err != nil {
 			return err
 		}
-		// What it held when it was looked at, and no more, holes kept: a
-		// file the container goes on writing to, or one mostly hole, does
-		// not fill the other side.
+		// Only the size seen, holes kept: a growing or sparse file cannot fill
+		// the other side.
 		err := copyData(src.ctx, out, in, fi.Size())
 		if err == nil {
 			err = dst.do(func() error { return out.Chmod(perm) })
@@ -451,7 +412,6 @@ func cpNode(src cpSide, sDir *os.Root, name string, fi fs.FileInfo, dst cpSide, 
 			err = cerr
 		}
 		if errors.Is(err, errChanged) {
-			// Not left half copied, or made up.
 			_ = dst.do(func() error { return dDir.Remove(dname) })
 			return src.skip(where, err)
 		}
@@ -463,7 +423,6 @@ func cpNode(src cpSide, sDir *os.Root, name string, fi fs.FileInfo, dst cpSide, 
 			return src.skip(where, err)
 		}
 		defer from.Close()
-		// A directory that is there is copied into, its mode left as it is.
 		made := false
 		var into *os.Root
 		if err := dst.do(func() error {
@@ -502,11 +461,9 @@ func cpNode(src cpSide, sDir *os.Root, name string, fi fs.FileInfo, dst cpSide, 
 			return cpErr(where, d.Chmod(perm))
 		})
 	}
-	// A device, pipe or socket is not copied.
 	return src.skip(where, errNotCopied)
 }
 
-// cpEach copies everything in from into into, each once.
 func cpEach(src cpSide, from *os.Root, dst cpSide, into *os.Root, where string) error {
 	var names []string
 	if err := src.do(func() error {
@@ -563,9 +520,8 @@ func clear(dir *os.Root, name, where string) error {
 	return cpErr(where, dir.Remove(name))
 }
 
-// openRegular opens name in dir for reading if it is still the regular file
-// fi says: not a link, pipe or device put in its place since, which could
-// lead out of the directory, block or never end.
+// openRegular opens name if it is still the regular file fi describes, not a
+// link, pipe or device swapped in.
 func openRegular(dir *os.Root, name string, fi fs.FileInfo) (*os.File, error) {
 	f, err := dir.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -579,10 +535,6 @@ func openRegular(dir *os.Root, name string, fi fs.FileInfo) (*os.File, error) {
 	return f, nil
 }
 
-// openDir opens the directory at p under root.
-//
-// Every directory is opened by way of its own ".": so it is opened as a
-// directory, and a pipe put in its place is refused, not waited on.
 func openDir(root *os.Root, p string) (*os.Root, error) {
 	if p == "." || p == "" {
 		return root.OpenRoot(".")
@@ -607,9 +559,8 @@ func openSubdir(dir *os.Root, name string, fi fs.FileInfo) (*os.Root, error) {
 
 var errInterrupted = errors.New("interrupted: what was copied so far is left as it is")
 
-// copyData copies the first size bytes of in to out, which is new and
-// empty, skipping in's holes, so that out has the same; stopping when ctx
-// ends.
+// copyData copies the first size bytes of in to the new file out, keeping
+// holes, until ctx ends.
 func copyData(ctx context.Context, out, in *os.File, size int64) error {
 	r := ctxReader{ctx: ctx, r: in}
 	for off := int64(0); off < size; {
@@ -629,7 +580,6 @@ func copyData(ctx context.Context, out, in *os.File, size int64) error {
 			hole = size
 		}
 		if data < off || hole <= data {
-			// Its holes moving as it is read: changed under the copy.
 			return errChanged
 		}
 		if _, err := in.Seek(data, io.SeekStart); err != nil {
@@ -657,7 +607,6 @@ func copyData(ctx context.Context, out, in *os.File, size int64) error {
 	return out.Truncate(size)
 }
 
-// ctxReader is r until ctx ends.
 type ctxReader struct {
 	ctx context.Context
 	r   io.Reader
@@ -674,10 +623,8 @@ func (c ctxReader) Read(p []byte) (int, error) {
 // be once opened: changed in the container while it was copied.
 var errChanged = errors.New("changed while it was copied")
 
-// errNotCopied is a device, pipe or socket: what cp does not copy.
 var errNotCopied = errors.New("not a file, directory or link")
 
-// cpErr says which path an error is of, as its side names it.
 func cpErr(p string, err error) error {
 	if err == nil {
 		return nil

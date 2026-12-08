@@ -39,15 +39,12 @@ memory = "4G"
 networks = ["lan"]
 `
 
-// fakeState reports every unit as running unless told otherwise.
 type fakeState struct {
 	stopped  map[string]bool
 	failed   map[string]bool
 	disabled map[string]bool
-	// health is what systemctl would show for a unit; none is a unit that
-	// has never been restarted.
-	health map[string]string
-	calls  []string
+	health   map[string]string
+	calls    []string
 }
 
 func (s *fakeState) Health(_ context.Context, unit string) (int, []credFailure) {
@@ -62,7 +59,6 @@ func (s *fakeState) Start(_ context.Context, u string) error      { return s.do(
 func (s *fakeState) Restart(_ context.Context, u string) error    { return s.do("restart", u) }
 func (s *fakeState) Stop(_ context.Context, u string) error       { return s.do("stop", u) }
 
-// do keeps what was asked of systemd, as "verb unit".
 func (s *fakeState) do(verb, unit string) error {
 	s.calls = append(s.calls, verb+" "+unit)
 	return nil
@@ -109,7 +105,6 @@ func (f *fixture) writeSpec(s string) {
 	}
 }
 
-// install writes the units the current spec renders to, as `up` would.
 func (f *fixture) install() {
 	f.t.Helper()
 	c, err := config.Load(f.specPath)
@@ -713,13 +708,11 @@ func TestStatusShowsRestartsAndFailedCredentialCommand(t *testing.T) {
 		t.Errorf("said too much:\n%s", out)
 	}
 
-	// systemd has forgotten the outcomes: the unit is still pointed at.
 	st.failed = map[string]bool{web: true}
 	st.health[web] = "NRestarts=60\n"
 	if out := status(); !strings.Contains(out, "vm.web is not up; see why with: journalctl -e -u "+web) {
 		t.Errorf("failed with nothing remembered:\n%s", out)
 	}
-	// And one systemd says nothing about has no count.
 	st.health[web] = ""
 	if out := status(); !regexp.MustCompile(`vm\.web\s+failed\s+-\s`).MatchString(out) {
 		t.Errorf("nothing shown:\n%s", out)
@@ -730,11 +723,7 @@ func TestStatusShowsRestartsAndFailedCredentialCommand(t *testing.T) {
 // ends when the VM stays up, and is forgotten after a long silence.
 func TestTrouble(t *testing.T) {
 	start := time.Unix(1_800_000_000, 0)
-	// simulate plays a VM's starts for an hour as its unit would: a wait,
-	// the commands, then either a failure or a VM that lives for a time,
-	// and systemd's 5 s before the next start. It returns how often the
-	// commands ran in the first ten minutes and in the hour, and the
-	// longest wait.
+	// simulate plays a VM's starts for an hour as its unit would.
 	simulate := func(tr *trouble, commands time.Duration, fails bool, life time.Duration) (tenMin, hour int, longest time.Duration) {
 		now := start
 		for now.Sub(start) < time.Hour {
@@ -817,7 +806,6 @@ func TestCredentialCommandsKeepNoteOfTrouble(t *testing.T) {
 	var stderr bytes.Buffer
 	internal := func(args ...string) int { return cmdInternal(env{stderr: &stderr}, args) }
 
-	// A start with no trouble waits for nothing and notes that it began.
 	began := time.Now()
 	if code := internal("cred-wait", "--state", state); code != exitOK || time.Since(began) > 2*time.Second {
 		t.Fatalf("code %d after %s: %s", code, time.Since(began), stderr.String())
@@ -825,7 +813,6 @@ func TestCredentialCommandsKeepNoteOfTrouble(t *testing.T) {
 	if tr, ok := readTrouble(state); !ok || tr.Last.IsZero() || !tr.Since.IsZero() {
 		t.Errorf("after a clean start: %+v, %v", tr, ok)
 	}
-	// A command that fails is noted, by its credential's name.
 	if internal("cred-run", "--out", out, "--state", state, "--name", "runner.token", "--", "/bin/false") == exitOK {
 		t.Fatal("a failing command succeeded")
 	}
@@ -999,9 +986,7 @@ func TestDropSuperseded(t *testing.T) {
 	}
 }
 
-// An encrypted login file is decrypted for a plan and gone afterwards. One
-// that cannot be decrypted does not stop a plan, which says what it could
-// not check, and does stop an `up`.
+// An encrypted login file is decrypted for a plan and gone afterwards.
 func TestEncryptedAuthFile(t *testing.T) {
 	f := newFixture(t)
 	f.install()
@@ -1142,9 +1127,8 @@ func TestJSONOutput(t *testing.T) {
 	}
 }
 
-// A VM whose guest is to report that it is in working order is in trouble
-// when it stops without having done so, however long it ran, and out of it
-// as soon as the guest has.
+// A VM held to its guest's report is in trouble when it stops without one,
+// however long it ran.
 func TestGuestReportsItIsHealthy(t *testing.T) {
 	dir, err := os.MkdirTemp("", "sp")
 	if err != nil {
@@ -1196,24 +1180,20 @@ func TestReplaceFlag(t *testing.T) {
 		f.out.Reset()
 		return run(f.env, append(args, "-f", f.specPath)), f.out.String()
 	}
-	// Nothing differs, and the VM named is replaced all the same.
 	code, out := runIt("plan", "--replace", "web")
 	if code != exitChanges || !strings.Contains(out, "-/+ vm.web  replace: asked for with --replace (disk rebuilt, DATA ON IT IS LOST)") ||
 		!strings.Contains(out, "Plan: 1 to replace.") {
 		t.Errorf("plan: code %d\n%s", code, out)
 	}
-	// A name the spec does not have is refused, and names what it has.
 	code, out = runIt("plan", "--replace", "wbe")
 	if code != exitError || !strings.Contains(out, "--replace wbe: the spec has no VM of that name") || !strings.Contains(out, "its VMs are: web") {
 		t.Errorf("unknown name: code %d\n%s", code, out)
 	}
-	// It destroys a disk, so up asks as for any other replace.
 	f.env.root = true
 	code, out = runIt("up", "--replace", "web")
 	if code != exitError || !strings.Contains(out, "This destroys the disk of 1 VM (vm.web)") || !strings.Contains(out, "nothing was changed") {
 		t.Errorf("up without an answer: code %d\n%s", code, out)
 	}
-	// The other commands do not take it.
 	if code, _ := runIt("destroy", "--replace", "web"); code != exitError {
 		t.Errorf("destroy took --replace: code %d", code)
 	}
@@ -1229,7 +1209,6 @@ func TestLabelSelector(t *testing.T) {
 		f.out.Reset()
 		return run(f.env, append(args, "-f", f.specPath)), f.out.String()
 	}
-	// Only the VM picked out and the network it is on.
 	code, out := runIt("plan", "-l", "role=ci")
 	if code != exitChanges || !strings.Contains(out, "vm.ci") || !strings.Contains(out, "network.lan") ||
 		strings.Contains(out, "vm.web") || strings.Contains(out, "vm.db") {
@@ -1247,7 +1226,6 @@ func TestLabelSelector(t *testing.T) {
 	if code, out := runIt("status", "-l", "role=web"); code != exitOK || !strings.Contains(out, "vm.web") || strings.Contains(out, "vm.ci") {
 		t.Errorf("status -l: code %d\n%s", code, out)
 	}
-	// Mistakes are said, not taken for a host that matches.
 	for _, tc := range []struct {
 		args []string
 		want string
@@ -1260,7 +1238,6 @@ func TestLabelSelector(t *testing.T) {
 			t.Errorf("%v: code %d\n%s", tc.args, code, out)
 		}
 	}
-	// destroy -l takes the VMs picked out and nothing else.
 	f.writeSpec(both)
 	f.env.stdin = strings.NewReader("yes\n")
 	if code, out := runIt("destroy", "-l", "role=ci"); code != exitOK || !strings.Contains(out, "This destroys the disk of 1 VM (vm.ci)") || strings.Contains(out, "network.lan") {
@@ -1297,9 +1274,8 @@ func TestDiskFormat(t *testing.T) {
 	}
 }
 
-// Images unpacked for containers are listed after the disks, and pruned,
-// removed by name and dropped once superseded like them: never one that a
-// container on the host runs from.
+// Unpacked images are listed, pruned, removed and superseded like disks, never
+// while a container runs from one.
 func TestImageTrees(t *testing.T) {
 	f := newFixture(t)
 	f.env.root = true
@@ -1317,7 +1293,6 @@ func TestImageTrees(t *testing.T) {
 		return dir
 	}
 	used, spare, old := mk(usedName, "docker.io/library/caddy:2"), mk(spareName, "docker.io/library/caddy:1"), mk(oldName, "x:1")
-	// An unpack that was cut short, and a removal that was.
 	cut := filepath.Join(f.env.cacheDir, "trees", ".unpack-1")
 	half := filepath.Join(f.env.cacheDir, "trees", "dddddddddddddddddddddddddddddddd")
 	for _, d := range []string{cut, half} {
@@ -1356,7 +1331,6 @@ func TestImageTrees(t *testing.T) {
 	}
 }
 
-// podman's image commands are spawnah images by other names.
 func TestPodmanImages(t *testing.T) {
 	for _, c := range []struct {
 		args []string
@@ -1369,10 +1343,8 @@ func TestPodmanImages(t *testing.T) {
 		{[]string{"image", "prune", "-a"}, "prune"},
 		{[]string{"image", "prune", "-f", "--all"}, "prune"},
 		{[]string{"image", "prune", "-af"}, "prune"},
-		// Never a removal by way of a word ls does not take.
 		{[]string{"image", "ls", "prune"}, "error: image ls: unexpected argument"},
 		{[]string{"image", "list", "rm", "abcd"}, "error: image list: unexpected argument"},
-		// podman's plain prune removes far less: spawnah's is asked for.
 		{[]string{"image", "prune"}, "error: image prune removes every"},
 		{[]string{"image", "prune", "-f"}, "error: image prune removes every"},
 		{[]string{"rmi", "-f", "abcd"}, "error: rmi -f: spawnah never removes"},
@@ -1393,7 +1365,6 @@ func TestPodmanImages(t *testing.T) {
 			t.Errorf("%v: got %q, want %q", c.args, s, c.want)
 		}
 	}
-	// And run as it: listing with nothing cached.
 	f := newFixture(t)
 	f.env.root = true
 	f.env.cacheDir = filepath.Join(f.dir, "images")
@@ -1410,9 +1381,8 @@ func TestPodmanImages(t *testing.T) {
 	}
 }
 
-// An image built on this host is asked of root's podman, so building it
-// again is a move as a registry's tag is; another user's podman is not
-// asked, and the plan says it could not check.
+// A local image is asked of root's podman, so a rebuild is a move; another
+// user's podman is not asked.
 func TestPlanChecksImagesBuiltHere(t *testing.T) {
 	f := newFixture(t)
 	f.writeSpec("project = \"lab\"\n[vm.a]\nimage = \"localhost/os:1\"\n[container.web]\nimage = \"localhost/web:1\"\n")

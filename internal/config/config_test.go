@@ -421,9 +421,8 @@ func TestDiskFrom(t *testing.T) {
 	}
 }
 
-// inject.files: guest paths tmpfiles can take, none inside another, host
-// paths made absolute and never read: a file that is not there, or that
-// only root may read, is each start's to find, not every command's.
+// inject.files: guest paths are checked, host paths made absolute and never
+// read here.
 func TestInjectFiles(t *testing.T) {
 	dir := t.TempDir()
 	head := "project=\"lab\"\n[vm.a]\nimage=\"x\"\n[vm.a.inject]\n"

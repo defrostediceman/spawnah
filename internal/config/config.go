@@ -34,15 +34,13 @@ const (
 const maxMachineLen = 12
 
 // maxEphemeralLen is the longest project and VM name together for an
-// ephemeral VM. vmspawn's sockets for one are under the VM's data directory,
-// which has both names in it twice, and a socket's path is at most 107 bytes.
+// ephemeral VM.
 const maxEphemeralLen = 32
 
 type Config struct {
 	Project string `toml:"project"`
 	// AuthFile is a registry login file, in podman's format, for pulling the
-	// spec's images. Load makes the path absolute. It is how images are
-	// fetched, not part of any resource: changing it changes no VM.
+	// spec's images.
 	AuthFile string             `toml:"auth_file"`
 	Networks map[string]Network `toml:"network"`
 	VMs      map[string]VM      `toml:"vm"`
@@ -65,64 +63,51 @@ type Network struct {
 type VM struct {
 	Image string `toml:"image"`
 	// DiskFrom is a disk file, raw or qcow2, that the VM's disk is a copy of,
-	// in place of an image: for a VM moved from elsewhere. Load makes the
-	// path absolute.
+	// in place of an image: for a VM moved from elsewhere.
 	DiskFrom string   `toml:"disk_from"`
 	CPUs     int      `toml:"cpus"`
 	Memory   Size     `toml:"memory"`
 	Disk     Size     `toml:"disk"`
 	Networks []string `toml:"networks"`
 	// Bridge is a bridge the host already has, for a VM that joins the
-	// host's own network instead of one of the spec's. spawnah attaches the
-	// VM to it and does nothing else to it.
+	// host's own network instead of one of the spec's.
 	Bridge string `toml:"bridge"`
-	// Autostart off keeps the VM from being started at boot or by `up`: it
-	// is made, kept and put right like any other, and runs when it is
-	// started by hand. Unset is on.
+	// Autostart off keeps the VM from starting at boot or by `up`; it is still
+	// made and kept up to date.
 	Autostart *bool `toml:"autostart"`
 	// Restart is when systemd starts the VM again after it stops by itself:
-	// on-failure (the default), always, or never. An ephemeral VM is
-	// always started again.
+	// on-failure (the default), always, or never.
 	Restart string `toml:"restart"`
-	// Labels are for picking VMs out with `-l key=value`. They change
-	// nothing about the VM.
+	// Labels are for picking VMs out with `-l key=value`.
 	Labels map[string]string `toml:"labels"`
 	// DependsOn names the VMs of the spec that are started before this one.
 	DependsOn []string `toml:"depends_on"`
-	// MAC is the address of the VM's network card. Left out of the spec,
-	// Load derives one from the project and VM names for a VM with a
-	// network card, so it is the same every time.
+	// MAC is the address of the VM's network card.
 	MAC string `toml:"mac"`
 	// ExtraMACs are the addresses of the VM's cards after the first, in the
 	// order of Cards; set by Load, each derived from the names.
 	ExtraMACs []string `toml:"-"`
-	// IP is the address the VM's network always leases to it. Empty, the
-	// VM gets one from the network's pool.
+	// IP is the address the VM's network always leases to it.
 	IP string `toml:"ip"`
-	// LogConsole keeps what the VM prints on its console in the host's
-	// journal, under the VM's unit, so that a boot that failed can be read
-	// after the VM has gone or been replaced.
+	// LogConsole copies the VM's console to the host's journal, so a failed
+	// boot can be read afterwards.
 	LogConsole bool `toml:"log_console"`
 	TPM        bool `toml:"tpm"`
 	SecureBoot bool `toml:"secure_boot"`
 	// Firmware is what the VM boots with: uefi (the default) or bios.
 	Firmware string `toml:"firmware"`
 	// SecureBootVars is a file of firmware variables that holds the
-	// operator's own Secure Boot keys. The VM's variables start as a copy of
-	// it instead of the firmware's vendor keys. Load makes the path absolute.
+	// operator's own Secure Boot keys.
 	SecureBootVars string `toml:"secure_boot_vars"`
 	// SecureBootVarsSum is a sum of that file's content; set by Load.
 	SecureBootVarsSum string `toml:"-"`
 	// Ephemeral makes every start begin from the VM's disk as it stands: what
 	// the guest writes is thrown away when the VM stops.
 	Ephemeral bool `toml:"ephemeral"`
-	// MaxUptime is the longest an ephemeral VM runs from one start. The host
-	// then stops it, and it starts again with a new root: for a guest that
-	// is stuck where nothing inside it can tell.
+	// MaxUptime is the longest an ephemeral VM runs from one start.
 	MaxUptime Duration `toml:"max_uptime"`
 	// HealthyStatus is the status an ephemeral VM's guest reports once it
-	// is in working order. A start that ends without it counts as trouble,
-	// and the VM's starts are slowed while that lasts.
+	// is in working order.
 	HealthyStatus string `toml:"healthy_status"`
 	// Data is the size of a second disk that outlives the first: it is kept
 	// when the VM's disk is rebuilt, and when the VM is ephemeral.
@@ -132,12 +117,11 @@ type VM struct {
 	Install Install `toml:"install"`
 }
 
-// Install holds options for `bootc install`. Each is part of what the disk
-// is, so changing one rebuilds it.
+// Install holds options for `bootc install`.
 type Install struct {
 	// Filesystem of the root: xfs (the default), ext4 or btrfs.
 	Filesystem string `toml:"filesystem"`
-	// Bootloader is grub or systemd. Empty leaves the choice to bootc.
+	// Bootloader is grub or systemd.
 	Bootloader string `toml:"bootloader"`
 	// Composefs installs with bootc's composefs backend.
 	Composefs bool `toml:"composefs"`
@@ -154,9 +138,8 @@ func (in *Install) validate() []error {
 		errs = append(errs, fmt.Errorf("install.bootloader %q: want grub or systemd", in.Bootloader))
 	}
 	for _, arg := range in.KernelArgs {
-		// One argument each: anything the kernel takes for a space would
-		// make two of it on its command line, and a quote would join it to
-		// the next, whatever was meant.
+		// One argument each: a space or quote would split or join arguments on
+		// the kernel command line.
 		if arg == "" || strings.ContainsFunc(arg, func(r rune) bool { return r <= ' ' || r >= 0x7f || r == '"' }) {
 			errs = append(errs, fmt.Errorf(`install.kernel_args %q: one argument each, in plain characters with no spaces or quotes`, arg))
 		}
@@ -172,38 +155,25 @@ func (in *Install) validate() []error {
 type Inject struct {
 	Hostname string `toml:"hostname"`
 	// RootSSHKeys entries are either a literal public key or a path to one.
-	// Load replaces paths with the file's contents.
 	RootSSHKeys []string `toml:"root_ssh_keys"`
 	// ConsoleAutologin logs root in on the VM's console without a password,
-	// for images that ship with no way to log in. Off, the console shows
-	// whatever login the image provides.
+	// for images that ship with no way to log in.
 	ConsoleAutologin bool `toml:"console_autologin"`
 	// RebootOnPanic makes the guest reboot ten seconds after a kernel panic.
-	// Off, a guest that panics does whatever its image says, which is
-	// usually to hang: the VM then stays running and unreachable.
 	RebootOnPanic bool `toml:"reboot_on_panic"`
 	// Credentials maps a systemd credential's name to the host file that
-	// holds its value. The file is read each time the VM starts and its
-	// content never passes through spawnah. Load makes the paths absolute.
+	// holds its value.
 	Credentials map[string]string `toml:"credentials"`
 	// CredentialCommands maps a credential's name to a command the host runs
-	// before every start of the VM. What it prints is the credential's value
-	// for that start: a token that may be used once, for instance.
+	// before every start of the VM.
 	CredentialCommands map[string][]string `toml:"credential_commands"`
-	// CredentialEnv is added to the environment of the VM's credential
-	// commands, which otherwise get systemd's bare one: where a tool's
-	// login is, for instance.
+	// CredentialEnv is added to the credential commands' otherwise bare
+	// environment.
 	CredentialEnv map[string]string `toml:"credential_env"`
-	// Secrets maps a name to a file encrypted with systemd-creds. Each is
-	// decrypted in memory for the VM's credential commands, which read it
-	// from $CREDENTIALS_DIRECTORY, and is not passed to the guest: it is
-	// for what a command needs in order to make a credential, such as the
-	// token that lets it ask for one.
+	// Secrets maps a name to a file encrypted with systemd-creds.
 	Secrets map[string]string `toml:"secrets"`
-	// Files maps a path in the guest to the host file whose content is
-	// written there at every boot, by the guest's systemd-tmpfiles from the
-	// tmpfiles.extra credential. The file is read at every start of the VM,
-	// as a credential's is, and not by Load, which makes the path absolute.
+	// Files maps a guest path to a host file written there at every boot by the
+	// guest's systemd-tmpfiles.
 	Files map[string]string `toml:"files"`
 }
 
@@ -219,7 +189,6 @@ var (
 	credRe       = regexp.MustCompile(`^[A-Za-z0-9_@][A-Za-z0-9._@-]{0,127}$`)
 )
 
-// ownCredentials are the credentials spawnah sets itself from other keys.
 var ownCredentials = map[string]string{
 	"ssh.authorized_keys.root": "inject.root_ssh_keys",
 	"system.hostname":          "inject.hostname",
@@ -227,11 +196,9 @@ var ownCredentials = map[string]string{
 	"systemd.unit-dropin.serial-getty@hvc0.service": "inject.console_autologin",
 }
 
-// nameRule says what nameRe allows, for error messages.
 const nameRule = `must start with a letter and use only a-z, 0-9 and "-", at most 24 characters`
 
-// Load reads, defaults and validates a spec file. All problems found are
-// reported together.
+// Load reads, defaults and validates a spec file.
 func Load(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -252,9 +219,8 @@ func Parse(data, baseDir string) (*Config, error) {
 		errs = append(errs, fmt.Errorf("unknown key %q", k.String()))
 	}
 
-	// No "-" in a project: unit and machine names join project and resource
-	// name with one, and must not read two ways ("lab" + "b-web" against
-	// "lab-b" + "web").
+	// No "-" in a project: "lab" + "b-web" and "lab-b" + "web" would give the
+	// same unit name.
 	if !projectRe.MatchString(c.Project) {
 		errs = append(errs, fmt.Errorf("project %q: must start with a letter and use only a-z and 0-9, at most 24 characters", c.Project))
 	}
@@ -293,9 +259,8 @@ func Parse(data, baseDir string) (*Config, error) {
 		if strings.HasSuffix(name, "-") {
 			errs = append(errs, fmt.Errorf(`vm.%s: name must not end with "-"`, name))
 		}
-		// systemd-vmspawn names the VM's tap "vt-<project>-<vm>" and shortens
-		// it unpredictably past the kernel's 15 characters, so the network
-		// configuration could no longer match it.
+		// vmspawn names the tap "vt-<project>-<vm>" and shortens it
+		// unpredictably past 15 characters.
 		if n := len(c.Project) + 1 + len(name); v.connected() && n > maxMachineLen {
 			errs = append(errs, fmt.Errorf("vm.%s: project and VM name together are %d characters; a VM with a network card allows %d",
 				name, n-1, maxMachineLen-1))
@@ -339,7 +304,6 @@ func Parse(data, baseDir string) (*Config, error) {
 		for _, err := range ct.validate(c.Networks, baseDir) {
 			errs = append(errs, fmt.Errorf("container.%s: %w", name, err))
 		}
-		// As a VM's: the same name on the same network keeps its address.
 		ct.ExtraMACs = nil
 		if len(ct.Networks) > 0 {
 			if ct.MAC == "" {
@@ -388,10 +352,8 @@ func Parse(data, baseDir string) (*Config, error) {
 	return &c, nil
 }
 
-// dependencyErrors says what is wrong with the depends_on of the VMs and
-// containers, each name's list in deps and its kind in kinds: a name that is
-// none of the spec's, one given twice, one that names itself, and ones that
-// wait for each other, which would never start.
+// dependencyErrors reports unknown, repeated, self and cyclic depends_on
+// entries.
 func dependencyErrors(deps map[string][]string, kinds map[string]string) []error {
 	var errs []error
 	sound := true
@@ -564,8 +526,6 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 	}
 	switch v.Firmware {
 	case "", "uefi":
-		// The default is said one way, so a spec that spells it out is the
-		// same VM as one that does not.
 		v.Firmware = ""
 	case "bios":
 		if v.SecureBoot {
@@ -691,13 +651,8 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 	return errs
 }
 
-// tmpfilesCred is the credential inject.files reaches the guest in.
 const tmpfilesCred = "tmpfiles.extra" //nolint:gosec // a credential's name, not a secret
 
-// resolveFiles checks inject.files' paths: each in the guest one
-// systemd-tmpfiles takes, and none inside another; each on the host made
-// absolute. The host files are not read: that is each start's, as for
-// inject.credentials.
 func (v *VM) resolveFiles(baseDir string) []error {
 	if len(v.Inject.Files) == 0 {
 		return nil
@@ -745,7 +700,6 @@ func (v *VM) resolveFiles(baseDir string) []error {
 	return errs
 }
 
-// checkCommand checks a command that goes on a unit's ExecStartPre= line.
 func checkCommand(name string, argv []string) error {
 	if len(argv) == 0 {
 		return fmt.Errorf("%q: needs a command, as a list of its words", name)
@@ -767,9 +721,6 @@ var vmspawnCredentials = map[string]bool{
 	"systemd.unit-dropin.sshd-vsock@.service": true,
 }
 
-// resolveCredential checks a credential's name and returns the absolute path
-// of its file. Whether the file is there is for `up` to find out: one that
-// has gone must not stop `down` or `destroy`.
 func resolveCredential(name, entry, baseDir string) (string, error) {
 	if err := checkCredentialName(name); err != nil {
 		return "", err
@@ -787,10 +738,7 @@ func resolveCredential(name, entry, baseDir string) (string, error) {
 	if path, err = filepath.Abs(path); err != nil {
 		return "", err
 	}
-	// The path is one of the VM's settings, so a spec reached through a
-	// symlink (/home for /var/home, say) must give the same one, or the plan
-	// shows a change. The file's own name is kept: a link there is the
-	// writer's to repoint.
+	// Resolved through symlinks, so /home and /var/home give the same setting.
 	if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
 		path = filepath.Join(dir, filepath.Base(path))
 	}
@@ -801,8 +749,6 @@ func resolveCredential(name, entry, baseDir string) (string, error) {
 	return path, nil
 }
 
-// checkCredentialName refuses names systemd would, and names that are
-// already taken.
 func checkCredentialName(name string) error {
 	if !credRe.MatchString(name) {
 		return fmt.Errorf(`%q: a name uses only letters, digits, ".", "_", "@" and "-", does not start with "." or "-" and has at most 128 characters`, name)
@@ -818,9 +764,6 @@ func checkCredentialName(name string) error {
 	return nil
 }
 
-// maxNetworks is how many of the spec's networks one VM may be on. vmspawn's
-// machine has PCI slots for 26 network cards and its other devices share
-// them, so this leaves room.
 const maxNetworks = 16
 
 // Card is one of a VM's network cards: on one of the spec's networks, or on
@@ -831,8 +774,7 @@ type Card struct {
 }
 
 // Cards are the VM's network cards in the order the guest is given them:
-// the spec's networks as listed, then the host's bridge. `mac` and `ip` are
-// the first one's.
+// the spec's networks as listed, then the host's bridge.
 func (v *VM) Cards() []Card {
 	var out []Card
 	for _, n := range v.Networks {
@@ -861,7 +803,6 @@ func matches(labels map[string]string, selector []string) bool {
 	return true
 }
 
-// labelErrors says what is wrong with a VM's or a container's labels.
 func labelErrors(labels map[string]string) []error {
 	var errs []error
 	for _, key := range sortedKeys(labels) {
@@ -875,10 +816,8 @@ func labelErrors(labels map[string]string) []error {
 	return errs
 }
 
-// connected reports whether the VM has a network card.
 func (v *VM) connected() bool { return len(v.Networks) > 0 || v.Bridge != "" }
 
-// validateIP checks a fixed address against the network the VM is on.
 func (v *VM) validateIP(nets map[string]Network) []error {
 	if len(v.Networks) == 0 {
 		if _, err := checkIP(v.IP, "", nets); err != nil {
@@ -894,8 +833,6 @@ func (v *VM) validateIP(nets map[string]Network) []error {
 	return nil
 }
 
-// checkIP checks a fixed address against the network it is to be on, which
-// may be "" when there is none, and returns it written the usual way.
 func checkIP(s, network string, nets map[string]Network) (string, error) {
 	ip, err := netip.ParseAddr(s)
 	if err != nil || !ip.Is4() {
@@ -917,7 +854,6 @@ func checkIP(s, network string, nets map[string]Network) (string, error) {
 	return ip.String(), nil
 }
 
-// checkMAC checks a card's address and returns it written the usual way.
 func checkMAC(s string) (string, error) {
 	mac, err := net.ParseMAC(s)
 	switch {
@@ -931,8 +867,6 @@ func checkMAC(s string) (string, error) {
 	return mac.String(), nil
 }
 
-// checkNetworks checks the list of the spec's networks a VM or a container
-// is on.
 func checkNetworks(list []string, nets map[string]Network) []error {
 	var errs []error
 	if len(list) > maxNetworks {
@@ -949,8 +883,6 @@ func checkNetworks(list []string, nets map[string]Network) []error {
 	return errs
 }
 
-// hostID tells this host from others. Empty if it has no machine ID, when
-// the address is the same wherever the spec is used.
 var hostID = func() string {
 	id, err := os.ReadFile("/etc/machine-id")
 	if err != nil {
@@ -959,9 +891,8 @@ var hostID = func() string {
 	return " on " + strings.TrimSpace(string(id))
 }
 
-// deriveMAC is a stable, locally administered address for a VM's network
-// card, so its DHCP lease can be found, and reserved, without asking the
-// guest.
+// deriveMAC is a stable, locally administered MAC, so a lease can be found and
+// reserved without asking the guest.
 func deriveMAC(project, vm, host string) string {
 	sum := sha256.Sum256([]byte("spawnah vm " + project + "/" + vm + host))
 	mac := net.HardwareAddr(sum[:6])
@@ -969,8 +900,6 @@ func deriveMAC(project, vm, host string) string {
 	return mac.String()
 }
 
-// addressClashes reports MAC and fixed IP addresses given to more than one
-// VM or container.
 func addressClashes(vms map[string]VM, cts map[string]Container) []error {
 	type cards struct {
 		who      string
@@ -1025,9 +954,6 @@ func addressClashes(vms map[string]VM, cts map[string]Container) []error {
 	return errs
 }
 
-// resolveAuthFile returns the absolute path of a registry login file. Whether
-// it is there is for the pull to find out: a login file that has gone must not
-// stop `down` or `destroy`, which pull nothing.
 func resolveAuthFile(entry, baseDir string) (string, error) {
 	path, err := expandHome(entry)
 	if err != nil {
@@ -1039,8 +965,6 @@ func resolveAuthFile(entry, baseDir string) (string, error) {
 	return filepath.Abs(path)
 }
 
-// resolveDiskFrom returns the absolute path of a disk file to copy. It is
-// not read here: that is up's to do, and it may be large.
 func resolveDiskFrom(entry, baseDir string) (string, error) {
 	path, err := expandHome(entry)
 	if err != nil {
@@ -1069,9 +993,6 @@ func resolveDiskFrom(entry, baseDir string) (string, error) {
 // maxVars is more than any firmware's variables take: OVMF's are 528 KiB.
 const maxVars = 64 << 20
 
-// resolveVars returns the absolute path of a file of firmware variables and
-// a sum of its content. The sum is part of what the VM is, so that a file
-// with other keys in it is seen as a change.
 func resolveVars(entry, baseDir string) (path, sum string, err error) {
 	if path, err = expandHome(entry); err != nil {
 		return "", "", err
@@ -1101,7 +1022,6 @@ func resolveVars(entry, baseDir string) (path, sum string, err error) {
 	return path, fmt.Sprintf("%x", digest[:8]), nil
 }
 
-// resolveKey returns a literal public key as is, or reads it from a path.
 func resolveKey(entry, baseDir string) (string, error) {
 	entry = strings.TrimSpace(entry)
 	if sshKeyRe.MatchString(entry) {
@@ -1125,9 +1045,6 @@ func resolveKey(entry, baseDir string) (string, error) {
 	return key, nil
 }
 
-// expandHome expands a leading ~ to the invoking user's home. Under sudo that
-// is the user who ran sudo, not root, so "~/.ssh/id_ed25519.pub" means what
-// the person writing the spec expects.
 func expandHome(path string) (string, error) {
 	if path != "~" && !strings.HasPrefix(path, "~/") {
 		return path, nil

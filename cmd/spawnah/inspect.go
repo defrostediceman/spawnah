@@ -24,41 +24,27 @@ import (
 const inspectUsage = "usage: spawnah inspect [-f FILE] [--format TEMPLATE] NAME..."
 
 // inspectInfo is all spawnah knows of one VM, container or network on this
-// host. It is printed as JSON, and --format's template reads the same
-// names: {{.state}}, {{.spec.memory}}. Every one is there, if empty. The
-// names are part of spawnah's interface.
+// host.
 type inspectInfo struct {
-	ID      string `json:"id"`
-	Kind    string `json:"kind"`
-	Name    string `json:"name"`
-	Project string `json:"project"`
-	// Unit is the systemd unit that runs it, and UnitFile where it is.
-	Unit     string `json:"unit"`
-	UnitFile string `json:"unit_file"`
-	// Machine is a VM's or container's name to machinectl.
-	Machine string `json:"machine"`
-	// State, Restarts, Address, MAC, Subnet and Notes are as status shows
-	// them.
-	State    string   `json:"state"`
-	Restarts *int     `json:"restarts"`
-	Address  string   `json:"address"`
-	MAC      string   `json:"mac"`
-	Subnet   string   `json:"subnet"`
-	Notes    []string `json:"notes"`
-	// StartsAtBoot is false once stop or down has kept it from starting
-	// at boot, and for one that starts by hand.
-	StartsAtBoot bool `json:"starts_at_boot"`
-	// Edited is whether its unit was changed by hand since spawnah wrote it.
-	Edited bool `json:"edited"`
-	// ImageDigest is the image a VM's disk was built from, where the
-	// registry could be asked then.
-	ImageDigest string `json:"image_digest"`
-	// Base is the cached disk a VM's was copied from, or the unpacked image
-	// a container runs from, as spawnah image ls names them.
-	Base string `json:"base"`
-	// Disk is a VM's own disk; Root, the unpacked image a container runs.
-	Disk string `json:"disk"`
-	Root string `json:"root"`
+	ID           string   `json:"id"`
+	Kind         string   `json:"kind"`
+	Name         string   `json:"name"`
+	Project      string   `json:"project"`
+	Unit         string   `json:"unit"`
+	UnitFile     string   `json:"unit_file"`
+	Machine      string   `json:"machine"`
+	State        string   `json:"state"`
+	Restarts     *int     `json:"restarts"`
+	Address      string   `json:"address"`
+	MAC          string   `json:"mac"`
+	Subnet       string   `json:"subnet"`
+	Notes        []string `json:"notes"`
+	StartsAtBoot bool     `json:"starts_at_boot"`
+	Edited       bool     `json:"edited"`
+	ImageDigest  string   `json:"image_digest"`
+	Base         string   `json:"base"`
+	Disk         string   `json:"disk"`
+	Root         string   `json:"root"`
 	// Spec is what up last made it from, as spawnah resolved it: what it
 	// runs as now, which a spec edited since may no longer ask for.
 	Spec json.RawMessage `json:"spec"`
@@ -82,7 +68,6 @@ func cmdInspect(ctx context.Context, e env, cfg *config.Config, names []string, 
 	}
 	rows := e.statusRows(ctx, cfg)
 	out := []inspectInfo{}
-	// As podman's: each name that is found is shown, and the others said.
 	var missing []string
 	for _, name := range names {
 		x, err := inspectFind(cfg, existing, name)
@@ -108,7 +93,6 @@ func cmdInspect(ctx context.Context, e env, cfg *config.Config, names []string, 
 		return writeJSON(e.stdout, out)
 	}
 	for _, info := range out {
-		// The template reads the JSON's names, not Go's.
 		data, err := json.Marshal(info)
 		if err != nil {
 			return err
@@ -154,9 +138,6 @@ func (e env) inspectOne(cfg *config.Config, x host.Existing, rows []statusRow) i
 	if x.Spec != "" && json.Valid([]byte(x.Spec)) {
 		info.Spec = json.RawMessage(x.Spec)
 	}
-	// What up made for it that has gone since, as start would refuse it for.
-	// Only root can see in spawnah's directories, and a unit of an older
-	// spawnah's does not say which unpacked image it runs.
 	if what := e.applier(cfg).Missing(x); e.root && what != "" && x.Kind != resource.KindNetwork && (x.Kind != resource.KindContainer || x.Base != "") {
 		info.Notes = append(info.Notes, fmt.Sprintf("%s: %s is not there; make it again with: spawnah up", x.ID(), what))
 	}
@@ -179,9 +160,6 @@ func (e env) inspectOne(cfg *config.Config, x host.Existing, rows []statusRow) i
 	return info
 }
 
-// inspectFind is the VM, container or network on this host that name is:
-// one of the spec's by its name, a VM before a network of the same name,
-// or by its ID, as network.lan; or one the spec no longer has.
 func inspectFind(cfg *config.Config, existing []host.Existing, name string) (host.Existing, error) {
 	match := func(f func(x host.Existing) bool) (host.Existing, bool) {
 		i := slices.IndexFunc(existing, f)
@@ -218,8 +196,6 @@ func inspectFind(cfg *config.Config, existing []host.Existing, name string) (hos
 		"the spec's containers are: %s; its VMs: %s; its networks: %s", containerNames(cfg), none(vms), none(nets))
 }
 
-// inspectKind is whether name is a VM, a container or a network in the
-// spec; a VM or container before a network of the same name.
 func inspectKind(cfg *config.Config, name string) (resource.Kind, bool) {
 	if kind, _, ok := specKind(cfg, name); ok {
 		return kind, true

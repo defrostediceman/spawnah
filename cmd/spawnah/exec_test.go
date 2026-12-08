@@ -67,14 +67,12 @@ func TestExec(t *testing.T) {
 	if strings.Join(gotEnv, " ") != "PATH=/usr/sbin:/usr/bin:/sbin:/bin" {
 		t.Errorf("env = %q", gotEnv)
 	}
-	// A terminal name that is not one is left out.
 	t.Setenv("TERM", "x; rm -rf /")
 	exec("web")
 	if got := strings.Join(gotArgs, " "); !strings.HasSuffix(got, "--setgid=follow -- /bin/sh") {
 		t.Errorf("args = %s", got)
 	}
 	t.Setenv("TERM", "xterm")
-	// A command, as root or a number, its arguments its own.
 	exec("-u", "root", "web", "--", "ls", "-la")
 	if got := strings.Join(gotArgs, " "); !strings.HasSuffix(got, "--setuid=0 --setgid=0 -- ls -la") {
 		t.Errorf("args = %s", got)
@@ -83,7 +81,6 @@ func TestExec(t *testing.T) {
 	if got := strings.Join(gotArgs, " "); !strings.HasSuffix(got, "--setuid=1000 --setgid=1000 -- id -u") || gotMode != console.Auto {
 		t.Errorf("args = %s, mode %d", got, gotMode)
 	}
-	// podman's -it, -i and -t; after the name, they are the command's.
 	for _, c := range []struct {
 		args []string
 		mode console.Mode
@@ -135,7 +132,6 @@ func TestExec(t *testing.T) {
 		}
 	}
 	write("102/cgroup", "0::/system.slice/spawnah-lab-ct-web.service/payload\n")
-	// A command still runs.
 	if code, _ := exec("web", "/app", "--version"); code != 3 {
 		t.Errorf("command without a shell: code %d", code)
 	}

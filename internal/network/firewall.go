@@ -17,11 +17,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Each network owns one nftables table, so its rules can be replaced or
-// removed as a unit without touching anyone else's, as podman's netavark does.
-// A host firewall keeps its rules in tables of its own and a packet must pass
-// them all, so nothing here can open what the host firewall closes.
-
+// tableName is the network's own nftables table, so its rules are replaced or
+// removed as a unit without touching anyone else's, as netavark does.
 func tableName(bridge string) string {
 	return "spawnah_" + strings.ReplaceAll(bridge, "-", "_")
 }
@@ -39,8 +36,6 @@ func matchIf(key expr.MetaKey, op expr.CmpOp, name string) []expr.Any {
 	}
 }
 
-// established matches packets of connections conntrack already knows (want
-// true) or does not (want false).
 func established(want bool) []expr.Any {
 	op := expr.CmpOpEq
 	if want {
@@ -57,8 +52,6 @@ func established(want bool) []expr.Any {
 	}
 }
 
-// sourceIn matches IPv4 packets whose source address is (op equal) or is not
-// (op not equal) in subnet.
 func sourceIn(op expr.CmpOp, subnet netip.Prefix) []expr.Any {
 	network := subnet.Masked().Addr().As4()
 	return []expr.Any{
@@ -78,38 +71,13 @@ func rule(parts ...[]expr.Any) []expr.Any {
 	return out
 }
 
-// applyFirewall installs the network's rules, replacing any it had.
-//
-// nat:
-//   - masquerade what leaves the subnet by any other interface
-//   - drop what leaves the bridge with a source address outside the subnet
-//   - drop what is forwarded to the bridge from elsewhere, unless it answers
-//     a connection a guest opened
-//
-// routed:
-//   - drop what leaves the bridge with a source address outside the subnet
-//
-// and nothing else: what the host forwards to the guests is the host's own
-// firewall's to decide, as for any network it routes to.
-//
-// isolated:
-//   - drop everything forwarded between the bridge and anything else
-//   - drop what guests send to the host itself, unless it answers a
-//     connection the host opened
-//
-// apart, in either mode:
-//   - drop what is forwarded from the bridge back to the bridge
-//
-// DHCP is unaffected by any of it: the server reads frames from a packet
-// socket, before these rules are consulted.
 func applyFirewall(bridge string, subnet netip.Prefix, mode Mode, apart bool) error {
 	c, err := nftables.New()
 	if err != nil {
 		return err
 	}
-	// Made, removed and made again in the one transaction: whatever the
-	// table held goes, a chain of the same name with another hook included,
-	// and there is no moment without the rules.
+	// Made, removed and made again in one transaction, so there is no moment
+	// without the rules.
 	t := c.AddTable(&nftables.Table{Family: nftables.TableFamilyINet, Name: tableName(bridge)})
 	c.DelTable(t)
 	t = c.AddTable(t)
@@ -129,9 +97,8 @@ func applyFirewall(bridge string, subnet netip.Prefix, mode Mode, apart bool) er
 		c.AddRule(&nftables.Rule{Table: t, Chain: chain, Exprs: rule(parts...)})
 	}
 
-	// Guests kept apart at the bridge could still reach each other by way of
-	// the host, sending to it what is meant for another guest and having it
-	// routed back out of the same bridge.
+	// Guests kept apart at the bridge could otherwise reach each other through
+	// the host.
 	if apart {
 		add(fwd, fromBridge, toBridge, drop)
 	}
@@ -164,7 +131,6 @@ func applyFirewall(bridge string, subnet netip.Prefix, mode Mode, apart bool) er
 	return nil
 }
 
-// wantChain is what firewallIntact expects of one of applyFirewall's chains.
 type wantChain struct {
 	hook  nftables.ChainHook
 	prio  nftables.ChainPriority
@@ -192,12 +158,6 @@ func wantChains(mode Mode, apart bool) map[string]wantChain {
 	}
 }
 
-// firewallIntact reports whether the network's table still has its chains,
-// on their hooks, with the number of rules they were given. Other software
-// can take them away (`nft flush ruleset` does), and an isolated network is
-// then not isolated. It does not read the rules themselves: what it is for
-// is rules that have gone, not a root user who rewrites one, against whom
-// nothing here would hold anyway.
 func firewallIntact(bridge string, mode Mode, apart bool) (bool, error) {
 	c, err := nftables.New()
 	if err != nil {
@@ -229,12 +189,6 @@ func firewallIntact(bridge string, mode Mode, apart bool) (bool, error) {
 	return found == len(want), nil
 }
 
-// keepFirewall puts the network's rules back whenever they are found changed
-// or gone, until done is closed. It looks once a second. The kernel could
-// tell it of each change instead, but such messages can be dropped under
-// load, and looking is what would have to make up for that anyway.
-//
-// each is called at every look, for what else is kept in step that often.
 func keepFirewall(done <-chan struct{}, bridge string, subnet netip.Prefix, mode Mode, apart bool, logf func(string, ...any), each func()) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
@@ -252,9 +206,7 @@ func keepFirewall(done <-chan struct{}, bridge string, subnet netip.Prefix, mode
 		each()
 		ok, err := firewallIntact(bridge, mode, apart)
 		if err != nil {
-			// A check that cannot be made says nothing about the rules. A
-			// few in a row and they are put back unseen: doing so replaces
-			// them whole and costs nothing if they were there.
+			// A check that cannot be made says nothing about the rules.
 			if errs++; errs == 1 {
 				logf("checking the rules of network %s: %v", bridge, err)
 			}

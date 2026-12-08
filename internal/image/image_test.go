@@ -15,8 +15,6 @@ import (
 
 const testDigest = "sha256:af8c13aa0d365ceb9bc82f0245da840e21efc9c95e9e809c572cf4bdc1d48cb4"
 
-// fakePodman answers pull and inspect, and for `run` writes to the disk file
-// as bootc would. It records every command.
 type fakePodman struct {
 	calls   []string
 	failRun bool
@@ -193,7 +191,7 @@ func TestInstallOptions(t *testing.T) {
 		t.Error("xfs said outright is not the default's disk")
 	}
 	// Disks cached on hosts are named by this: a change here builds every
-	// one of them again. Not to be updated to make a test pass.
+	// one of them again.
 	if got := cacheKey(testDigest, 1<<20, Options{}); got != "216de6ed9917640b2b4899d6aaab35a0" {
 		t.Errorf("the default disk's cache key changed: %s", got)
 	}
@@ -232,7 +230,6 @@ func TestTakeNext(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, "tpm"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// Nothing waiting: nothing changes.
 	if took, err := TakeNext(dir); took || err != nil {
 		t.Fatalf("took %v, %v", took, err)
 	}

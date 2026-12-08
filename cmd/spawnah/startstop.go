@@ -19,13 +19,6 @@ import (
 
 // cmdStartStop starts, stops or restarts the VMs and containers named, as
 // podman's commands of those names do, and nothing else of the project.
-//
-// stop is down for those named: they stay stopped, at boot too, until they
-// are started again, by start or by up. start and restart keep them
-// starting at boot again, unless the spec says they start by hand. Neither
-// builds anything: what up has not made, or what it made that has gone, is
-// up's to make. Each name is done whatever became of the ones before it,
-// and the ones that failed are named at the end.
 func cmdStartStop(ctx context.Context, e env, cfg *config.Config, verb string, names []string) (int, error) {
 	existing, err := discover(ctx, e, cfg.Project)
 	if err != nil {
@@ -81,16 +74,13 @@ func cmdStartStop(ctx context.Context, e env, cfg *config.Config, verb string, n
 	return exitOK, nil
 }
 
-// startOne starts or restarts x, which a stop or down may have kept from
-// starting at boot, with the networks it needs.
 func (e env) startOne(ctx context.Context, cfg *config.Config, x host.Existing, verb string, enable bool, existing []host.Existing) error {
 	a := e.applier(cfg)
 	if what := a.Missing(x); what != "" {
 		return hint.New(fmt.Sprintf("%s: %s is not there", x.ID(), what), "make it again with: spawnah up")
 	}
 	if enable {
-		// down kept its networks from starting at boot too. The unit pulls
-		// them in either way; enabled, they are as up leaves them.
+		// down kept its networks from starting at boot too.
 		for _, unit := range requiredUnits(x.UnitPath) {
 			for _, n := range existing {
 				if n.Kind == resource.KindNetwork && n.UnitName() == unit && n.Disabled {
@@ -125,7 +115,6 @@ func (e env) startOne(ctx context.Context, cfg *config.Config, x host.Existing, 
 	return nil
 }
 
-// requiredUnits are the units a unit file names in its Requires= lines.
 func requiredUnits(path string) []string {
 	f, err := os.Open(path) //nolint:gosec // one of spawnah's own units
 	if err != nil {
@@ -142,8 +131,6 @@ func requiredUnits(path string) []string {
 	return out
 }
 
-// specKind is whether name is a VM or a container in the spec, and whether
-// it is started at boot and by up.
 func specKind(cfg *config.Config, name string) (resource.Kind, bool, bool) {
 	if v, ok := cfg.VMs[name]; ok {
 		return resource.KindVM, v.Starts(), true

@@ -20,7 +20,6 @@ func TestStartStop(t *testing.T) {
 	vms := "project = \"lab\"\n[network.lan]\nsubnet = \"10.50.0.0/24\"\n[vm.db]\nimage = \"y\"\nnetworks = [\"lan\"]\n[vm.manual]\nimage = \"y\"\nautostart = false\n"
 	f.writeSpec(vms)
 	f.install()
-	// A container's unit is rendered from its unpacked image: one by hand.
 	unit := "[Service]\nExecStart=/bin/true\n\n[X-Spawnah]\nProject=lab\nKind=ct\nName=web\nHash=x\nBase=t1\nSpec={}\n"
 	if err := os.WriteFile(filepath.Join(f.env.unitDir, "spawnah-lab-ct-web.service"), []byte(unit), 0o644); err != nil {
 		t.Fatal(err)
@@ -34,7 +33,6 @@ func TestStartStop(t *testing.T) {
 		return run(f.env, append(args[:1:1], append([]string{"-f", f.specPath}, args[1:]...)...)), sd.calls
 	}
 
-	// What up made for them to start from.
 	f.env.cacheDir = "/cache"
 	made := []string{
 		filepath.Join(f.env.dataRoot, resource.VMDir("lab", "db"), "disk.raw"),
@@ -59,7 +57,6 @@ func TestStartStop(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Only what is named, and nothing twice.
 	if code, calls := call("stop", "web", "db", "web"); code != exitOK || !slices.Equal(calls, []string{
 		"stop spawnah-lab-ct-web.service", "disable spawnah-lab-ct-web.service",
 		"stop spawnah-lab-vm-db.service", "disable spawnah-lab-vm-db.service",
@@ -116,7 +113,6 @@ func TestStartStop(t *testing.T) {
 		}
 	}
 
-	// Named in the spec, and not made yet.
 	f.writeSpec("project = \"lab\"\n[container.web]\nimage = \"x\"\n[vm.db]\nimage = \"y\"\n[vm.new]\nimage = \"y\"\n")
 	if code, calls := call("start", "db", "new"); code != exitError || len(calls) != 0 || !strings.Contains(f.out.String(), "new has not been made on this host") {
 		t.Errorf("not made: code %d, %q\n%s", code, calls, f.out)

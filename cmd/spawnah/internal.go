@@ -32,9 +32,7 @@ import (
 	"github.com/defrostediceman/spawnah/internal/vmctl"
 )
 
-// cmdInternal runs the commands spawnah's own systemd units call. They are
-// not part of the user interface and may change between versions; units are
-// re-rendered by `spawnah up`.
+// cmdInternal runs the commands spawnah's own systemd units call.
 func cmdInternal(e env, args []string) int {
 	if len(args) == 0 {
 		fmt.Fprintln(e.stderr, "spawnah internal: missing command")
@@ -108,8 +106,6 @@ func internalNetd(e env, fs *flag.FlagSet, args []string) error {
 	})
 }
 
-// guests lists the VMs whose units put them on the network, with the port
-// each one's tap is.
 func guests(unitDir, project, name string) ([]network.Guest, error) {
 	if unitDir == "" || project == "" {
 		return nil, nil
@@ -145,9 +141,8 @@ func guests(unitDir, project, name string) ([]network.Guest, error) {
 	return out, nil
 }
 
-// reservedAddresses returns the fixed addresses of the VMs and containers on
-// a network, read from their units: what is installed is the record, as for
-// everything else.
+// reservedAddresses returns the fixed addresses on a network, read from the
+// installed units.
 func reservedAddresses(unitDir, project, name string) (map[string]netip.Addr, error) {
 	out := map[string]netip.Addr{}
 	if unitDir == "" || project == "" {
@@ -178,7 +173,6 @@ func reservedAddresses(unitDir, project, name string) (map[string]netip.Addr, er
 	return out, nil
 }
 
-// ctNetFlags reads the namespace and links of a container's network.
 func ctNetFlags(fs *flag.FlagSet, args []string) (string, []ctnet.Link, error) {
 	name := fs.String("netns", "", "network namespace name")
 	var specs []string
@@ -203,7 +197,6 @@ func ctNetFlags(fs *flag.FlagSet, args []string) (string, []ctnet.Link, error) {
 	return *name, links, nil
 }
 
-// internalCtNetUp makes a container's network namespace before it starts.
 func internalCtNetUp(e env, fs *flag.FlagSet, args []string) error {
 	timeout := fs.Duration("timeout", 30*time.Second, "how long to wait for the bridges and addresses")
 	name, links, err := ctNetFlags(fs, args)
@@ -216,21 +209,7 @@ func internalCtNetUp(e env, fs *flag.FlagSet, args []string) error {
 }
 
 // internalCtReady waits, after nspawn has said the container is up, for the
-// container's init to be ready for the signal that stops it. nspawn's small
-// init blocks every signal in one go and waits for the ones it acts on, the
-// one that stops it among them. Until then a signal it has no handler for is
-// dropped by the kernel, as it is for any init: nspawn sends it the stop
-// signal at a stop and waits; systemd gives up a minute later, and on Fedora
-// aborts nspawn, which leaves behind a mount point that the next start
-// refuses. A container stopped as soon as it is started, by a restart or a
-// script, would get all of that.
-//
-// What it waits for is shown in its blocked signals, less the ones it is
-// waiting for at the moment, which the kernel leaves out while it waits:
-// so the sign is the signals it blocks and never waits for. It gives up as
-// soon as nspawn, the unit's main process, is gone, as with a program that
-// ends at once. Not being ready in time is left to the stop, as before: the
-// container itself is running.
+// container's init to be ready for the signal that stops it.
 func internalCtReady(e env, fs *flag.FlagSet, args []string) error {
 	project := fs.String("project", "", "project the container belongs to")
 	name := fs.String("name", "", "the container's name")
@@ -272,13 +251,10 @@ func internalCtReady(e env, fs *flag.FlagSet, args []string) error {
 	}
 }
 
-// readySignals are signals nspawn's init blocks with all the others and
-// never waits for, so they show among its blocked signals once it has
-// blocked them.
+// readySignals are blocked by nspawn's init once it is ready, and never waited
+// for.
 const readySignals = 1<<(syscall.SIGHUP-1) | 1<<(syscall.SIGUSR1-1) | 1<<(syscall.SIGTERM-1)
 
-// initReady is whether process pid has blocked the signals an init that is
-// ready blocks, and whether it is gone.
 func initReady(proc string, pid int) (ready, gone bool) {
 	status, err := os.ReadFile(filepath.Join(proc, strconv.Itoa(pid), "status")) //nolint:gosec // a number
 	if err != nil {
@@ -293,7 +269,6 @@ func initReady(proc string, pid int) (ready, gone bool) {
 	return false, false
 }
 
-// internalCtNetDown takes it away again once the container has stopped.
 func internalCtNetDown(_ env, fs *flag.FlagSet, args []string) error {
 	name, links, err := ctNetFlags(fs, args)
 	if err != nil {
@@ -328,9 +303,7 @@ func internalTapAttach(e env, fs *flag.FlagSet, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 	err := network.AttachTap(ctx, *tap, *bridge)
-	// See trouble.go. A VM that cannot be attached is stopped by systemd and
-	// started again, its commands with it; and vm-run does not take a VM
-	// for settled until it has been.
+	// See trouble.go.
 	switch {
 	case err != nil && *state != "":
 		noteTrouble(e, *state, func(t *trouble) { t.went(time.Now(), "attaching the VM to its network: "+err.Error()) })
@@ -362,8 +335,7 @@ func internalVMPowerOff(_ env, fs *flag.FlagSet, args []string) error {
 		dirs = append(dirs, *runtime)
 	}
 	// systemd runs this both to stop a VM and after one has stopped by
-	// itself. Only the first finds the VM there, and says so for vm-run,
-	// which must not take a VM that was told to stop for one that died.
+	// itself.
 	if *mark != "" {
 		for _, dir := range dirs {
 			if _, err := os.Stat(vmctl.SocketPath(dir, *machine)); err == nil { //nolint:gosec // the unit names the machine
@@ -375,15 +347,10 @@ func internalVMPowerOff(_ env, fs *flag.FlagSet, args []string) error {
 	return vmctl.PowerOff(ctx, *machine, dirs...)
 }
 
-// exitCode carries a child's exit status out as spawnah's own.
 type exitCode int
 
 func (c exitCode) Error() string { return fmt.Sprintf("exit status %d", int(c)) }
 
-// internalVMRun is a VM's service: it runs systemd-vmspawn on a terminal of
-// its own and serves that terminal for `spawnah console`.
-// writeTmpfiles writes the lines that write files in the guest to path,
-// which only root may read, whole or not at all.
 func writeTmpfiles(path string, files map[string]string) error {
 	if filepath.Base(path) != unit.CredTmpfiles || filepath.Clean(path) != path || !strings.HasPrefix(path, resource.DataDir+"/") {
 		return fmt.Errorf("--tmpfiles %s: not a VM's credential file under %s", path, resource.DataDir)
@@ -432,12 +399,7 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 	if *socket == "" || fs.NArg() == 0 {
 		return fmt.Errorf("--socket and a command are required")
 	}
-	// The unit's RuntimeDirectory= is for the console socket. vmspawn would
-	// take $RUNTIME_DIRECTORY as the place for its own too and put its control socket there
-	// instead of under /run/systemd/vmspawn, where vm-poweroff looks for it:
-	// the VM would then be killed at stop instead of shut down. So vmspawn
-	// gets the variable only when the unit names a directory for it, and
-	// vm-poweroff is given the same one.
+	// The unit's RuntimeDirectory= is for the console socket.
 	if err := os.Unsetenv("RUNTIME_DIRECTORY"); err != nil {
 		return err
 	}
@@ -447,9 +409,6 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 		if !strings.HasPrefix(*runtime, resource.DataDir+"/") || filepath.Base(*runtime) != "run" || filepath.Clean(*runtime) != *runtime {
 			return fmt.Errorf("--runtime %s: not a VM's run directory under %s", *runtime, resource.DataDir)
 		}
-		// What a vmspawn that was killed left here is of no use to this one.
-		// A directory that cannot be made, on a full disk for instance, is
-		// a VM that cannot start: trouble, like any other.
 		err := os.RemoveAll(*runtime) //nolint:gosec // checked above
 		if err == nil {
 			err = os.MkdirAll(*runtime, 0o700) //nolint:gosec // checked above
@@ -473,8 +432,6 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 		}
 	}
 	if *tmpfiles != "" {
-		// inject.files as they are now, as vmspawn reads a credential's file
-		// at each start.
 		if err := writeTmpfiles(*tmpfiles, files); err != nil {
 			if *state != "" {
 				noteTrouble(e, *state, func(t *trouble) { t.went(time.Now(), err.Error()) })
@@ -496,9 +453,7 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 		defer lines.Close()
 		s.Log = lines
 	}
-	// A guest that says when it is in working order is listened to: vmspawn
-	// passes on what the guest reports to whatever started it, as systemd's
-	// own notifications.
+	// vmspawn passes the guest's status reports on as systemd notifications.
 	var reported <-chan struct{}
 	if *healthy != "" {
 		heard, closeNotify, err := listenHealthy(e, filepath.Join(filepath.Dir(*socket), "notify"), *healthy)
@@ -511,11 +466,7 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 		defer closeNotify()
 		reported = heard
 	}
-	// See trouble.go. A VM that stays up, attached to its network if it has
-	// one, is out of trouble; one that stops before it could have run
-	// anything, and was not told to, is in it. A VM whose guest reports
-	// that it is in working order is held to that instead: out of trouble
-	// when it has said so, and in it if it stops without having said so.
+	// See trouble.go.
 	started := time.Now()
 	finished := make(chan struct{})
 	watched := make(chan struct{})
@@ -570,7 +521,6 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
-	// The watcher is done with the note before this looks at it.
 	close(finished)
 	<-watched
 	told := ctx.Err() != nil
@@ -597,13 +547,8 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 	return exitCode(code)
 }
 
-// guestStatus is what systemd-vmspawn puts before a status the guest
-// reports, when it passes it on.
 const guestStatus = "STATUS=VM running: "
 
-// listenHealthy makes the socket at path the place systemd-vmspawn sends its
-// notifications, and closes the channel it returns when the guest has
-// reported the status want. What else arrives is not kept.
 func listenHealthy(e env, path, want string) (<-chan struct{}, func(), error) {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) { //nolint:gosec // beside the socket the unit names
 		return nil, nil, err
@@ -639,9 +584,6 @@ func listenHealthy(e env, path, want string) (<-chan struct{}, func(), error) {
 // maxCredential is the most systemd takes for one credential.
 const maxCredential = 1 << 20
 
-// internalCredRun runs a command and keeps what it prints as a credential
-// for the VM that is about to start. One newline at the end is dropped: a
-// command that prints a token ends the line, and the token has none.
 func internalCredRun(e env, fs *flag.FlagSet, args []string) error {
 	out := fs.String("out", "", "file to write the credential to")
 	timeout := fs.Duration("timeout", 30*time.Second, "how long the command may take")
@@ -677,8 +619,6 @@ func internalCredRun(e env, fs *flag.FlagSet, args []string) error {
 	return os.Rename(tmp, *out) //nolint:gosec // the unit names the path
 }
 
-// runCredCommand runs a credential's command and returns what it printed,
-// less one newline at the end.
 func runCredCommand(e env, argv []string, timeout time.Duration, extra []string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -688,9 +628,7 @@ func runCredCommand(e env, argv []string, timeout time.Duration, extra []string)
 	cmd.Stderr = e.stderr
 	cmd.Env = append(os.Environ(), extra...)
 	// The time limit is for everything the command starts, a script's
-	// children included, so they are one group and are stopped as one. One
-	// that keeps the output open after the command has gone is not waited
-	// for long either.
+	// children included, so they are one group and are stopped as one.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 2 * time.Second
@@ -715,7 +653,6 @@ func runCredCommand(e env, argv []string, timeout time.Duration, extra []string)
 	return token, nil
 }
 
-// capped keeps what is written to it up to max bytes and refuses the rest.
 type capped struct {
 	buf  bytes.Buffer
 	max  int
@@ -731,8 +668,7 @@ func (c *capped) Write(p []byte) (int, error) {
 }
 
 // internalCredWait is the first thing a VM with credential commands does at
-// a start: it waits, for as long as the VM's trouble has earned. See
-// trouble.go.
+// a start: it waits, for as long as the VM's trouble has earned.
 func internalCredWait(e env, fs *flag.FlagSet, args []string) error {
 	state := fs.String("state", "", "the VM's note of trouble")
 	if err := fs.Parse(args); err != nil {
@@ -755,8 +691,7 @@ func internalCredWait(e env, fs *flag.FlagSet, args []string) error {
 		fmt.Fprintf(e.stderr, "spawnah: the VM has been in trouble since %s (%s); waiting %s before trying again\n",
 			t.Since.Format(time.RFC3339), t.Error, wait)
 	}
-	// `spawnah up` removes the note to say: try now. So the wait is taken a
-	// second at a time, looking for the note.
+	// `spawnah up` removes the note to say: try now.
 	for end := time.Now().Add(wait); time.Now().Before(end); time.Sleep(time.Second) {
 		if _, err := os.Stat(*state); kept && errors.Is(err, os.ErrNotExist) { //nolint:gosec // the unit names the path
 			break
@@ -765,7 +700,6 @@ func internalCredWait(e env, fs *flag.FlagSet, args []string) error {
 	return nil
 }
 
-// changeDisk makes the disk waiting at next, if there is one, the VM's disk.
 func changeDisk(next string) error {
 	dir := filepath.Dir(next)
 	if filepath.Base(next) != "disk.next" || !strings.HasPrefix(dir, resource.DataDir+"/") {
