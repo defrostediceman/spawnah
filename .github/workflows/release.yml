@@ -17,17 +17,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: defrostediceman/actions/checkout@e6d3bc58288b283f498bd3da2f95298c39e7d167 # main
+      - uses: defrostediceman/actions/checkout@20ec79442ed24b2cc11a0568f344b99fe631a7a1 # main
         with:
           fetch-depth: 0
       - name: The tag is on main
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          git fetch -q origin refs/heads/main:refs/remotes/origin/main
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
             || { echo "::error::$TAG is not on main"; exit 1; }
-      - uses: defrostediceman/actions/setup-just@e6d3bc58288b283f498bd3da2f95298c39e7d167 # main
+      - uses: defrostediceman/actions/setup-just@20ec79442ed24b2cc11a0568f344b99fe631a7a1 # main
       - run: just runner-podman
       - run: just ci
       - run: just test-e2e
