@@ -17,11 +17,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: defrostediceman/actions/checkout@e6d3bc58288b283f498bd3da2f95298c39e7d167 # main
         with:
           fetch-depth: 0
-          persist-credentials: false
-      - uses: ./.github/actions/setup-just-pinned
+      - uses: defrostediceman/actions/setup-just@e6d3bc58288b283f498bd3da2f95298c39e7d167 # main
       - run: just runner-podman
       - env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -33,10 +32,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-just-pinned
+      - uses: defrostediceman/actions/checkout@e6d3bc58288b283f498bd3da2f95298c39e7d167 # main
+      - uses: defrostediceman/actions/setup-just@e6d3bc58288b283f498bd3da2f95298c39e7d167 # main
       - run: just runner-podman
       - run: just ci
 
@@ -45,9 +42,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-just-pinned
+      - uses: defrostediceman/actions/checkout@e6d3bc58288b283f498bd3da2f95298c39e7d167 # main
+      - uses: defrostediceman/actions/setup-just@e6d3bc58288b283f498bd3da2f95298c39e7d167 # main
       - run: just runner-podman
       - run: just test-e2e
