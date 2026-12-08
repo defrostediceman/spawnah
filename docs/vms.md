@@ -1,0 +1,301 @@
+# VMs
+
+A VM's disk is built from a bootc image with `bootc install to-disk`, once per
+image and size, and cloned for each VM. SSH keys and the hostname reach the
+guest as systemd credentials at boot, so the disk itself is never edited.
+
+## Console & exec
+
+`spawnah exec --console web` attaches your terminal to the VM's serial
+console; `exec` with no command does too, for a guest that does not answer
+SSH (see below). It needs no network or SSH in the guest, only a serial
+getty, and shows the console's recent output first, boot messages included:
+it is how to reach a guest that does not boot as far as SSH. Ctrl-] detaches
+and leaves the VM running; `--escape '^A'` makes it another key, for a
+terminal that keeps Ctrl-] to itself. Ctrl-] is never sent on to the guest,
+whichever key detaches. Only root on the host can reach a VM's console.
+`spawnah console web`, as it was, still works, and says what to use.
+
+What you meet there is the image's own login prompt. An image with no account
+you can log in to, such as a stock `fedora-bootc`, needs
+`console_autologin = true` under `[vm.NAME.inject]`, which logs root in on the
+console without a password.
+
+The console shows what it printed lately and no more. With
+`log_console = true` on a VM, everything it prints is also kept in the host's
+journal under the VM's unit, a line at a time and without the terminal's
+control sequences:
+
+```
+journalctl -u spawnah-PROJECT-vm-NAME -g '^console: '
+```
+
+That is where to read a boot that failed, after the VM has been restarted,
+replaced or destroyed. Anyone who may read the host's journal may read it, so
+it is off unless asked for: a guest that prints a secret on its console
+prints it there. Turning it on or off restarts the VM.
+
+A guest cannot flood the journal with it: after a burst of a few thousand
+lines, 200 a second are kept and the rest are dropped, with a line saying how
+many. A line the guest does not end is passed on after a second, or in
+pieces if it grows long.
+
+`exec` runs a command in a running VM, or a shell, as it does in a
+container: `sudo spawnah exec web systemctl status`, `sudo spawnah exec -it
+web`. It runs as root, or as `-u 1000` or `-u 1000:1000`, and ends with the
+command's exit status; `-i` and `-t` are as for a container. It goes over SSH
+on the VM's vsock, so it needs no network: `systemd-vmspawn` makes a key for
+each run of the VM and hands the guest its public half, and a guest with
+systemd 256 or later and an SSH server listens there by itself. `sudo
+spawnah ps web` runs the guest's own `ps` that way.
+
+A guest that does not answer SSH there, because it has not booted that far
+or does not listen, gets its console instead, with a line on standard error
+saying so: a shell is the console, attached, and a command is typed at it.
+A stock Fedora 45 guest does not listen: its SELinux policy stops systemd
+listening on a vsock, and sshd reading the key it is handed. An image that
+allows it, with a small policy module, has `exec` over SSH.
+
+A command is only typed at the console where a root shell is waiting at its
+prompt, which `console_autologin = true` gives: not into a login prompt, an
+editor, another user's shell or a half-typed line. It goes in encoded, so
+that any argument reaches it as given, runs with no input and no pager, and
+only one runs at a time. Its errors come with its output on standard output,
+Ctrl-C reaches it, and someone attached to the console sees it run. `-i`,
+`-t` and `-u` with no command need SSH.
+
+## Panics, watchdog & CPU
+
+A guest whose kernel panics normally halts, and the VM then stays running and
+unreachable. `reboot_on_panic = true` under `[vm.NAME.inject]` makes the guest
+reboot ten seconds after a panic instead.
+
+A guest has a watchdog, `iTCO_wdt` at `/dev/watchdog0`, which resets the VM
+when the guest stops feeding it: twice its timeout later, a minute by
+default. Nothing uses it unless the guest does, with `RuntimeWatchdogSec` in
+its systemd configuration for instance. A reset is a reboot inside the VM: the
+host's unit does not restart.
+
+A guest's CPU is the host's own model, with its virtualisation extensions,
+and where the host's KVM allows nesting the guest has `/dev/kvm`: a VM can
+run VMs.
+
+## Secure Boot
+
+`secure_boot = true` boots the VM with Secure Boot enforced by the keys the
+host's firmware ships with: Microsoft's and the distribution's, which is what
+a stock image is signed for.
+
+For an image signed with your own keys, give the VM a file of firmware
+variables that has those keys enrolled:
+
+```toml
+[vm.web]
+secure_boot = true
+secure_boot_vars = "/etc/spawnah/my-keys.qcow2"
+```
+
+- The VM's variables start as a copy of the file, on firmware that has no
+  keys of its own. The firmware itself stays the host's.
+- The file must be in the format of that firmware's variables.
+  `systemd-vmspawn --secure-boot=yes --firmware=describe` names the firmware,
+  and its `nvram-template` is an empty file of the right format to enrol
+  keys into.
+- spawnah does not look inside the file. One with no keys in it boots the
+  guest in setup mode, which enforces nothing: check with `bootctl status`
+  or `mokutil --sb-state` in the guest.
+- The file has to stay where the spec says it is: every command reads the
+  spec's files, `down` and `destroy` included.
+- A file with other content is a change to the VM: `up` restarts it with
+  new variables made from the file and removes the old ones, so that keys
+  taken out of the file are not left in force. The disk is kept.
+
+## Ephemeral VMs
+
+`ephemeral = true` gives a VM a root that is new at every start, for jobs that
+must not see what the last one left: a CI runner, for instance.
+
+- What the guest writes goes to a throwaway layer beside the VM's disk, not to
+  the disk, and is deleted when the VM stops. The disk is as the image built
+  it for a VM that was ephemeral from the start; turned on later, it is as the
+  VM last left it.
+- Project and VM name together may be 32 characters at most. It takes disk space while the VM
+  runs, as much as the guest has written.
+- A guest that powers itself off is started again, with a new root.
+  `spawnah down` and `systemctl stop` stop it and it stays stopped.
+- A reboot inside the guest keeps what was written: only a power-off, or a
+  stop from the host, gives a new root. A reset by the guest's watchdog is
+  such a reboot: the guest comes back with the root, and the credentials, it
+  had.
+- `max_uptime = "7h"` has the host stop a VM that has run that long from one
+  start, as `systemctl stop` would, and start it again with a new root. A data
+  disk is kept, as at any stop. It is for a guest that is stuck where nothing
+  inside it can tell: one that never finished booting, or hangs outside its
+  kernel. Set it longer than the longest job. The journal says "Service
+  reached runtime time limit" under the VM's unit, and `status` counts the
+  restart.
+- `healthy_status = "runner registered"` holds the guest to saying when it is
+  in working order. A start that ends without the guest having reported that
+  status, other than by a stop from the host, counts as trouble, however long
+  it ran: the next starts wait, 15 seconds after a minute of it, a minute
+  after five and five minutes after half an hour, and `status` says since
+  when and why. A start whose guest does report it ends the trouble at once.
+  It is for a guest that boots, fails at what it is for and powers off, over
+  and over: a runner that cannot register, say, which would otherwise be
+  given a new token every half minute. A guest that works is never slowed,
+  however short its jobs.
+
+  The guest reports it by writing the line `STATUS=runner registered` to the
+  socket systemd names in the credential `vmm.notify_socket`
+  (`vsock-stream:2:PORT`: connect to CID 2 at that port). The text has to
+  be one that only the guest's own work sends, and is matched whole: the
+  guest's systemd reports statuses of its own the same way, `Ready.` among
+  them. From a root shell, `NOTIFY_SOCKET=$(cat
+  /run/credentials/@system/vmm.notify_socket) systemd-notify --status="runner
+  registered"` sends it. From a service on Fedora, SELinux stops
+  `systemd-notify` opening the socket, and a few lines of Python or anything
+  else that connects and writes the line do instead:
+
+  ```python
+  import socket
+  _, cid, port = open("/run/credentials/@system/vmm.notify_socket").read().strip().split(":")
+  s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+  s.connect((int(cid), int(port)))
+  s.send(b"STATUS=runner registered\n")
+  ```
+- The TPM's state and the firmware's variables are kept across starts, until
+  the VM moves to a new image (below). Credentials are passed in again at
+  each start.
+
+### Moving to a new image
+
+An ephemeral VM whose image's tag has moved is not replaced on the spot. The
+plan shows a refresh:
+
+```
+   ^ vm.run1  refresh: image (ghcr.io/example/runner:main has moved) (a new disk from its next start; nothing is stopped)
+```
+
+`up` puts a disk built from the new image beside the VM's own, and the VM
+changes over to it at its next start: when its guest next powers off, for a
+VM that takes one job at a time. Nothing is stopped and nothing is asked,
+since such a VM keeps nothing on its disk. The TPM's state and the firmware's
+variables start afresh with the new disk.
+
+`spawnah refresh` does only that part of a plan and leaves the rest to `up`,
+so it is safe to run unattended. A timer keeps the VMs on the current image:
+
+```ini
+# /etc/systemd/system/spawnah-refresh.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/spawnah refresh -f /etc/spawnah/lab.toml
+
+# /etc/systemd/system/spawnah-refresh.timer
+[Timer]
+OnCalendar=*:0/15
+[Install]
+WantedBy=timers.target
+```
+
+A VM that keeps its disk is never touched by `refresh`: a moved image is a
+replace for it, which loses the disk and is `up`'s to do, with its question.
+
+- The cached disk of the old image is removed once no VM on the host is
+  copied from it, so a tag that moves often does not fill the disk.
+- A VM changes over when it next starts, so one that never stops never does.
+  A VM that is not running when the disk is put by is started on it,
+  unless `down` or `stop` stopped it: `refresh` leaves that one stopped,
+  and `up` starts it.
+- `refresh` exits 1 if it could not look an image up, having done what it
+  could: a registry it cannot reach, or a login that has stopped working, is
+  then a failed timer and not a silent one.
+- Only one of `up`, `refresh`, `down`, `destroy`, `start`, `stop` and
+  `restart` changes a project at a time. `refresh` stands aside for another
+  that is running; the others say so and stop: a `stop` while an `up` or
+  `refresh` is building a disk is refused, to be run again once it is done.
+- After a new version of spawnah has changed how ephemeral VMs are run, the
+  plan shows them as updates, and `refresh` leaves them alone until one `up`
+  has been run.
+
+## Data disks
+
+`data = "20G"` gives a VM a second disk that outlives the first. It is kept
+when the VM's disk is rebuilt for a new image, size or install option, and it is not thrown
+away with an ephemeral VM's root.
+
+- The guest sees an empty second virtio disk from early boot, `/dev/vdb` on the
+  images tested, with no serial number. Formatting and mounting it is the
+  image's job. A line in `/etc/fstab` that names the device and has
+  `x-systemd.makefs` does both:
+
+  ```
+  /dev/vdb  /var/lib/data  ext4  x-systemd.makefs  0 0
+  ```
+
+  A filesystem label only exists once the disk has a filesystem, so it is
+  something to mount by afterwards, not what a first boot can find the disk
+  with.
+- A larger `data` grows the disk at the next `up`, which restarts the VM;
+  growing the filesystem is the guest's job. A smaller one is refused.
+- A disk left behind under the VM's name, by a unit file that was lost for
+  instance, is attached again and not replaced.
+- Taking `data` out of the spec detaches the disk and keeps it. Putting it back
+  attaches the same disk.
+- Deleting the VM, or `destroy`, deletes the disk.
+- A VM that had a data disk and is found without one is not given a new one:
+  `up` stops and says so. The usual cause is that what holds
+  `/var/lib/storage` is not mounted, and an empty disk made in its place
+  would be formatted and used by the guest.
+- The disk is the file `/var/lib/storage/spawnah-PROJECT-NAME.volume`.
+
+## Disks from elsewhere
+
+A VM can start from a disk that was not built from an image, such as one a
+libvirt VM ran on, by naming the file in place of `image`:
+
+```toml
+[vm.legacy]
+disk_from = "/var/lib/libvirt/images/legacy.qcow2"
+disk      = "40G"
+```
+
+- `up` copies the file, as raw, to be the VM's own disk, and grows the copy
+  to `disk` if it is smaller. The file itself is never written, and nothing
+  of it is shared with the VM.
+- Once made, the VM's disk is its own. Changing the file changes nothing;
+  `up --replace NAME` makes a new copy, losing what is on the VM's disk.
+  Naming another file is a replace too.
+- The guest has to boot as `systemd-vmspawn` runs it: with UEFI unless
+  `firmware = "bios"`, from a virtio disk, with a virtio network card.
+  Credentials only take effect in a guest with systemd that reads them.
+- `install` keys are refused: there is no image to install. There is no
+  image to look up either, so `refresh` has nothing to do for the VM.
+- A qcow2 file that reads another file, a backing file or an external data
+  file, is refused: `up` runs as root, and would copy whatever that other
+  file is into the VM, and a guest can write such a header into a raw disk
+  of its own. Flatten such a file first, knowing what it reads:
+  `qemu-img convert -O qcow2 IN.qcow2 FLAT.qcow2`. Other formats are refused.
+- The copy needs room for the whole disk, holes kept as holes, and
+  `qemu-img`, which comes with QEMU.
+
+## Guest images
+
+- Match the guest's network card by MAC address or type, not by name. The name
+  a card gets depends on how the VM is built, and an image that waits for one
+  particular name gets no address.
+- What `inject` passes in reaches the guest as systemd credentials, which
+  anything running as root in the guest can read.
+- `systemd-vmspawn` gives every guest a key of its own for SSH over the
+  VM's vsock, so root on the host can log in to any guest whose image
+  listens there, whatever keys the spec injects. `spawnah exec` uses it.
+- `inject.hostname` only applies to an image with no hostname of its own: a
+  static `/etc/hostname` in the image wins.
+- A `nat` or `routed` network's traffic is forwarded by the host, so the host's firewall must
+  allow forwarding from the network's bridge to the uplink, and for a
+  `routed` one from the uplink to the bridge as well. With firewalld a
+  bridge in no zone is treated as the default zone, which works when the
+  uplink is in that zone and the zone forwards within itself (the default).
+  Between two bridges that are in no zone it did not on the host this was
+  tried on (Fedora 45): firewalld rejected what one spawnah network sent to
+  another, whatever their modes. Put the bridges in a zone that allows it.
