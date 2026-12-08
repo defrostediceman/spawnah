@@ -1,0 +1,33 @@
+# Requirements & limits
+
+## Requirements
+
+spawnah runs as root only. It installs system units, builds disks, and makes
+bridges, firewall rules and taps, and a VM runs as a system service. There is
+no rootless mode.
+
+- systemd with `systemd-vmspawn`, and the QEMU, UEFI firmware and `swtpm` it runs
+- KVM
+- podman, to pull images and run `bootc install`; its `pull` must have `--policy` (6.1 is what is tested)
+
+`spawnah check` reports each of these as ok or failed, and the two that only
+some VMs need (Secure Boot firmware and `swtpm`) as ok or missing.
+
+The spawnah binary must be installed where systemd may execute it and only
+root can write, such as `/usr/local/bin`: its units call back into it as root.
+`up` refuses to run from anywhere else.
+
+## Limits
+
+- A VM joins at most 16 of the spec's networks and one bridge of the host's.
+- For a VM with a network card, the project and VM names together are at most 11
+  characters.
+- IPv4 only. IPv6 is turned off on spawnah's bridges. A bridge of the host's
+  is left as the host has it.
+- A VM's console passes on whatever the guest prints, terminal control
+  sequences included.
+- If something else removes a network's nftables rules (`nft flush ruleset`
+  does), the network puts them back within about a second and says so in its
+  journal. Until then the network has no rules: an isolated one is not
+  isolated, a NAT one takes connections from outside, and a connection opened
+  in that time can go on after it.

@@ -1,0 +1,158 @@
+# Using spawnah
+
+```bash
+spawnah plan    -f lab.toml           # what would change
+spawnah up      -f lab.toml           # make the host match the spec
+spawnah refresh -f lab.toml           # only new disks for ephemeral VMs whose image has moved
+spawnah status  -f lab.toml           # state and addresses
+spawnah ps      -f lab.toml [web]     # what is up, or the processes in one; also top
+spawnah exec    -f lab.toml -it web   # a shell in a VM or container, or a command after its name
+spawnah logs    -f lab.toml -F web    # what it printed, and goes on printing
+spawnah stats   -f lab.toml           # processor, memory and disk each one uses
+spawnah inspect -f lab.toml web       # all spawnah knows of it, as JSON
+spawnah cp      -f lab.toml FILE web:/etc/   # a file or directory, either way
+spawnah stop    -f lab.toml web       # also start and restart
+spawnah down    -f lab.toml           # stop everything, keep disks
+spawnah destroy -f lab.toml           # remove everything, disks included
+spawnah check                         # does this host have what spawnah needs?
+spawnah images                        # cached disks; also images prune and images rm
+```
+
+`plan` exits 0 when the host matches the spec, 2 when it does not and 1 on
+error. Everything but `plan`, `status`, `logs`, `stats`, `inspect`, `check` and `ps`
+without a name needs root. `up` and
+`destroy` ask before anything that loses data (replacing or deleting a VM's
+disk) unless given `-y`, and change nothing if the question goes unanswered.
+Asked or not, they say how many VMs lose their disks and which.
+`up` refuses a spec that defines no resources while the project has some on
+the host: removing everything is what `destroy` is for. A VM that cannot be
+made or started does not keep `up` from the VMs after it: they are done, the
+failures are named at the end and `up` exits 1. No network is removed in a
+run where a VM failed, since that VM may still be on it. A network that
+fails, or a VM that cannot be deleted, stops `up` there. What can be seen to
+be wrong before anything is changed, such as a credential file that is not
+there, stops `up` before it starts.
+
+A unit that was changed by hand since spawnah wrote it is no longer what the
+spec asks for: the plan shows it as an update, and `up` writes it again and
+restarts what it runs. One that was kept from starting at boot with
+`systemctl disable` shows as `enable`, and `up` enables it without a restart.
+Units written by an older spawnah are not checked until they are next
+written.
+
+`stop`, `start` and `restart`, each with the names of VMs and containers,
+act on those alone, as podman's commands of those names do. `stop web` is
+`down` for `web`: it stays stopped, at boot too and through `refresh`, until
+`start web` or `up` starts it, and the plan shows it as one to start unless
+it has `autostart = false`. `start` and `restart` have it, and the networks
+it is on, start at boot again, unless it has `autostart = false`; `restart`
+starts one that is stopped. A VM held back for being in trouble is not made
+to wait (see [`healthy_status`](vms.md#ephemeral-vms)). Each runs its unit as `up` last wrote it, and
+none builds anything: a VM or container that `up` has not made yet, or
+whose disk or unpacked image has gone, is refused. One that fails does not
+keep the others named from being done, and the failures are named at the
+end. Restarting an ephemeral VM gives it a new root.
+
+`stats` shows what each VM and container that is up uses, or those named,
+as `podman stats` does: processor (100% is one processor kept busy), memory
+against its limit, disk read and written, and a container's processes. It is
+redrawn every two seconds until Ctrl-C; `--no-stream` shows it once, and
+`--json` prints it once for a program. Without names, one that starts while
+it runs is shown from the next refresh; with `-l`, only those with the
+labels. The figures are the host's, for the unit: a VM's memory is the guest
+memory it has touched, the emulator's own and what the host caches of its
+disk, so it can go past the VM's `memory` it is shown against; its disk
+figures are what reached the host's disks, so reads the host had in its
+cache do not count. A container with no `memory` is measured against the
+host's. Network traffic is not shown.
+
+`inspect`, with the names of VMs, containers or networks, prints all spawnah
+knows of each as a JSON list, as `podman inspect` does. A name is a VM or
+container before a network of the same name; `network.lan` or `vm.web`
+says which, and finds one the spec no longer has too. One it cannot find is
+said, and the others are shown. For each: what `status` shows
+of it, its unit and unit file, its machine name, whether it starts at boot,
+whether its unit was edited by hand, the image digest and the cached disk or
+unpacked image it came from, a VM's disk, and `spec`, what `up` last made it
+from. That is what it runs as now, which a spec edited since may no longer
+ask for: `plan` shows the difference. `--format` prints each through a Go
+template over the same names, in lower case:
+
+```
+spawnah inspect --format '{{.state}} {{.address}} {{.spec.memory}}' web
+```
+
+Every name is there, empty if it has nothing; one under `spec` that is not
+set prints `<no value>`, as does all of `spec` for a unit an older spawnah
+wrote. Run as root, `notes` also says when a VM's disk or a container's
+unpacked image has gone.
+
+`plan --json` and `status --json` print the same as JSON, for a program to
+read. A plan has `actions`, each with its `id`, `kind`, `name`, `op`
+(`create`, `update`, `replace`, `refresh`, `delete` or `start`), the
+`changes` behind it if any, and whether it `loses_data`; and
+`unchecked_images`, how many images could not be looked up; and with `-l`,
+`held_back`, how many changes it left out. A status has the
+`project` and its `resources`, each with its `id`, `kind`, `name` and `state`,
+and where there is one its `restarts`, `address`, `mac`, `subnet` and `notes`:
+a running VM with no `address` has no lease yet. Notes about a plan still go
+to stderr.
+
+## Picking out VMs with labels
+
+`-l key=value` limits `plan`, `up`, `refresh`, `down`, `destroy` and `status`
+to the VMs with that label, under `vm.NAME.labels`, and the networks they are
+on. Given more than once, a VM needs all of them.
+
+```toml
+[vm.runner1]
+image  = "quay.io/example/runner:1"
+labels = { role = "ci" }
+```
+
+```sh
+spawnah up -l role=ci         # only the CI VMs
+spawnah destroy -l role=ci    # only those, disks and all; never a network
+```
+
+- Nothing outside what is picked out is deleted, stopped or changed. A VM
+  taken out of the spec is not picked out by any label, so only a run
+  without `-l` deletes it.
+- A network the picked VMs are on is made or started if it has to be, and
+  otherwise left as it is: a change to it restarts every VM on it. The plan
+  says what it left out, and does not then say the host matches the spec.
+- `-l` that is not `key=value`, or that picks out no VM, is refused.
+- Labels change nothing about a VM: adding or changing one restarts nothing.
+
+## VMs started by hand
+
+`autostart = false` keeps a VM from being started at boot or by `up`. `up`
+still makes it, rebuilds it and puts its unit right, and a VM of that kind
+that is stopped is not a change in the plan. Start and stop it with
+`spawnah start NAME` and `spawnah stop NAME`, or `systemctl` on its unit
+(`spawnah-PROJECT-vm-NAME.service`). A change to one that is running
+restarts it, as for any VM; one that is stopped stays stopped.
+
+`status` shows each resource's state, how many times systemd has restarted it
+since it was last started by `up` or by hand, and its address. For an
+ephemeral VM the restarts are mostly its guest powering off. Under the table
+it says what is wrong with a VM that has credential commands and is not up.
+As root, since when it has been in trouble and what last went wrong:
+
+```
+vm.run1 has been in trouble since 2026-12-05 11:26:19 (credential runner.token: /usr/local/bin/mint-token: took longer than 30s); it is tried again, more slowly the longer this lasts
+```
+
+As another user, only what systemd remembers: a command whose last run
+failed, until systemd next reloads its units, and after that a pointer to the
+VM's journal.
+
+```
+RESOURCE  STATE       RESTARTS  ADDRESS
+vm.run1   activating  12        -
+
+vm.run1: the command for credential runner.token failed (exit status 1) at Sat 2026-12-05 11:09:08 GMT; see why with: journalctl -e -u spawnah-lab-vm-run1.service
+```
+
+An error is one line for the cause and one `hint:` line for what to do. When a
+command spawnah ran is what failed, `-v` adds that command's own output.
