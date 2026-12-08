@@ -21,7 +21,6 @@ type result struct {
 	err  error
 }
 
-// serve runs a shell command as the "VM" and waits for its console socket.
 func serve(t *testing.T, script string) (socket string, cancel context.CancelFunc, done chan result) {
 	t.Helper()
 	socket = filepath.Join(t.TempDir(), "vm", "console")
@@ -47,7 +46,6 @@ func serve(t *testing.T, script string) (socket string, cancel context.CancelFun
 	return
 }
 
-// syncBuffer is a bytes.Buffer safe to read while Attach writes to it.
 type syncBuffer struct {
 	mu sync.Mutex
 	b  bytes.Buffer

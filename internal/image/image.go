@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The spawnah authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Package image turns a bootc container image into VM disks: one base disk
-// per image and size, built once with `bootc install to-disk` and cached,
-// then cloned for each VM.
+// Package image builds VM base disks from bootc images, caches them and clones
+// them for each VM.
 package image
 
 import (
@@ -27,12 +26,10 @@ import (
 	"github.com/defrostediceman/spawnah/internal/hint"
 )
 
-// Filesystem is the root filesystem of built disks. Stock bootc images carry
-// no install configuration, so one has to be named.
+// Filesystem is the root filesystem of built disks.
 const Filesystem = "xfs"
 
-// Options are what `bootc install` is asked for beyond its defaults. The
-// zero value is the default install.
+// Options are what `bootc install` is asked for beyond its defaults.
 type Options struct {
 	Filesystem string   `json:"filesystem,omitempty"`
 	Bootloader string   `json:"bootloader,omitempty"`
@@ -55,8 +52,6 @@ type Builder struct {
 	// CacheDir holds the base disks, named by what they were built from.
 	CacheDir string
 	// AuthFile, if set, is the registry login file podman is pointed at.
-	// AuthName is what to call it in a message: the spec's own name for it,
-	// where AuthFile is a decrypted copy that will be gone by then.
 	AuthFile string
 	AuthName string
 	Logf     func(format string, args ...any)
@@ -69,17 +64,10 @@ func (b *Builder) authName() string {
 	return b.AuthFile
 }
 
-// pullArgs names the login file, if there is one. Without it podman looks
-// where it always does, which for root is not where a user's `podman login`
-// wrote.
-//
-// With mustPull off the policy is podman's "newer": what the registry has is
-// fetched if it differs from the copy here, and the copy here is used if the
-// pull fails, whatever the reason. So an image built on this host and never
-// pushed works, and so does `up` with the network down. It is off only when
-// nothing has said what the registry holds: once the plan has seen the
-// registry's image, settling for the copy here would rebuild a VM from the
-// very image it was being moved off.
+// pullArgs passes --authfile, since root's podman does not look where a user's
+// login wrote. Without mustPull the policy is "newer", so an image never pushed
+// and an offline `up` work; with it, the host's copy cannot stand in for the
+// image the plan saw.
 func (b *Builder) pullArgs(image string, mustPull bool) []string {
 	args := []string{"pull", "--quiet"}
 	if !mustPull {
@@ -92,8 +80,7 @@ func (b *Builder) pullArgs(image string, mustPull bool) []string {
 }
 
 // Base pulls image and returns the path of its base disk at size bytes,
-// building the disk if it is not cached. mustPull says the registry has been
-// asked about the image and the pull has to reach it too.
+// building the disk if it is not cached.
 func (b *Builder) Base(ctx context.Context, image string, size uint64, opts Options, mustPull bool) (string, error) {
 	digest, _, err := b.pull(ctx, image, mustPull, "{{.Digest}}")
 	if err != nil {
@@ -133,8 +120,7 @@ func (b *Builder) Base(ctx context.Context, image string, size uint64, opts Opti
 		return "", fmt.Errorf("bootc install of %s: %w", image, err)
 	}
 	// What the disk was built from goes beside it first, so a listing can
-	// say what each disk is. A disk with no such note is one from before
-	// they were written, and is listed without.
+	// say what each disk is.
 	if err := writeNote(base, image, digest, opts); err != nil {
 		return "", err
 	}
@@ -195,13 +181,9 @@ func writeNote(disk, image, digest string, opts Options) error {
 	return os.WriteFile(notePath(disk), note, 0o600)
 }
 
-// nameRe is what cacheKey makes. Nothing else in the cache directory is a
-// cached disk, whatever it is called: a file someone left there is not
-// listed, and so never pruned.
 var nameRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
-// List returns the disks in the cache, oldest first. A cache that does not
-// exist yet is an empty one.
+// List returns the disks in the cache, oldest first.
 func List(cacheDir string) ([]Cached, error) {
 	paths, err := filepath.Glob(filepath.Join(cacheDir, "*.raw"))
 	if err != nil {
@@ -242,11 +224,8 @@ func List(cacheDir string) ([]Cached, error) {
 // ErrBusy is Lock's answer when the cache is in use the other way.
 var ErrBusy = errors.New("the disk cache is in use")
 
-// Lock keeps an `up` and a prune out of each other's way. An `up` holds it
-// shared from before it asks for a base disk until the unit that records the
-// disk is written; without it a prune in between would remove a disk that is
-// about to be copied, or was just built for a VM that is down waiting for
-// it. A prune asks for it alone and does not wait.
+// Lock keeps an `up` and a prune out of each other's way: `up` holds it shared
+// so a prune cannot delete a disk about to be copied.
 func Lock(cacheDir string, exclusive bool) (unlock func(), err error) {
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return nil, err
@@ -269,10 +248,7 @@ func Lock(cacheDir string, exclusive bool) (unlock func(), err error) {
 	return func() { _ = f.Close() }, nil
 }
 
-// Leftovers removes what builds that were killed left in the cache: their
-// work directories, each of which can hold a whole disk, notes whose disk
-// never arrived, and the like for unpacked images. Call it holding the cache alone, when no build can be
-// running. It returns how many things it removed.
+// Leftovers removes what killed builds and unpacks left in the cache.
 func Leftovers(cacheDir string) (int, error) {
 	n, err := treeLeftovers(cacheDir)
 	if err != nil {
@@ -307,8 +283,7 @@ func Leftovers(cacheDir string) (int, error) {
 	return n, nil
 }
 
-// Remove deletes a cached disk and its note. A VM made from it is not
-// touched: it has a copy of its own.
+// Remove deletes a cached disk and its note.
 func Remove(cacheDir, name string) error {
 	disk := filepath.Join(cacheDir, name+".raw")
 	if err := os.Remove(disk); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -331,8 +306,6 @@ func cacheKey(digest string, size uint64, opts Options) string {
 	return hex.EncodeToString(sum[:])[:32]
 }
 
-// installArgs is the podman command that installs image onto the disk file
-// in work. bootc needs the host's devices and container storage to do it.
 func installArgs(image, work string, opts Options) []string {
 	args := []string{
 		"run", "--rm", "--privileged", "--pid=host",
@@ -368,11 +341,8 @@ func createSparse(path string, size uint64) error {
 	return f.Truncate(int64(size))
 }
 
-// Clone copies the base disk to dst, which must not exist. On a filesystem
-// with reflinks the copy shares the base's blocks and is instant; otherwise
-// the data is copied and holes are kept as holes. dst appears only once the
-// copy is complete and on disk, so an interrupted clone never leaves a disk
-// that looks whole.
+// Clone copies the base disk to dst, which must not exist; dst appears only
+// once whole and synced.
 func Clone(base, dst string) (err error) {
 	if _, err := os.Lstat(dst); err == nil {
 		return fmt.Errorf("%s: %w", dst, os.ErrExist)
@@ -407,7 +377,6 @@ func Clone(base, dst string) (err error) {
 	return out.Sync()
 }
 
-// copySparse copies only the regions of in that hold data.
 func copySparse(out, in *os.File) error {
 	info, err := in.Stat()
 	if err != nil {
@@ -446,10 +415,8 @@ func copySparse(out, in *os.File) error {
 }
 
 // TakeNext makes the disk waiting in a VM's directory, if there is one, the
-// VM's disk, and reports whether it did. The TPM's state and the firmware's
-// variables go with the old disk, as at any replace: keys sealed for the old
-// installation mean nothing to the new one. They go first, so that a change
-// that is cut short is done again at the next call and not left half done.
+// VM's disk. The old TPM state and variables go first, so a change cut short is
+// redone.
 func TakeNext(dir string) (bool, error) {
 	next := filepath.Join(dir, "disk.next")
 	if _, err := os.Lstat(next); errors.Is(err, os.ErrNotExist) {

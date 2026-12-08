@@ -15,21 +15,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Run runs argv for someone at in and out, without handing it either: what
-// it runs may be untrusted, and a host terminal it held on to would let it
-// read what is typed there after it has gone, and write to it. On a terminal
-// it gets a pseudo-terminal of its own, in a session of its own, with this
-// one in raw mode and the bytes copied between them, so that Ctrl-C and the
-// like reach it and only it, and its size follows this one's. Otherwise it
-// gets pipes. It returns argv's exit status, 128 and the signal's number for
-// one killed by a signal, as a shell does. mode can have it get one or the
-// other whatever in is.
+// Run runs argv without handing it this terminal, which it could otherwise keep
+// reading and writing after it ends.
 func Run(argv, environ []string, in, out *os.File, mode Mode) (int, error) {
 	cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec // the caller's command
 	cmd.Env = environ
-	// Once it has ended, the copying to and from it is given this long to
-	// finish: reading input that never ends, or output that something it
-	// left behind holds open, would otherwise keep Run from returning.
+	// Copying gets this long after exit, so endless input or inherited output
+	// cannot hold Run.
 	cmd.WaitDelay = 500 * time.Millisecond
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 
@@ -105,9 +97,8 @@ func Run(argv, environ []string, in, out *os.File, mode Mode) (int, error) {
 		last := &lastByte{w: master, b: '\n'}
 		_, _ = io.Copy(last, in)
 		if !tty {
-			// The end of input that is not a terminal's is told to the
-			// terminal as one is: by ^D at the start of a line, two of
-			// them after a line that does not end.
+			// End of non-terminal input is sent as ^D, twice after an
+			// unterminated line.
 			eof := []byte{4}
 			if last.b != '\n' {
 				eof = []byte{4, 4}
@@ -121,8 +112,6 @@ func Run(argv, environ []string, in, out *os.File, mode Mode) (int, error) {
 		close(copied)
 	}()
 	code, err := status(cmd.Wait())
-	// What it wrote last is still to come. Something it left behind may
-	// hold the terminal open for ever, so not for long.
 	select {
 	case <-copied:
 	case <-time.After(500 * time.Millisecond):
@@ -142,7 +131,6 @@ const (
 	Pipes
 )
 
-// lastByte is a writer that keeps the last byte written.
 type lastByte struct {
 	w io.Writer
 	b byte
@@ -156,9 +144,8 @@ func (l *lastByte) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// passSignals passes SIGINT, SIGTERM and SIGHUP on to the process group of pid,
-// which is the leader of a session of its own, until the function it
-// returns is called.
+// passSignals forwards SIGINT, SIGTERM and SIGHUP to pid's process group until
+// the returned function is called.
 func passSignals(pid int) func() {
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)

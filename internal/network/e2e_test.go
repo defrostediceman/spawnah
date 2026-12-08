@@ -21,7 +21,7 @@ import (
 )
 
 // A real network on this host: bridge, firewall table and a DHCP exchange
-// over a veth pair standing in for a VM's tap. Needs root (`just test-e2e`).
+// over a veth pair standing in for a VM's tap.
 func TestE2ENetwork(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Fatal("needs root")
@@ -43,7 +43,6 @@ func TestE2ENetwork(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 
-			// Stand in for systemd to learn when the network is ready.
 			sock := filepath.Join(dir, "notify")
 			ready, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: sock, Net: "unixgram"})
 			if err != nil {
@@ -55,7 +54,6 @@ func TestE2ENetwork(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			done := make(chan error, 1)
-			// The one guest is the veth made below, known once it exists.
 			var guests atomic.Pointer[[]Guest]
 			go func() {
 				done <- Run(ctx, Config{
@@ -86,10 +84,7 @@ func TestE2ENetwork(t *testing.T) {
 				t.Errorf("nftables table %s is missing", tableName(bridge))
 			}
 
-			// Rules that something else removes come back: the table as a
-			// whole, as `nft flush ruleset` would take it, then only what is
-			// in it, as `nft flush table` would, then a chain made again on
-			// no hook, where it would see no packet.
+			// Rules that something else removes, wholly or in part, come back.
 			tb := &nftables.Table{Family: nftables.TableFamilyINet, Name: tableName(bridge)}
 			for _, tc := range []struct {
 				what   string
@@ -147,9 +142,6 @@ func TestE2ENetwork(t *testing.T) {
 				t.Fatal(err)
 			}
 			// The guest's port is held to the guest's MAC from the next look.
-			// The MAC is set here and set again until it stays: udev gives
-			// a new interface one of its own choosing a moment after it
-			// appears.
 			own := net.HardwareAddr{0x02, 0, 0, 0, 0xe2, 0xe0}
 			for i := 0; ; i++ {
 				_ = netlink.LinkSetDown(peer)

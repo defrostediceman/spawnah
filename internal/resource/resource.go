@@ -20,20 +20,17 @@ import (
 	"github.com/defrostediceman/spawnah/internal/config"
 )
 
-// netSchema and vmSchema are mixed into every network's and every VM's Hash;
-// bump one when the way that kind's spec is realised on the host changes, so
-// existing resources show up as needing an update. They are apart because a
-// network that is updated restarts every VM on it: a change to VM units alone
-// must not cost that. diskSchema is mixed into DiskHash only, and bumping it
-// makes every VM's disk be rebuilt, losing its data: do that only when
-// existing disks cannot be used any more.
+// netSchema and vmSchema are mixed into each Hash; bump one when the way that
+// kind is realised changes. They are apart because updating a network restarts
+// every VM on it.
 const (
-	netSchema  = "2"
-	vmSchema   = "3"
+	netSchema = "2"
+	vmSchema  = "3"
+	// diskSchema is mixed into DiskHash: bumping it rebuilds every VM's disk and
+	// loses its data.
 	diskSchema = "1"
-	// credSchema is mixed in as well for a VM with credential commands, so
-	// that a change to how those are run restarts only the VMs that have
-	// them; ephemeralSchema likewise for ephemeral VMs.
+	// credSchema and ephemeralSchema apply only to VMs with credential commands
+	// or that are ephemeral.
 	credSchema      = "2"
 	ephemeralSchema = "2"
 )
@@ -57,17 +54,14 @@ type Resource struct {
 	Kind    Kind
 	Name    string
 
-	// Hash covers the whole spec. DiskHash (VMs only) covers what the disk is
-	// built from: when it changes the disk must be rebuilt.
+	// Hash covers the whole spec.
 	Hash     string
 	DiskHash string
 	// ImageDigest (VMs only) is what the image's name stood for when it was
-	// last looked up, if it could be. It is in no hash: a plan compares it
-	// with the one recorded when the VM's disk was built.
+	// last looked up, if it could be.
 	ImageDigest string
 	// Base (VMs only) names the cached disk the VM's own was copied from, so
-	// that pruning the cache can tell which disks are still some VM's. In no
-	// hash: it is a record of what was done, not part of what is asked for.
+	// that pruning the cache can tell which disks are still some VM's.
 	Base string
 
 	Network   *Network
@@ -83,11 +77,8 @@ type Network struct {
 	// IsolateGuests is omitted when off so that networks made before the
 	// setting existed keep their hash, and are not restarted for it.
 	IsolateGuests bool `json:"isolate_guests,omitempty"`
-	// Containers is set while a container is on the network. Its daemon
-	// knows containers' ports and reservations only from this version of
-	// spawnah on, so one started by an older spawnah is restarted for its
-	// first container, and the ones on it with it; a network with no
-	// container keeps its hash.
+	// Containers is set while a container is on the network; omitempty, so a
+	// network with none keeps its hash.
 	Containers bool `json:"containers,omitempty"`
 }
 
@@ -109,28 +100,24 @@ type VM struct {
 	// DependsOn names the VMs and containers whose units are started before
 	// this one's, and After is their units' names.
 	DependsOn []string `json:"depends_on,omitempty"`
-	// DependsOnContainers are those of DependsOn that are containers, so
-	// that one becoming a VM of the same name, or the other way, rewrites
-	// the unit. Omitted when there are none, so VMs keep their hash.
+	// DependsOnContainers are those of DependsOn that are containers, so a
+	// change of kind rewrites the unit; omitempty, so VMs keep their hash.
 	DependsOnContainers []string `json:"depends_on_containers,omitempty"`
 	After               []string `json:"-"`
 	// HostBridge is a bridge the host owns that the VM joins instead of one
 	// of the spec's networks.
 	HostBridge string `json:"host_bridge,omitempty"`
-	// NICs are the VM's network cards after the first, which the fields
-	// above and below describe. Omitted when there are none, so that VMs
-	// made before a VM could have several keep their hash.
+	// NICs are the VM's network cards after the first; omitempty, so VMs
+	// with one card keep their hash.
 	NICs []NIC `json:"nics,omitempty"`
 	// MAC is set for every VM with a network card: the spec's, or one
-	// derived from the project and VM names. IP is the address reserved for it, if the
-	// spec has one.
+	// derived from the project and VM names.
 	MAC        string `json:"mac,omitempty"`
 	IP         string `json:"ip,omitempty"`
 	TPM        bool   `json:"tpm"`
 	SecureBoot bool   `json:"secure_boot"`
-	// SecureBootVars is the file the VM's firmware variables start as a copy
-	// of, for Secure Boot with the operator's own keys, and SecureBootVarsSum
-	// a sum of its content. Empty for the firmware's vendor keys.
+	// SecureBootVars is the file the VM's firmware variables start from, and
+	// SecureBootVarsSum its sum.
 	SecureBootVars    string `json:"secure_boot_vars,omitempty"`
 	SecureBootVarsSum string `json:"secure_boot_vars_content,omitempty"`
 	// Firmware is "bios" for a VM that boots with one; empty for UEFI.
@@ -155,10 +142,10 @@ type VM struct {
 	// Data is the size of the VM's data disk; zero for none.
 	Data uint64 `json:"data,omitempty"`
 	// Credentials maps a credential's name to the host file it is loaded
-	// from at each start. Values never appear here.
+	// from at each start.
 	Credentials map[string]string `json:"credentials,omitempty"`
 	// Files maps a path in the guest to the host file written there at each
-	// boot, read at each start. What they hold never appears here.
+	// boot, read at each start.
 	Files map[string]string `json:"files,omitempty"`
 	// CredentialCommands maps a credential's name to the command whose
 	// output is its value, run before each start.
@@ -170,9 +157,7 @@ type VM struct {
 	Secrets map[string]string `json:"secrets,omitempty"`
 }
 
-// NIC is a network card of a VM beyond its first. Network and Bridge are set
-// for one on a network of the spec's, HostBridge for one on a bridge of the
-// host's. Tap is the host's end of it.
+// NIC is a network card of a VM beyond its first.
 type NIC struct {
 	Network    string `json:"network,omitempty"`
 	Bridge     string `json:"bridge,omitempty"`
@@ -181,11 +166,8 @@ type NIC struct {
 	Tap        string `json:"tap"`
 }
 
-// ExtraTap is the host's interface for a VM's card, beyond its first, on the
-// named network or host bridge: stable, and within the kernel's 15
-// characters whatever the names are. It starts "vt-" as vmspawn's own taps
-// do, so that a network's rules for VMs' ports hold it too, and cannot be
-// one of those: a machine's name always has a "-" in it.
+// ExtraTap is a stable host interface name, within 15 characters, for a VM's
+// card beyond its first.
 func ExtraTap(project, vm, card string) string {
 	sum := sha256.Sum256([]byte(project + "/" + vm + "/" + card))
 	return "vt-" + hex.EncodeToString(sum[:])[:10]
@@ -235,7 +217,7 @@ func UnitName(project string, kind Kind, name string) string {
 }
 
 // UnitGlob matches every unit name a project could own. Callers still check
-// the Project recorded inside the unit.
+// the Project recorded in the unit.
 func UnitGlob(project string) string {
 	return filepath.Join(UnitDir, fmt.Sprintf("spawnah-%s-*.service", project))
 }
@@ -260,9 +242,7 @@ const StorageDir = "/var/lib/storage"
 // DataVolume is the name vmspawn knows a VM's data disk by.
 func DataVolume(project, vm string) string { return "spawnah-" + MachineName(project, vm) }
 
-// DataPath is the file behind a VM's data disk. It is outside the VM's own
-// directory because it outlives the VM's disk, and here in particular because
-// this is the one place the storage provider serves.
+// DataPath is the file behind a VM's data disk.
 func DataPath(project, vm string) string {
 	return filepath.Join(StorageDir, DataVolume(project, vm)+".volume")
 }
@@ -274,8 +254,7 @@ func NextDisk(project, vm string) string {
 }
 
 // TroubleFile is where a VM with credential commands keeps a note of its
-// trouble between starts. It is in the VM's directory because the unit's
-// runtime directory is emptied at every stop.
+// trouble between starts.
 func TroubleFile(project, vm string) string {
 	return filepath.Join(VMDir(project, vm), "trouble.json")
 }
@@ -284,9 +263,7 @@ func TroubleFile(project, vm string) string {
 // systemd-creds, which by this tool's convention is named so: "*.cred".
 func Encrypted(path string) bool { return strings.HasSuffix(path, ".cred") }
 
-// DataRecord is an empty file that says a VM has a data disk. It is kept
-// apart from the disk, in the project's directory, so that a disk whose own
-// directory is not there can be told from one that was never made.
+// DataRecord is an empty file that says a VM has a data disk.
 func DataRecord(project, vm string) string {
 	return filepath.Join(ProjectDir(project), "data-disks", vm)
 }
@@ -306,7 +283,6 @@ func MachineName(project, vm string) string { return project + "-" + vm }
 
 // FromConfig returns the desired resources, networks first and sorted by
 // name, then VMs, each after the ones it depends on and otherwise by name.
-// That is also a valid creation order.
 func FromConfig(c *config.Config) []Resource {
 	var out []Resource
 	for _, name := range sortedKeys(c.Networks) {
@@ -416,7 +392,6 @@ func FromConfig(c *config.Config) []Resource {
 	return out
 }
 
-// containersOf are those of the names that are containers.
 func containersOf(c *config.Config, names []string) []string {
 	var out []string
 	for _, n := range names {
@@ -427,7 +402,6 @@ func containersOf(c *config.Config, names []string) []string {
 	return out
 }
 
-// afterUnits are the units of the VMs and containers named.
 func afterUnits(c *config.Config, names []string) []string {
 	var out []string
 	for _, n := range names {
@@ -440,9 +414,6 @@ func afterUnits(c *config.Config, names []string) []string {
 	return out
 }
 
-// startOrder is the names, of VMs and containers, with each after the ones
-// it depends on, and by name where that leaves a choice. The spec has none
-// that wait for each other: config refuses them.
 func startOrder(deps map[string][]string) []string {
 	var out []string
 	placed := map[string]bool{}

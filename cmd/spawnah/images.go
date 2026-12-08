@@ -19,11 +19,8 @@ import (
 	"github.com/defrostediceman/spawnah/internal/resource"
 )
 
-// cmdImages lists the cached base disks and the images unpacked for
-// containers, with "prune" removes the disks no VM on the host was copied
-// from and the images no container runs from, and with "rm" the ones named.
-// Whether one is in use is read from the units, every project's, and never
-// guessed from the files.
+// cmdImages lists, prunes or removes the cached base disks and unpacked
+// container images.
 func cmdImages(e env, args []string) int {
 	prune := len(args) == 1 && args[0] == "prune"
 	rm := len(args) > 0 && args[0] == "rm"
@@ -82,9 +79,7 @@ func cmdImages(e env, args []string) int {
 	}
 	sort.Strings(unrecorded)
 	// A VM made before its disk's origin was recorded has a disk here that
-	// nothing points at. Losing it from the cache costs that VM nothing now
-	// and a build if it is ever replaced by the same image, so it is said
-	// and not allowed to stand in the way.
+	// nothing points at.
 	legacy := ""
 	if len(unrecorded) > 0 {
 		legacy = fmt.Sprintf("Made by an older spawnah, which did not record the disk a VM was copied from: %s. "+
@@ -214,8 +209,6 @@ func cmdImages(e env, args []string) int {
 	return e.listTrees(trees, users, true)
 }
 
-// listTrees lists the images unpacked for containers, after the disks if
-// there are any.
 func (e env) listTrees(trees []image.Tree, users map[string][]string, after bool) int {
 	if len(trees) == 0 {
 		return exitOK
@@ -239,8 +232,6 @@ func (e env) listTrees(trees []image.Tree, users map[string][]string, after bool
 	return exitOK
 }
 
-// describeTree is the image a tree was unpacked from, with its digest: a tag
-// that has moved names several.
 func describeTree(t image.Tree) string {
 	d := strings.TrimPrefix(t.Digest, "sha256:")
 	if len(d) > 12 {
@@ -249,8 +240,6 @@ func describeTree(t image.Tree) string {
 	return t.Image + " @" + d
 }
 
-// describeImage is what a cached disk was built from, as far as its note
-// says.
 func describeImage(c image.Cached) string {
 	if c.Image == "" {
 		return "(not recorded)"

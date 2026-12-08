@@ -22,8 +22,7 @@ import (
 	"github.com/defrostediceman/spawnah/internal/resource"
 )
 
-// statsRow is what one VM or container is using. With --json it is printed
-// as it is; the names are part of spawnah's interface.
+// statsRow is what one VM or container is using.
 type statsRow struct {
 	Name string `json:"name"`
 	Kind string `json:"kind"`
@@ -36,16 +35,13 @@ type statsRow struct {
 	// MemoryLimit is the most it may have: its memory setting, or for a
 	// container with none, the host's.
 	MemoryLimit int64 `json:"memory_limit_bytes"`
-	// BlockRead and BlockWrite are what it has read and written to disks
-	// since it started: for a VM, its guest's disk traffic.
-	BlockRead  int64 `json:"block_read_bytes"`
-	BlockWrite int64 `json:"block_write_bytes"`
+	BlockRead   int64 `json:"block_read_bytes"`
+	BlockWrite  int64 `json:"block_write_bytes"`
 	// PIDs is how many processes and threads a container has; -1 for a VM,
 	// whose are its guest's.
 	PIDs int64 `json:"pids"`
 }
 
-// statsSample is what systemd and the control group say of a unit at once.
 type statsSample struct {
 	at                time.Time
 	cpuNS             int64
@@ -119,8 +115,6 @@ func cmdStats(ctx context.Context, e env, cfg *config.Config, names []string, st
 	}
 	clear := stream && !e.json && e.stdoutTerminal
 	for round := 1; ; round++ {
-		// The first is over a second, to show something soon; the rest
-		// over the time between.
 		wait := every
 		if round == 1 {
 			wait = min(every, time.Second)
@@ -189,8 +183,6 @@ func cmdStats(ctx context.Context, e env, cfg *config.Config, names []string, st
 	}
 }
 
-// quiet is err, or nothing once interrupted: Ctrl-C ends stats, whatever
-// it was doing then.
 func quiet(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return nil
@@ -216,7 +208,6 @@ func writeStats(out io.Writer, rows []statsRow) error {
 	return w.Flush()
 }
 
-// statsSize is a size as podman stats shows one: 0B, 812kB, 1.25GB.
 func statsSize(b int64) string {
 	units := []string{"B", "kB", "MB", "GB", "TB"}
 	f, i := float64(b), 0
@@ -230,9 +221,6 @@ func statsSize(b int64) string {
 	return fmt.Sprintf("%.3g%s", f, units[i])
 }
 
-// statsSamples asks systemd once for every unit's figures, and reads what
-// it does not keep from the units' control groups. A unit that is not
-// running has none.
 func (e env) statsSamples(ctx context.Context, xs []host.Existing) (map[string]statsSample, error) {
 	out := map[string]statsSample{}
 	if len(xs) == 0 {
@@ -266,8 +254,6 @@ func (e env) statsSamples(ctx context.Context, xs []host.Existing) (map[string]s
 	return out, nil
 }
 
-// number is systemd's figure, or 0 for one it has not, as "[not set]" or
-// "infinity".
 func number(s string) int64 {
 	n, err := strconv.ParseInt(s, 10, 64)
 	if err != nil || n < 0 {
@@ -276,8 +262,6 @@ func number(s string) int64 {
 	return n
 }
 
-// ioStat totals the bytes read and written on every device in a control
-// group's io.stat; nothing if it has none.
 func ioStat(path string) (read, write int64) {
 	f, err := os.Open(path) //nolint:gosec // a unit's control group
 	if err != nil {
@@ -297,8 +281,6 @@ func ioStat(path string) (read, write int64) {
 	return read, write
 }
 
-// hostMemory is the host's memory in bytes, from /proc/meminfo; 0 if it
-// cannot be read.
 func (e env) hostMemory() int64 {
 	data, err := os.ReadFile(filepath.Join(e.proc, "meminfo"))
 	if err != nil {

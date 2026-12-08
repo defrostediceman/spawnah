@@ -17,13 +17,11 @@ import (
 // ctSchema is mixed into every container's Hash, as vmSchema is into VMs'.
 const ctSchema = "5"
 
-// Container is a program run under systemd-nspawn from an OCI image. See
-// config.Container for each setting.
+// Container is a program run under systemd-nspawn from an OCI image.
 type Container struct {
 	Machine string `json:"machine"`
 	Image   string `json:"image"`
-	// Unset and empty differ: an empty command drops the image's. Either
-	// is null when unset.
+	// Unset and empty differ: an empty command drops the image's.
 	Entrypoint   []string          `json:"entrypoint"`
 	Command      []string          `json:"command"`
 	Env          map[string]string `json:"env,omitempty"`
@@ -42,8 +40,7 @@ type Container struct {
 	// After is the units of DependsOn; hashed, so that a name that changes
 	// kind rewrites the unit.
 	After []string `json:"after,omitempty"`
-	// NICs are its interfaces on the spec's networks, the first first. Each
-	// is a veth whose host end, Tap, is a port of the network's bridge.
+	// NICs are its interfaces on the spec's networks, the first first.
 	NICs []NIC `json:"nics,omitempty"`
 	// IP is the address reserved for the first interface.
 	IP string `json:"ip,omitempty"`
@@ -54,8 +51,6 @@ type Container struct {
 	HostLink *HostLink `json:"host_link,omitempty"`
 
 	// Run is how it is run: the image's settings with the spec's over them.
-	// Only `up` knows it, having unpacked the image, and it is in no hash or
-	// spec: the image's digest stands for it.
 	Run *Run `json:"-"`
 }
 
@@ -80,10 +75,7 @@ type ImageConfig struct {
 }
 
 // Resolve is how the container runs from the image unpacked at root, whose
-// configuration is ic: as podman would run it. The spec's entrypoint
-// replaces the image's and drops its command; the spec's command replaces
-// the image's; the spec's environment, directory and user go over the
-// image's. Of the image's user only the name is taken, not a group.
+// configuration is ic: as podman would run it.
 func (ct *Container) Resolve(root string, ic ImageConfig) (*Run, error) {
 	run := &Run{Root: root, Env: map[string]string{}, Dir: ic.WorkingDir, User: ic.User}
 	for _, kv := range ic.Env {

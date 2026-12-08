@@ -1,8 +1,5 @@
 name: PR
 
-# Gates every PR to main: conventional commits, then `just ci` (see the
-# justfile). Actions are pinned by commit SHA.
-
 on:
   pull_request:
     branches: [main]

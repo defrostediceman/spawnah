@@ -24,7 +24,6 @@ func TestInspect(t *testing.T) {
 		return run(f.env, append([]string{"inspect", "-f", f.specPath}, args...)), f.out.String()
 	}
 
-	// Not as root.
 	code, out := inspect("web", "lan")
 	var got []map[string]any
 	if code != exitOK || json.Unmarshal([]byte(out), &got) != nil || len(got) != 2 {
@@ -64,7 +63,6 @@ func TestInspect(t *testing.T) {
 	}
 
 	f.writeSpec(spec + "[vm.later]\nimage = \"y\"\n")
-	// Each that is found is shown, and the rest said.
 	code, out = inspect("--format", "{{.id}}", "nope", "web")
 	if code != exitError || !strings.Contains(out, "vm.web\n") || !strings.Contains(out, `no VM, container or network "nope" here or in the spec`) ||
 		!strings.Contains(out, "its networks: lan") || !strings.Contains(out, "inspect found nothing for nope") {

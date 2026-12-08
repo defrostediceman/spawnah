@@ -18,7 +18,7 @@ type hinted struct {
 func (h *hinted) Error() string { return h.err.Error() }
 func (h *hinted) Unwrap() error { return h.err }
 
-// Wrap returns err with a hint. A nil err stays nil.
+// Wrap returns err with a hint.
 func Wrap(err error, format string, args ...any) error {
 	if err == nil {
 		return nil

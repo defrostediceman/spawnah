@@ -23,23 +23,12 @@ import (
 	"github.com/defrostediceman/spawnah/internal/resource"
 )
 
-// sshProxy is systemd's, which connects ssh to a VM's vsock address.
 const sshProxy = "/usr/lib/systemd/systemd-ssh-proxy"
 
-// vsockAddrRe is the address systemd-vmspawn registers a VM's SSH at.
 var vsockAddrRe = regexp.MustCompile(`^vsock/[0-9]{1,10}$`)
 
-// execVM runs a command in a running VM, or a shell, as root or the user -u
-// gives, over SSH on the VM's vsock: systemd-vmspawn makes a key for each
-// run of the VM, hands the guest its public half and registers the other
-// with the machine, and a guest with systemd 256 or later listens for SSH
-// there by itself.
-//
-// A guest that does not, such as one whose SELinux policy forbids it or one
-// that has not booted, has its console attached for a shell, and a command
-// typed at its console, if a root shell's prompt is waiting there: with no
-// input, its output and errors together. --console attaches the console
-// whatever the guest answers.
+// execVM runs a command or a shell in a running VM over SSH on its vsock, with
+// the key systemd-vmspawn makes for each run.
 func (e env) execVM(ctx context.Context, cfg *config.Config, name string, argv []string, o execOpts) (int, error) {
 	user, mode := o.user, o.mode
 	machine := resource.MachineName(cfg.Project, name)
@@ -86,7 +75,6 @@ func (e env) execVM(ctx context.Context, cfg *config.Config, name string, argv [
 			"-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
 			"-o", "LogLevel=ERROR", "-o", "ConnectTimeout=5",
 		}
-		// Whether it answers, before anything is run there.
 		probe := append(append([]string{}, opts...), "-o", "BatchMode=yes", "-T", "--", "root@"+addr, "true")
 		if _, err := e.run(ctx, "ssh", probe...); err == nil {
 			tty := "-T"
@@ -145,13 +133,10 @@ func sshKey(path string) bool {
 	return ok && int64(st.Uid) == int64(os.Geteuid())
 }
 
-// runOnConsole types a command at a VM's console, giving it ten seconds to
-// begin.
 func runOnConsole(ctx context.Context, socket, command string, out io.Writer) (int, error) {
 	return console.RunOnConsole(ctx, socket, command, out, 10*time.Second)
 }
 
-// shellJoin quotes each argument for a POSIX shell and joins them.
 func shellJoin(argv []string) string {
 	quoted := make([]string, len(argv))
 	for i, a := range argv {

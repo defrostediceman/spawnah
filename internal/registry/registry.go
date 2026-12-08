@@ -3,9 +3,6 @@
 
 // Package registry asks a container registry what an image name stands for
 // now, without pulling the image, so that a plan can say a tag has moved.
-// It speaks only as much of the registry protocol as that takes. Whatever it
-// cannot do is an error the caller reports and carries on from: the check is
-// a help, and `up` pulls with podman either way.
 package registry
 
 import (
@@ -43,7 +40,6 @@ var (
 	tagRe    = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
 )
 
-// ref is an image name taken apart.
 type ref struct {
 	host string // where to ask
 	name string // host as the name has it, for finding a login
@@ -51,8 +47,6 @@ type ref struct {
 	tag  string // a tag, or a digest
 }
 
-// parse takes a name apart. Only names that say their registry are taken:
-// which registry a short name means is podman's configuration to answer.
 func parse(image string) (ref, error) {
 	first, rest, ok := strings.Cut(image, "/")
 	if !ok || (!strings.ContainsAny(first, ".:") && first != "localhost") {
@@ -85,7 +79,6 @@ func parse(image string) (ref, error) {
 
 // Digest returns the digest of the image the name stands for on this
 // machine's architecture: what podman reports for the image once pulled.
-// authFile, if not empty, is a login file in podman's format.
 func Digest(ctx context.Context, client *http.Client, image, authFile string) (string, error) {
 	r, err := parse(image)
 	if err != nil {
@@ -124,9 +117,8 @@ func Digest(ctx context.Context, client *http.Client, image, authFile string) (s
 			} `json:"platform"`
 		} `json:"manifests"`
 	}
-	// What is taken for a digest decides whether a disk is rebuilt, so an
-	// answer that is some other JSON, an error page for instance, is not
-	// hashed as if it were an image.
+	// An answer that is not a manifest, such as an error page, must not be
+	// taken for a digest.
 	if err := json.Unmarshal(body, &m); err != nil || m.SchemaVersion != 2 {
 		return "", errors.New("the registry's answer is not a manifest spawnah knows")
 	}
@@ -162,8 +154,6 @@ func Digest(ctx context.Context, client *http.Client, image, authFile string) (s
 	return found, nil
 }
 
-// fetch gets the manifest, logging in the way the registry asks if it
-// refuses the first try.
 func fetch(ctx context.Context, client *http.Client, r ref, login string) (body []byte, digest string, err error) {
 	manifest := "https://" + r.host + "/v2/" + r.repo + "/manifests/" + r.tag
 	get := func(authorization string) (*http.Response, error) {
@@ -221,8 +211,6 @@ func refused(login string) error {
 
 var challengeRe = regexp.MustCompile(`(\w+)="([^"]*)"`)
 
-// answer turns a registry's challenge into an Authorization header. login is
-// "user:password" in base64, or empty.
 func answer(ctx context.Context, client *http.Client, challenges []string, r ref, login string) (string, error) {
 	// A registry may offer several ways in; a token is asked for where it
 	// can be, since that works with no login too.
@@ -299,8 +287,6 @@ func readLogin(authFile string, r ref) (string, error) {
 	}
 	data, err := os.ReadFile(authFile) //nolint:gosec // the spec's own auth_file
 	// A login file kept for root is not `plan`'s to read as someone else.
-	// Without it a public image can still be looked up, and a private one
-	// says a login is wanted.
 	if errors.Is(err, os.ErrPermission) {
 		return "", nil
 	}

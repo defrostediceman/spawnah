@@ -52,7 +52,6 @@ func TestRunWithPipes(t *testing.T) {
 	}
 }
 
-// lockedBuffer is written by one goroutine and read by another.
 type lockedBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer

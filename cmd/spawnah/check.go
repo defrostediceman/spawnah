@@ -13,13 +13,10 @@ import (
 	"time"
 )
 
-// prerequisite is one thing the host must have. A failed one that is not
-// required only limits what a spec may use.
 type prerequisite struct {
 	name     string
 	required bool
-	// probe returns what was found, or an error saying what is missing.
-	probe func(ctx context.Context, e env) (string, error)
+	probe    func(ctx context.Context, e env) (string, error)
 }
 
 func prerequisites() []prerequisite {
@@ -78,7 +75,6 @@ func prerequisites() []prerequisite {
 	}
 }
 
-// firmware is the firmware definitions systemd-vmspawn can use.
 func firmware(ctx context.Context, e env) []string {
 	out, err := e.run(ctx, "systemd-vmspawn", "--firmware=list")
 	if err != nil {
@@ -87,7 +83,6 @@ func firmware(ctx context.Context, e env) []string {
 	return strings.Fields(string(out))
 }
 
-// cmdCheck reports each prerequisite. It needs no root and changes nothing.
 func cmdCheck(e env) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

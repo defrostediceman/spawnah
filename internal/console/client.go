@@ -35,12 +35,10 @@ func ParseKey(s string) (byte, error) {
 	return 0, fmt.Errorf("%q is not a control key: write it as ^A or ^]", s)
 }
 
-// keyName is how a control key is written.
 func keyName(key byte) string { return "Ctrl-" + string(rune(key|0x40)) }
 
 // Attach connects in and out to the console served at socket until the
-// detach key is typed, in ends, or the VM goes away. When in is a terminal
-// it is put in raw mode for the session, so every other key is sent on.
+// detach key is typed, in ends, or the VM goes away.
 func Attach(socket string, in *os.File, out io.Writer, detach byte) error {
 	conn, err := net.Dial("unix", socket)
 	if err != nil {
@@ -80,8 +78,6 @@ func Attach(socket string, in *os.File, out io.Writer, detach byte) error {
 	}
 }
 
-// forward sends what is typed to the console and returns when the detach key
-// is typed or in ends.
 func forward(conn net.Conn, in io.Reader, detach byte) error {
 	buf := make([]byte, 4<<10)
 	for {

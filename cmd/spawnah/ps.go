@@ -27,24 +27,18 @@ const psUsage = "usage: spawnah ps [-f FILE] [--json] [VM|CONTAINER]"
 // userHZ is the unit of the times in /proc/PID/stat: always 100 on Linux.
 const userHZ = 100
 
-// psRow is one process in a container. With --json it is printed as it is;
-// the names are part of spawnah's interface.
 type psRow struct {
-	// PID is its number in the container.
 	PID int `json:"pid"`
 	// UID is the user it runs as in the container, -1 for one the container
 	// has no number for.
-	UID int64 `json:"uid"`
-	// CPU is the processor time it has used, in seconds.
-	CPU float64 `json:"cpu_seconds"`
-	// RSS is the memory it has in use, in bytes.
+	UID     int64    `json:"uid"`
+	CPU     float64  `json:"cpu_seconds"`
 	RSS     int64    `json:"rss_bytes"`
 	Command []string `json:"command"`
 }
 
-// cmdPs shows the VMs and containers that are up, as status does; or, given
-// a container, the processes running in it, as podman top does: read from
-// the host's /proc, so an image needs no ps of its own.
+// cmdPs lists what is up, or the processes in one container, read from the
+// host's /proc.
 func cmdPs(ctx context.Context, e env, cfg *config.Config, name string) error {
 	if name == "" {
 		e.running = true
@@ -70,9 +64,8 @@ func cmdPs(ctx context.Context, e env, cfg *config.Config, name string) error {
 	if err != nil {
 		return err
 	}
-	// The unit's control group, and every one under it: not the init's
-	// alone, which root in the container can move it out of, into a group
-	// of its own making with nothing else in it.
+	// The whole unit cgroup: root in the container can move its init into a
+	// group of its own.
 	path, ok := e.unitCgroup(leader, cfg.Project, name)
 	if !ok {
 		return containerNotRunning(cfg.Project, name)
@@ -99,11 +92,8 @@ func cmdPs(ctx context.Context, e env, cfg *config.Config, name string) error {
 			if err != nil || n <= 0 {
 				continue
 			}
-			// One that is in the group but not in the container's
-			// namespace, such as nsenter outside what it runs or nspawn
-			// itself, is not one of its processes. A number that has passed
-			// since to a process of another unit's is not either: it is
-			// still in the unit's group once read.
+			// In the group but outside the container's PID namespace, such as
+			// nsenter or nspawn: not the container's.
 			if row, ok := e.psRow(n, levels, uidMap); ok && e.underCgroup(n, path) {
 				rows = append(rows, row)
 			}
@@ -139,7 +129,6 @@ func cmdPs(ctx context.Context, e env, cfg *config.Config, name string) error {
 	return w.Flush()
 }
 
-// underCgroup is whether process pid is in control group path or one under it.
 func (e env) underCgroup(pid int, path string) bool {
 	cgroup, err := os.ReadFile(filepath.Join(e.proc, strconv.Itoa(pid), "cgroup")) //nolint:gosec // a number
 	if err != nil {
@@ -153,9 +142,8 @@ func (e env) underCgroup(pid int, path string) bool {
 	return false
 }
 
-// psRow reads what /proc has of process pid, if it is levels deep in PID
-// namespaces, as the container's init is, or deeper: in a namespace the
-// container made, it is shown with the container's number for it.
+// psRow reads process pid from /proc if it is at least levels deep in PID
+// namespaces, numbered as the container sees it.
 func (e env) psRow(n, levels int, uidMap []byte) (psRow, bool) {
 	pid := strconv.Itoa(n)
 	status, err := os.ReadFile(filepath.Join(e.proc, pid, "status"))
@@ -176,7 +164,6 @@ func (e env) psRow(n, levels int, uidMap []byte) (psRow, bool) {
 		case key == "NSpid":
 			nspid = fields
 		case key == "Uid" && len(fields) > 1:
-			// The effective one, as ps shows.
 			hostUID, _ = strconv.ParseInt(fields[1], 10, 64)
 		case key == "VmRSS" && len(fields) > 0:
 			kb, _ := strconv.ParseInt(fields[0], 10, 64)
@@ -204,14 +191,11 @@ func (e env) psRow(n, levels int, uidMap []byte) (psRow, bool) {
 	if args := strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00"); args[0] != "" {
 		row.Command = args
 	} else {
-		// A kernel thread, or one that has wiped its arguments.
 		row.Command = []string{"[" + comm + "]"}
 	}
 	return row, true
 }
 
-// innerUID is the container's number for user uid of the host's, as its
-// uid_map, m, maps it: -1 if it does not.
 func innerUID(m []byte, uid int64) int64 {
 	if uid < 0 {
 		return -1
@@ -231,8 +215,6 @@ func innerUID(m []byte, uid int64) int64 {
 	return -1
 }
 
-// nsPIDs is process pid's numbers, one for each PID namespace it is in,
-// the host's first.
 func nsPIDs(proc string, pid int) []string {
 	status, err := os.ReadFile(filepath.Join(proc, strconv.Itoa(pid), "status")) //nolint:gosec // a number
 	if err != nil {
@@ -246,9 +228,8 @@ func nsPIDs(proc string, pid int) []string {
 	return nil
 }
 
-// printable is s with what is not printable made "?": a command line is
-// the container's to set, and must not move this terminal's cursor about,
-// or anything worse.
+// printable replaces non-printable characters with "?": a command line is the
+// container's to set.
 func printable(s string) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsPrint(r) {
