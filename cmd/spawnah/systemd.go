@@ -107,6 +107,8 @@ type credFailure struct {
 	when  string // as systemd prints it
 }
 
+// credRunRe trusts only the line's tail: systemd prints argv unquoted, so it
+// could imitate an outcome.
 var credRunRe = regexp.MustCompile(`^ExecStartPre=\{ path=\S+ ; argv\[\]=\S+ internal cred-run .* ; stop_time=\[([^\]]*)\] ; pid=\d+ ; code=(\S+) ; status=(\d+)\S* \}$`)
 
 func (s systemctl) Health(ctx context.Context, unit string) (int, []credFailure) {

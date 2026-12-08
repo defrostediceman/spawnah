@@ -21,10 +21,13 @@ import (
 )
 
 // netSchema and vmSchema are mixed into each Hash; bump one when the way that
-// kind is realised changes.
+// kind is realised changes. They are apart because updating a network restarts
+// every VM on it.
 const (
-	netSchema  = "2"
-	vmSchema   = "3"
+	netSchema = "2"
+	vmSchema  = "3"
+	// diskSchema is mixed into DiskHash: bumping it rebuilds every VM's disk and
+	// loses its data.
 	diskSchema = "1"
 	// credSchema and ephemeralSchema apply only to VMs with credential commands
 	// or that are ephemeral.
@@ -74,7 +77,8 @@ type Network struct {
 	// IsolateGuests is omitted when off so that networks made before the
 	// setting existed keep their hash, and are not restarted for it.
 	IsolateGuests bool `json:"isolate_guests,omitempty"`
-	// Containers is set while a container is on the network.
+	// Containers is set while a container is on the network; omitempty, so a
+	// network with none keeps its hash.
 	Containers bool `json:"containers,omitempty"`
 }
 
@@ -97,14 +101,14 @@ type VM struct {
 	// this one's, and After is their units' names.
 	DependsOn []string `json:"depends_on,omitempty"`
 	// DependsOnContainers are those of DependsOn that are containers, so a
-	// change of kind rewrites the unit.
+	// change of kind rewrites the unit; omitempty, so VMs keep their hash.
 	DependsOnContainers []string `json:"depends_on_containers,omitempty"`
 	After               []string `json:"-"`
 	// HostBridge is a bridge the host owns that the VM joins instead of one
 	// of the spec's networks.
 	HostBridge string `json:"host_bridge,omitempty"`
-	// NICs are the VM's network cards after the first, which the fields
-	// above and below describe.
+	// NICs are the VM's network cards after the first; omitempty, so VMs
+	// with one card keep their hash.
 	NICs []NIC `json:"nics,omitempty"`
 	// MAC is set for every VM with a network card: the spec's, or one
 	// derived from the project and VM names.
@@ -212,7 +216,8 @@ func UnitName(project string, kind Kind, name string) string {
 	return fmt.Sprintf("spawnah-%s-%s-%s.service", project, kind, name)
 }
 
-// UnitGlob matches every unit name a project could own.
+// UnitGlob matches every unit name a project could own. Callers still check
+// the Project recorded in the unit.
 func UnitGlob(project string) string {
 	return filepath.Join(UnitDir, fmt.Sprintf("spawnah-%s-*.service", project))
 }

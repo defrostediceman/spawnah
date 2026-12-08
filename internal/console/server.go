@@ -22,7 +22,8 @@ import (
 )
 
 // Detach is the byte that ends a client's session unless the client chose
-// another: Ctrl-], as in telnet and `virsh console`.
+// another: Ctrl-], as in telnet and `virsh console`. Never passed on:
+// vmspawn kills the VM on three in a row.
 const Detach = 0x1d
 
 // scrollback is how much recent output a newly attached client is shown.
@@ -178,6 +179,7 @@ func (s *Server) input(conn net.Conn, master *os.File) {
 	}
 }
 
+// withoutDetach drops Detach, so nothing writing to the socket can kill the VM.
 func withoutDetach(b []byte) []byte {
 	out := b[:0]
 	for _, c := range b {

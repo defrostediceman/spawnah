@@ -64,7 +64,8 @@ func call(ctx context.Context, socket, method string) error {
 }
 
 // PowerOff asks the guest to shut down cleanly and waits until the VM is
-// gone, which is when vmspawn removes its control socket.
+// gone, which is when vmspawn removes its control socket. It tries each of
+// runtimeDirs: the unit stopping a VM may be newer than the one that started it.
 func PowerOff(ctx context.Context, machine string, runtimeDirs ...string) error {
 	socket := ""
 	for _, dir := range runtimeDirs {

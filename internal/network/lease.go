@@ -87,6 +87,8 @@ func (p *Pool) addresses() (leased, reserved map[string]netip.Addr) {
 	return leased, reserved
 }
 
+// reservedFor caches the reservations, so a guest's packets cannot cause a read
+// of the host's units each time.
 const reservedFor = 2 * time.Second
 
 func (p *Pool) reservations() (byMAC map[string]netip.Addr, byIP map[netip.Addr]string) {

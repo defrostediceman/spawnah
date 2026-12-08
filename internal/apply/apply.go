@@ -71,7 +71,8 @@ type Applier struct {
 
 func (a *Applier) path(p string) string { return filepath.Join(a.Root, p) }
 
-// Apply carries out the actions in order.
+// Apply carries out the actions in order. Once a VM has failed no network is
+// removed: the VM may still be on it.
 func (a *Applier) Apply(ctx context.Context, actions []plan.Action) error {
 	// What can be found wrong beforehand is, for every action, before the
 	// first of them stops or removes anything.
@@ -169,20 +170,14 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 		if act.Existing != nil && act.Existing.Active {
 			return a.Systemd.Enable(ctx, act.Desired.UnitName())
 		}
-		// A container whose unpacked image has gone is given it again, and
-		// its unit is written as for an update.
 		if act.Desired.Kind == resource.KindContainer && !a.treeThere(act.Existing.Base) {
 			break
 		}
-		// A VM whose disk has gone, after a replace that failed part-way
-		// for instance, gets a new one.
 		if act.Desired.Kind == resource.KindVM {
 			from, digest, err := a.prepareVM(ctx, *act.Desired, act.Desired.ImageDigest != "")
 			if err != nil {
 				return err
 			}
-			// A new disk is a new record of what it was made from; the unit
-			// is otherwise as it was, so nothing needs restarting for it.
 			if from != "" {
 				r := *act.Desired
 				r.Base = from
@@ -243,6 +238,8 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 	}
 
 	r := *act.Desired
+	// The registry's digest from the plan is recorded, not podman's: behind a
+	// lagging mirror podman's would read as a move for ever.
 	if act.Existing != nil && act.Op == plan.Update && r.Kind == resource.KindVM {
 		r.ImageDigest = act.Existing.ImageDigest
 	}
@@ -706,8 +703,8 @@ func (a *Applier) checkData(act plan.Action) error {
 	path := a.path(resource.DataPath(r.Project, r.Name))
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		// A disk spawnah made and has not removed is on record, apart from
-		// the disk itself.
+		// Most likely unmounted storage: an empty disk made in its place would
+		// be formatted and used by the guest.
 		_, merr := os.Stat(a.path(resource.DataRecord(r.Project, r.Name)))
 		var had resource.VM
 		if act.Existing != nil && json.Unmarshal([]byte(act.Existing.Spec), &had) != nil {
@@ -830,7 +827,8 @@ func (a *Applier) ClearTrouble(project, name string) error {
 
 // CleanProject removes a project's data directory.
 func (a *Applier) CleanProject(project string) error {
-	// Data disks are kept outside the project's directory.
+	// Data disks are kept outside the project's directory. A project's name has
+	// no "-", so the pattern matches no other project's.
 	volumes, err := filepath.Glob(a.path(resource.DataPath(project, "*")))
 	if err != nil {
 		return err

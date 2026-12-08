@@ -22,6 +22,8 @@ func isNotFound(err error) bool {
 	return errors.As(err, &nf)
 }
 
+// bridgeMAC is fixed: a bridge otherwise takes its lowest port's MAC, which
+// changes as VMs come and go.
 func bridgeMAC(name string) net.HardwareAddr {
 	sum := sha256.Sum256([]byte("spawnah bridge " + name))
 	mac := net.HardwareAddr(sum[:6])
@@ -47,7 +49,8 @@ func ensureBridge(name string, gateway netip.Addr, bits int) error {
 		return fmt.Errorf("%s exists and is a %s, not a bridge", name, link.Type())
 	}
 
-	// The network is IPv4 only.
+	// IPv4 only: a guest's router advertisement could otherwise give the host
+	// an address and a default route.
 	off := fmt.Sprintf("/proc/sys/net/ipv6/conf/%s/disable_ipv6", name)
 	if err := os.WriteFile(off, []byte("1\n"), 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("turning IPv6 off on bridge %s: %w", name, err)
@@ -172,7 +175,7 @@ func IsBridge(name string) error {
 }
 
 // enableForwarding turns on IPv4 routing for the host, which a network
-// with a way out needs in both directions.
+// with a way out needs. It is left on at teardown: other software may rely on it.
 func enableForwarding() error {
 	return os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1\n"), 0o600)
 }

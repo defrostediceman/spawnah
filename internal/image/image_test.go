@@ -191,7 +191,7 @@ func TestInstallOptions(t *testing.T) {
 		t.Error("xfs said outright is not the default's disk")
 	}
 	// Disks cached on hosts are named by this: a change here builds every
-	// one of them again.
+	// one of them again. Not to be updated to make a test pass.
 	if got := cacheKey(testDigest, 1<<20, Options{}); got != "216de6ed9917640b2b4899d6aaab35a0" {
 		t.Errorf("the default disk's cache key changed: %s", got)
 	}

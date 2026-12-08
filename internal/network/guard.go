@@ -58,6 +58,8 @@ type guardRule struct {
 	ips []netip.Addr
 }
 
+// refresh runs only from the once-a-second loop: a guest's packets must not
+// be able to cause reads of the host's units.
 func (g *guard) refresh() {
 	if g.guests == nil {
 		return
@@ -76,6 +78,8 @@ func (g *guard) refresh() {
 	g.last = list
 }
 
+// sync is also called before the DHCP ACK, so the guest's first frame from
+// its address passes.
 func (g *guard) sync(check bool) {
 	if g.guests == nil {
 		return
@@ -199,16 +203,11 @@ func applyGuard(bridge string, rules []guardRule, apart bool) error {
 		add(field(link, 6, 6, expr.CmpOpNeq, r.mac), drop)
 		add(etherType(protoVLAN), drop)
 		add(etherType(protoQinQ), drop)
-		// In an ARP packet the sender's MAC is at byte 8 and its address at 14.
 		add(proto(protoARP), field(network, 8, 6, expr.CmpOpNeq, r.mac), drop)
 		add(proto(protoARP), notOneOf(14, r.ips), drop)
-		// In an IPv4 packet the source address is at byte 12.
 		add(proto(protoIPv4), notOneOf(12, r.ips), drop)
 		add(proto(protoIPv4), field(network, 12, 4, expr.CmpOpEq, []byte{0, 0, 0, 0}), field(network, 9, 1, expr.CmpOpNeq, protoUDP), drop)
-		// A UDP header begins with the source port, then the destination.
 		add(udp, field(transport, 0, 2, expr.CmpOpEq, portBOOTPS), drop)
-		// A DHCP message follows the 8 bytes of UDP header, and the
-		// client's MAC is at its byte 28.
 		add(udp, field(transport, 2, 2, expr.CmpOpEq, portBOOTPS), field(transport, 36, 6, expr.CmpOpNeq, r.mac), drop)
 	}
 	if apart {

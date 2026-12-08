@@ -209,7 +209,8 @@ func internalCtNetUp(e env, fs *flag.FlagSet, args []string) error {
 }
 
 // internalCtReady waits, after nspawn has said the container is up, for the
-// container's init to be ready for the signal that stops it.
+// container's init to be ready for the signal that stops it. Until init blocks
+// its signals SIGRTMIN+3 is dropped, and a stop then leaves a stale mount.
 func internalCtReady(e env, fs *flag.FlagSet, args []string) error {
 	project := fs.String("project", "", "project the container belongs to")
 	name := fs.String("name", "", "the container's name")
@@ -399,7 +400,8 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 	if *socket == "" || fs.NArg() == 0 {
 		return fmt.Errorf("--socket and a command are required")
 	}
-	// The unit's RuntimeDirectory= is for the console socket.
+	// RuntimeDirectory= is for the console socket: vmspawn gets the variable only
+	// when the unit names one, or vm-poweroff could not find its control socket.
 	if err := os.Unsetenv("RUNTIME_DIRECTORY"); err != nil {
 		return err
 	}
@@ -446,8 +448,6 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 		Argv:   fs.Args(),
 		Logf:   func(format string, a ...any) { fmt.Fprintf(e.stderr, format+"\n", a...) },
 	}
-	// A console that is kept goes to stderr, which for a unit is the
-	// journal, a line at a time and marked as the guest's.
 	if *logConsole {
 		lines := &console.Lines{Out: e.stderr, Prefix: "console: "}
 		defer lines.Close()

@@ -44,7 +44,8 @@ const (
 )
 
 // RunOnConsole types a shell command at a VM's console and copies its combined
-// output to out.
+// output to out. It types only at an idle root prompt, encodes the command, and
+// uses `command NAME` and `>|` so aliases and noclobber cannot change it.
 func RunOnConsole(ctx context.Context, socket, command string, out io.Writer, begin time.Duration) (int, error) {
 	if len(command) > MaxConsoleCommand {
 		return 0, fmt.Errorf("the command is longer than the %d bytes that can be typed at a console", MaxConsoleCommand)

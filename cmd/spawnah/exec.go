@@ -30,6 +30,7 @@ const execUsage = "usage: spawnah exec [-f FILE] [-u USER] [-it] NAME [COMMAND [
 // container.
 var execUserRe = regexp.MustCompile(`^(root|[0-9]{1,10}(:[0-9]{1,10})?)$`)
 
+// termRe is a TERM value safe to put in a shell command unquoted.
 var termRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`)
 
 // cmdExec runs a command in a running container, as podman exec does: in all
@@ -63,8 +64,8 @@ func cmdExec(ctx context.Context, e env, cfg *config.Config, name string, argv [
 			argv = []string{"/bin/sh", "-c", "TERM=" + term + " exec /bin/sh"}
 		}
 	}
-	// nsenter takes the program's environment itself, once in the
-	// container, with --env.
+	// nsenter gets only PATH: the container's environment (LD_PRELOAD, say)
+	// would run with it as host root. --env applies it once inside.
 	args := []string{"--target", pid, "--all", "--join-cgroup", "--wd", "--env"}
 	switch user {
 	case "":
@@ -78,7 +79,7 @@ func cmdExec(ctx context.Context, e env, cfg *config.Config, name string, argv [
 		}
 		args = append(args, "--setuid="+uid, "--setgid="+gid)
 	}
-	// nsenter finds the program by its number.
+	// Looked up again: a PID freed since could now be a host process.
 	if again, err := e.containerProgram(ctx, cfg.Project, name); err != nil || again != pid {
 		return exitError, hint.New(fmt.Sprintf("%s's program changed while exec was starting", machine), "run it again")
 	}
@@ -150,6 +151,7 @@ func (e env) unitCgroup(pid int, project, name string) (string, bool) {
 	return "", false
 }
 
+// interactive dumps no core: nsenter holds the container's environment.
 func interactive(argv, environ []string, mode console.Mode) (int, error) {
 	_ = unix.Setrlimit(unix.RLIMIT_CORE, &unix.Rlimit{})
 	code, err := console.Run(argv, environ, os.Stdin, os.Stdout, mode)

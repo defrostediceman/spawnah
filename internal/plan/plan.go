@@ -120,7 +120,8 @@ func DiffReplacing(desired []resource.Resource, existing []host.Existing, replac
 			}
 		case d.Kind == resource.KindVM && d.VM != nil && d.VM.Ephemeral && d.ImageDigest != "" && e.ImageDigest == "" && e.Hash == d.Hash && e.Active && !e.Edited:
 			// A disk built while the image could not be looked up has
-			// nothing on record to tell a moved tag by.
+			// nothing on record to tell a moved tag by. Only a running VM:
+			// a refresh would start one that was stopped on purpose.
 			a = Action{Op: Refresh, Desired: d, Existing: e,
 				Changes: []string{"image (what its disk was built from is not on record)"}}
 		case e.Hash != d.Hash:

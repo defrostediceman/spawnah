@@ -526,6 +526,8 @@ func cmdSpec(e env, name string, args []string) int {
 	return code
 }
 
+// diskFormat refuses a qcow2 with a backing or external data file: copied as
+// root, that other file would end up in the VM's disk.
 func diskFormat(ctx context.Context, run image.Runner, path string) (string, error) {
 	out, err := run(ctx, "qemu-img", "info", "--output=json", path)
 	if err != nil {
@@ -854,7 +856,8 @@ func (e env) builtHere(cfg *config.Config, existing []host.Existing) {
 }
 
 // noteUnrecorded names the VMs whose disks have no image digest on record, for
-// which a moved tag cannot be seen.
+// which a moved tag cannot be seen. Only the registry's digest is recorded:
+// podman's can differ, through a lagging mirror, and would read as a move.
 func (e env) noteUnrecorded(desired []resource.Resource, existing []host.Existing) {
 	for _, d := range desired {
 		if d.Kind != resource.KindVM || d.ImageDigest == "" {
@@ -1281,7 +1284,7 @@ func writeJSON(w io.Writer, v any) error {
 }
 
 // rootOwned refuses a spawnah binary that someone other than root could
-// replace.
+// replace: the units run it as root at every start.
 func rootOwned(bin string) error {
 	for p := bin; ; p = filepath.Dir(p) {
 		info, err := os.Stat(p)
@@ -1355,6 +1358,7 @@ func leasedAddress(project, netName, mac string) string {
 	return ""
 }
 
+// lockProject keeps two commands from each acting on a plan the other made stale.
 func lockProject(dir, project string) (unlock func(), err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err

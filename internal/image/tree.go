@@ -142,7 +142,8 @@ func syncDir(dir string) error {
 }
 
 // unpack exports image's files to work/rootfs through a container that is never
-// started, keeping owners, modes and xattrs.
+// started, keeping owners, modes and xattrs. It is given a dummy program, as
+// podman refuses an image with no command.
 func (b *Builder) unpack(ctx context.Context, image, imageID, work string) error {
 	out, err := b.Run(ctx, "podman", "create", "--quiet", "--image-volume=ignore", "--entrypoint=/spawnah-never-run", "--", imageID)
 	if err != nil {
@@ -291,7 +292,8 @@ func usage(dir string) uint64 {
 	return n
 }
 
-// RemoveTree deletes an unpacked image.
+// RemoveTree deletes an unpacked image, its note first so one cut short is
+// redone by Leftovers.
 func RemoveTree(cacheDir, name string) error {
 	dir := filepath.Join(cacheDir, TreeDir, name)
 	if err := os.Remove(filepath.Join(dir, "image.json")); err != nil && !errors.Is(err, os.ErrNotExist) {

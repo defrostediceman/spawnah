@@ -13,14 +13,16 @@ import (
 )
 
 // containerService runs a container as systemd-nspawn@.service does: in a
-// delegated cgroup, ready when nspawn says.
+// delegated cgroup, ready when nspawn says. nspawn's init is PID 1, else a
+// program that is no init would ignore the stop signal.
 func containerService(r resource.Resource, o Options) string {
 	ct, run := r.Container, r.Container.Run
 	args := []string{"/usr/bin/systemd-nspawn", "--quiet", "--keep-unit", "--machine=" + ct.Machine,
 		"--directory=" + run.Root, "--volatile=overlay", "--private-users=pick", "--private-users-ownership=map",
 		"--as-pid2", "--kill-signal=SIGRTMIN+3"}
 	// The host's stub resolver is unreachable from a container's own networks,
-	// so it gets the upstream servers.
+	// so it gets the upstream servers. The netns goes at every stop, whatever
+	// the unit now says.
 	netPre, netPost := "", "ExecStopPost="+quoteArgs(o.Bin, "internal", "ct-net-down", "--netns", ct.Netns())+"\n"
 	if ct.OwnNetwork() {
 		netArgs := []string{"--netns", ct.Netns()}

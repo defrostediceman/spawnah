@@ -10,7 +10,8 @@ import (
 )
 
 // trouble is kept about a VM between its starts, so that one that keeps
-// failing is retried more slowly the longer it fails.
+// failing is retried more slowly the longer it fails. systemd's own back-off
+// will not do: it counts every restart, healthy ones included.
 type trouble struct {
 	Since time.Time `json:"since"`
 	Last  time.Time `json:"last"`
@@ -21,8 +22,8 @@ const (
 	// settled is how long a VM has to stay up for its trouble to be over,
 	// and how soon it has to stop to count as never having run.
 	settled = 10 * time.Second
-	// staleTrouble is how long after the last start trouble is forgotten:
-	// the host was down, or the VM was stopped.
+	// staleTrouble is how long after the last start trouble is forgotten. It
+	// must exceed the longest wait plus the commands' time.
 	staleTrouble = 10 * time.Minute
 	// blindWait is the wait before every start when the note cannot be
 	// kept, so that not knowing never means a try every few seconds.

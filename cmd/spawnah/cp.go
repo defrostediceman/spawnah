@@ -101,7 +101,9 @@ type cpArg struct {
 }
 
 // cmdCp copies a file or a directory between the host and a running
-// container, either way, as podman cp does.
+// container, either way, as podman cp does. Below the container's root nothing
+// is followed: each entry is opened by name in an open directory, links are
+// copied as links, and nothing already there is written through.
 func cmdCp(ctx context.Context, e env, cfg *config.Config, from, to string) error {
 	srcName, srcPath, srcIn := cpSplit(cfg, from)
 	dstName, dstPath, dstIn := cpSplit(cfg, to)
@@ -208,7 +210,8 @@ func cwd() string {
 }
 
 // inRoot is p with every link on the way followed as it would be with root
-// as /: an absolute link starts again from root, and .. stops there.
+// as /: an absolute link starts again from root, and .. stops there. Links
+// can change before use; os.Root still refuses a path that escapes.
 func inRoot(root *os.Root, p string) (string, error) {
 	var done []string
 	rest := strings.Split(p, "/")
@@ -535,6 +538,8 @@ func openRegular(dir *os.Root, name string, fi fs.FileInfo) (*os.File, error) {
 	return f, nil
 }
 
+// openDir opens p by way of its "." so a FIFO put in its place is refused,
+// not waited on.
 func openDir(root *os.Root, p string) (*os.Root, error) {
 	if p == "." || p == "" {
 		return root.OpenRoot(".")

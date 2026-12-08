@@ -206,7 +206,8 @@ func newNamed(name string) (netns.NsHandle, error) {
 		err = openUp()
 	}
 	if serr := netns.Set(orig); serr != nil {
-		// The thread is in the wrong namespace; it must not be used again.
+		// The thread is in the wrong namespace: never unlocking it makes the
+		// runtime end it.
 		runtime.LockOSThread()
 		return 0, serr
 	}
@@ -473,6 +474,8 @@ func Down(name string, links []Link) error {
 	return nil
 }
 
+// giveBack returns the host's NICs from the namespace, found there rather than
+// from the links: the kernel would delete a virtual one, such as a VLAN.
 func giveBack(name string) error {
 	ns, err := netns.GetFromPath(Path(name))
 	if errors.Is(err, os.ErrNotExist) {

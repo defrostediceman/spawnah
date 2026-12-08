@@ -189,6 +189,8 @@ func firewallIntact(bridge string, mode Mode, apart bool) (bool, error) {
 	return found == len(want), nil
 }
 
+// keepFirewall polls once a second rather than trusting netlink events, which
+// can be dropped under load.
 func keepFirewall(done <-chan struct{}, bridge string, subnet netip.Prefix, mode Mode, apart bool, logf func(string, ...any), each func()) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()

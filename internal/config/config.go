@@ -34,7 +34,7 @@ const (
 const maxMachineLen = 12
 
 // maxEphemeralLen is the longest project and VM name together for an
-// ephemeral VM.
+// ephemeral VM: both are twice in its sockets' paths, which have 107 bytes.
 const maxEphemeralLen = 32
 
 type Config struct {
@@ -764,6 +764,7 @@ func checkCredentialName(name string) error {
 	return nil
 }
 
+// maxNetworks leaves room among the 26 PCI slots vmspawn's machine has.
 const maxNetworks = 16
 
 // Card is one of a VM's network cards: on one of the spec's networks, or on

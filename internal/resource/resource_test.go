@@ -177,7 +177,7 @@ func TestOverlaySocketFits(t *testing.T) {
 func TestInstallOptionsAndHashes(t *testing.T) {
 	plain := load(t, spec)[2]
 	// Hosts have these recorded in their units: a change here rebuilds
-	// every VM there is.
+	// every VM there is. Not to be updated to make a test pass.
 	if plain.DiskHash != "5a2cfe612d74ab4f" {
 		t.Fatalf("the disk hash of a VM installed the default way changed: %s", plain.DiskHash)
 	}

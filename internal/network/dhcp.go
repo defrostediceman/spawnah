@@ -44,6 +44,8 @@ func newDHCPServer(pool *Pool, out bool, logf func(string, ...any)) *dhcpServer 
 	return s
 }
 
+// dhcpConn uses a packet socket, which sees frames before the host firewall:
+// one that drops DHCP cannot starve the guests.
 type dhcpConn struct {
 	net.PacketConn // reads
 	out            net.PacketConn
@@ -192,6 +194,8 @@ func (s *dhcpServer) build(req *dhcpv4.DHCPv4, kind dhcpv4.MessageType, ip netip
 	return resp
 }
 
+// hostResolvers prefers resolved's upstream list: its stub at 127.0.0.53 is
+// useless to a guest.
 func hostResolvers() []net.IP {
 	for _, path := range []string{"/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"} {
 		if ips := resolversIn(path); len(ips) > 0 {

@@ -64,6 +64,10 @@ func (b *Builder) authName() string {
 	return b.AuthFile
 }
 
+// pullArgs passes --authfile, since root's podman does not look where a user's
+// login wrote. Without mustPull the policy is "newer", so an image never pushed
+// and an offline `up` work; with it, the host's copy cannot stand in for the
+// image the plan saw.
 func (b *Builder) pullArgs(image string, mustPull bool) []string {
 	args := []string{"pull", "--quiet"}
 	if !mustPull {
@@ -220,7 +224,8 @@ func List(cacheDir string) ([]Cached, error) {
 // ErrBusy is Lock's answer when the cache is in use the other way.
 var ErrBusy = errors.New("the disk cache is in use")
 
-// Lock keeps an `up` and a prune out of each other's way.
+// Lock keeps an `up` and a prune out of each other's way: `up` holds it shared
+// so a prune cannot delete a disk about to be copied.
 func Lock(cacheDir string, exclusive bool) (unlock func(), err error) {
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return nil, err
@@ -336,7 +341,8 @@ func createSparse(path string, size uint64) error {
 	return f.Truncate(int64(size))
 }
 
-// Clone copies the base disk to dst, which must not exist.
+// Clone copies the base disk to dst, which must not exist; dst appears only
+// once whole and synced.
 func Clone(base, dst string) (err error) {
 	if _, err := os.Lstat(dst); err == nil {
 		return fmt.Errorf("%s: %w", dst, os.ErrExist)
@@ -409,7 +415,8 @@ func copySparse(out, in *os.File) error {
 }
 
 // TakeNext makes the disk waiting in a VM's directory, if there is one, the
-// VM's disk, and reports whether it did.
+// VM's disk. The old TPM state and variables go first, so a change cut short is
+// redone.
 func TakeNext(dir string) (bool, error) {
 	next := filepath.Join(dir, "disk.next")
 	if _, err := os.Lstat(next); errors.Is(err, os.ErrNotExist) {
