@@ -1,0 +1,87 @@
+# Networks
+
+- On a `nat` network guests can open connections to the outside and to the
+  host. Nothing outside can open one to a guest.
+- On a `routed` network the host forwards between the guests and the outside
+  in both directions and changes no address. The outside needs a route to
+  the subnet by way of the host, or a guest's packets leave and nothing
+  comes back. Guests are still held to their own addresses, as below, and
+  nothing of spawnah's stands between the outside and them: what may reach
+  the guests is the host's own firewall's to say.
+- On an `isolated` network guests reach each other and get addresses, and
+  nothing else: not the outside, and not the host. The host can still open
+  connections to them, so SSH from the host works.
+- Guests on one network can reach each other, unless `isolate_guests` is
+  set (below), and each is held to its own addresses. At a VM's port these are dropped: a frame from another MAC than
+  its unit gave it; an IPv4 or ARP packet from an address the network has
+  not leased or reserved for it; a frame with a VLAN tag; what a DHCP server
+  sends; and a DHCP request made in another VM's name. So a guest cannot
+  take another's address, answer for it, give up its lease or hand it a
+  router of its own.
+- That protection has limits. IPv6 between guests is not looked at. A VM on
+  a bridge of the host's is not held to anything. A VM whose unit was
+  written in the last second is not yet held. And if the kernel cannot take
+  the rules, the network runs without them and says so in its journal.
+- With `isolate_guests = true` the VMs on a network do not reach each other
+  at all, in IPv4 or IPv6: not directly, and not by way of the host. It is
+  for VMs that share a network only because they share a way out. On a
+  `nat` or `routed` network each still reaches the host and the outside. On an
+  `isolated` one, which already keeps guests from the host, what is left is
+  VMs that only the host can open connections to. A network that cannot
+  install these rules does not start. Only VMs' own taps are kept apart:
+  an interface someone attaches to the bridge by hand is not.
+- A VM's `ip` reaches it by DHCP, so the guest must ask for an address in
+  the usual way. Giving a running VM an `ip` restarts it.
+- Choose an `ip` nothing is using. A VM that already leased it from the pool
+  keeps using it until it next renews, up to half an hour, unless restarted.
+- A subnet must not overlap any other network the host is on, another
+  project's included.
+
+A VM can join a network the host already has instead, by naming its bridge:
+
+```toml
+[vm.agent]
+image  = "quay.io/fedora/fedora-bootc:45"
+bridge = "br0"
+```
+
+- The bridge can be one another tool made and serves, such as a libvirt
+  network's: the VM then gets its address from that tool, by the MAC the
+  spec gives it or spawnah derives for it.
+- spawnah attaches the VM to the bridge and does nothing else to it: no
+  addresses, no firewall rules, and it never removes it. Whatever serves that
+  network gives the VM its address.
+- The bridge must exist when `up` runs. When the VM starts, at boot for
+  instance, it waits 30 seconds for the bridge and is then tried again a few
+  times before it is left stopped; with `restart = "never"`, not at all.
+- A bridge that is removed and made again while the VM runs, as restarting
+  its connection in NetworkManager does, leaves the VM cut off until it is
+  restarted.
+- The VM's MAC address is the same on every start, so an address can be
+  reserved for it where that network's addresses come from. `status` shows
+  it, and `mac` sets it. Left to spawnah it differs from host to host.
+
+## Several network cards
+
+A VM has a network card on each network in `networks`, in the order given,
+and one more on `bridge` if it names one:
+
+```toml
+[vm.db]
+image    = "quay.io/fedora/fedora-bootc:45"
+networks = ["lan", "storage"]
+bridge   = "br0"
+ip       = "10.50.0.20"   # on lan, the first
+```
+
+- `mac` and `ip` are the first card's. Each other card has a MAC address
+  derived from the names, the same on every start, and takes an address
+  from its network's pool. `status` shows the first card's address.
+- The guest names its cards by where they sit on its bus, not by the order
+  above: tell them apart by MAC address.
+- Each network with a way out gives the guest a default route, so a VM on
+  two `nat` networks has two. Make the second network `isolated` when it is
+  only for reaching other VMs.
+- Adding or taking away a card restarts the VM. The first card is made by
+  `systemd-vmspawn` and the others are asked of QEMU directly, which is why
+  the first is the only one whose address can be set.

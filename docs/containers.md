@@ -1,0 +1,210 @@
+# Containers
+
+A container runs an OCI image under `systemd-nspawn`, as podman would: the
+image's own program, environment and working directory, unless the spec
+says otherwise. Everything it writes goes when it stops, except what is in a
+bind.
+
+```toml
+[container.caddy]
+image    = "docker.io/library/caddy:2"
+binds    = ["Caddyfile:/etc/caddy/Caddyfile:ro",
+            "site:/srv:ro",
+            "/var/lib/caddy:/data"]
+networks = ["lan"]
+ip       = "10.50.0.30"
+memory   = "256M"
+```
+
+| Key | Default | |
+|---|---|---|
+| `container.NAME.image` | required | The image it runs, such as `docker.io/library/caddy:2`. `up` pulls it with podman and unpacks it |
+| `container.NAME.entrypoint` | the image's | Replaces the image's entrypoint, and drops the image's command too, as `podman run --entrypoint` does |
+| `container.NAME.command` | the image's | Replaces the image's command: the arguments after the entrypoint, or with none the program and its arguments. The program is looked for in `PATH` |
+| `container.NAME.env` | the image's | Added to the image's environment, over a name it has too |
+| `container.NAME.workdir` | the image's, or `/` | Where it starts, inside the container |
+| `container.NAME.user` | the image's, or root | Who it runs as, inside the container. nspawn looks any user but root up with the image's own `getent`, which many small images lack: `up` refuses one with none, and `user = "root"` overrides an image's user |
+| `container.NAME.binds` | none | Any number of `HOST:CONTAINER` or `HOST:CONTAINER:ro`, each a file or a directory. A relative `HOST` is from the spec's directory. `CONTAINER` need not be in the image |
+| `container.NAME.credentials` | none | Credential name to host file, read at each start, for the program to read from `$CREDENTIALS_DIRECTORY`. A file ending in `.cred` is decrypted with `systemd-creds` first |
+| `container.NAME.capabilities` | none | Added to nspawn's own set, such as `CAP_NET_RAW` |
+| `container.NAME.memory` | no limit | At least 16M |
+| `container.NAME.cpus` | no limit | CPU time, such as `0.5` |
+| `container.NAME.restart` | `always` | `always`, `on-failure` or `never`. Restarts come after 1 second at first and slow down to one every 5 minutes for as long as it keeps stopping |
+| `container.NAME.autostart`, `depends_on`, `labels` | | As for a VM. `depends_on` may name VMs and containers, and they theirs |
+| `container.NAME.networks` | none | Up to 16 of the spec's networks, an interface on each. See networks, below |
+| `container.NAME.ip`, `mac` | none, derived | As for a VM: the first interface's |
+| `container.NAME.bridge`, `macvlan`, `ipvlan`, `interface` | none | At most one: an interface on a network of the host's. See the host's networks, below |
+| `container.NAME.address`, `gateway` | | That interface's address, such as `192.168.1.50/24`, required, and its default route |
+
+- The image is pulled and unpacked once per digest, under
+  `/var/lib/spawnah/images/trees`, and containers of the same image share
+  it. It is never written: each container has a layer over it, in memory,
+  that goes when it stops or restarts. Write what must last, and anything
+  large, to a bind.
+- What the image declares beyond its program, environment, working directory
+  and user is not used: its `VOLUME`s are not made, so give each a bind, and
+  its `EXPOSE`d ports are not published. A container is reached at its own
+  address on a network, below, or shares the host's.
+- A tag is looked up at each `plan` and `up`, as for a VM. One that has moved
+  restarts the container on the image as it now is: an update, not a
+  replace, since the container keeps nothing. A name with a digest in it
+  never moves, and a `localhost/` one is not looked up.
+- With no `networks` it shares the host's network: what it listens on, the
+  host listens on. It cannot listen on a port below 1024 there, 80 and 443
+  included: root in the container is not root on the host, and the host's
+  network is not the container's to open. Give it a network for those.
+- Its users are its own, mapped onto an unprivileged range of the host's,
+  root included, without a file of the image being changed.
+- A writable bind is mapped the same way, so a host file of user N is user
+  N's inside. Give the host's side to the user the program runs as in the
+  container, with tmpfiles.d for instance: spawnah chowns nothing.
+- nspawn's small init is PID 1 and the program PID 2, so that stopping the
+  unit stops the program with SIGTERM, as for any service, and waits for it.
+- `sudo spawnah exec NAME` runs a shell in the running container, and
+  `sudo spawnah exec NAME COMMAND ARG...` a command, as `podman exec` does:
+  in its namespaces and its cgroup, so its memory limit holds and a stop
+  ends it, as the user its program runs as, in the program's directory and
+  with its environment. `-u root`, or `-u 1000` or `-u 1000:1000`, runs it as
+  another user. It ends with the command's exit status. A shell needs the
+  image to have `/bin/sh`; a distroless one has none, but any program it has
+  runs. The command never gets your terminal: on one it gets a terminal of
+  its own whose bytes spawnah copies, so nothing left running in the
+  container can read what you type after it ends. It is not confined as the
+  program is: nspawn's limits on capabilities and system calls are not
+  applied to it, only the container's namespaces and its user mapping, so
+  root in the container is still not root on the host. As with podman,
+  `-t` gives it a terminal even when spawnah is not on one, and `-i` pipes
+  even when it is; `-it` is the same as neither, on a terminal.
+- `spawnah logs NAME` prints what the container's program has printed, from
+  the journal, as `podman logs` does: `--follow` (or `-F`; `-f` is the spec
+  file's) goes on, `-n 50` gives the last 50 lines, `--since -1h` or
+  `--since today` only what came since, and `-t` when each line came. It is
+  the journal's to allow: root, or a member of `systemd-journal` or `wheel`.
+  For a VM it is `systemd-vmspawn`'s, and its console's with
+  `log_console = true`.
+- `spawnah ps` lists the VMs and containers that are up. `sudo spawnah ps
+  NAME`, or `sudo spawnah top NAME`, lists the processes in a container,
+  as `podman top` does: their PID and user as the container numbers them,
+  processor time, memory and command line, read from the host's `/proc`,
+  so an image needs no `ps` of its own. `--json` prints them for a program.
+- `sudo spawnah cp SRC DEST` copies a file or a directory between the host
+  and a running container, one side written `NAME:PATH`, as `podman cp`
+  does: `spawnah cp Caddyfile web:/etc/caddy/`, `spawnah cp web:/var/log
+  ./logs`. Into a directory that is there it copies into it, otherwise as
+  that name; `SRC/.` copies what a directory holds. A host path that starts
+  with the name of a container is written `./web:x`.
+  - `PATH` is followed as the container follows it, links and all, so it
+    leads nowhere outside the container. Below it nothing is followed: a
+    link is copied as a link, and one where a copy goes is replaced, not
+    written through.
+  - On the container's side it acts as the container's root, without root's
+    rights over files: what it copies in belongs to that root, and what that
+    root could not read, such as a file of mode 000, is left out and named
+    at the end, with exit status 1. Devices, pipes and sockets are left out
+    too, and so is what changed in the container while it was copied. A
+    container whose init is not in the user namespace nspawn gave it is
+    refused.
+  - Modes are kept, but what it makes on the host is made by root and is
+    writable by no one else; a directory that is there keeps its own mode.
+    A file that is there is replaced, not written into, so it is root's
+    after, with the mode it was copied with.
+  - A file is copied as large as it was when it was looked at, holes kept:
+    one the container goes on writing to is not followed. Ctrl-C ends a
+    copy where it is, and leaves what was copied so far; a second ends
+    spawnah at once.
+  - The host's side is followed as root follows it: name a host path that
+    the container cannot change, not one in a bind it writes to.
+  - What is copied in is in the container's layer in memory, and goes when
+    it stops: copy into a bind what must last. A VM's files are not reached
+    yet.
+- `destroy` leaves its binds as they are, and removes the unpacked image
+  once no container runs from it. Changing a setting restarts it.
+- A new version of spawnah that runs containers differently shows each in
+  the plan as an update, "rendered differently by this version of spawnah",
+  and `up` restarts it once. This version does: a container stopped just
+  after it started used to take a minute to stop and fail its next start.
+- A VM and a container may not have the same name: both are machines.
+- Not yet: devices such as GPUs, seccomp changes.
+
+## Containers on networks
+
+```toml
+[container.web]
+image    = "docker.io/library/busybox:1"
+command  = ["httpd", "-f", "-p", "80", "-h", "/srv/www"]
+networks = ["lan"]
+ip       = "10.50.0.30"
+```
+
+A container with `networks` runs in a network namespace of its own, made
+before it starts and taken away when it stops, and is on those networks the
+way a VM is:
+
+- It has an interface on each, `eth0` on the first and so on, which is a
+  port of the network's bridge. The network's firewall and
+  `isolate_guests` hold it as they hold a VM's card.
+- spawnah asks the network's DHCP server for each interface's address
+  before the program starts, as the program has nothing in it to ask, and
+  asks again at each start. Nothing renews it while it runs: after the
+  lease's hour the address stays the container's only for as long as the
+  network has others to give out. Give the container `ip` to keep its
+  first address whatever the network's pool does; with it, a start waits
+  for that address.
+- Each network with a way out gives it a default route; the first one's is
+  preferred.
+- It has no address of the host's: it is reached at its own, as a VM is,
+  from the host, from VMs and containers on the same network, and from
+  outside as the network's mode allows.
+- Its DNS servers are the ones the host's `systemd-resolved` uses, from
+  `/run/systemd/resolve/resolv.conf`; `up` refuses one on networks without
+  that file. One on `isolated` networks only, which could reach no server,
+  is given none.
+- The first container on a network restarts the network, and the VMs on
+  it, once: a network that was started by an older spawnah would not hold
+  the container's port to its addresses.
+- The namespace lets an unprivileged program listen on ports below 1024 and
+  ping. Root in the container is an unprivileged user on the host and has
+  no say over the namespace otherwise: it cannot change its addresses or
+  routes, and `CAP_NET_ADMIN` or `CAP_NET_RAW` in `capabilities` do not
+  apply to it.
+
+## Containers on the host's networks
+
+```toml
+[container.web]
+root    = "/usr/share/homelab/oci/web"
+command = ["/bin/httpd", "-f", "-p", "80", "-h", "/srv/www"]
+macvlan = "enp1s0"
+address = "192.168.1.50/24"
+gateway = "192.168.1.1"
+```
+
+One of these puts the container on a network the host is on, beside any
+`networks` of the spec's:
+
+| Key | The container's interface |
+|---|---|
+| `bridge = "br0"` | A veth whose host end is a port of the host's bridge `br0` |
+| `macvlan = "enp1s0"` | A macvlan on the host's NIC: on that NIC's network with a MAC of its own, derived from the names and the host |
+| `ipvlan = "enp1s0"` | An ipvlan on the host's NIC: on that network under the NIC's MAC, for a network that allows one MAC per port |
+| `interface = "enp5s0"` | The host's NIC itself, taken from the host while the container runs and given back, down, when it stops |
+
+- It has the fixed `address` and, with `gateway`, a default route through
+  it, which is preferred to the spec's networks'. Nothing gives it an
+  address there: a lease from that network's DHCP server would have to be
+  renewed, and nothing in a container that runs one program does that.
+  Choose an address that network's DHCP server does not give out.
+- Its interface is `eth0` after the spec's networks, `eth1` after one, and
+  so on; a NIC moved in keeps its name, which must not be one of those.
+- `up` refuses to take a NIC the host's default route goes through, or one
+  that is a port of a bridge or a bond. A NIC one container takes may not
+  be used by anything else in the spec, and no NIC may carry both a
+  macvlan and an ipvlan. The address must not be in one of the spec's
+  networks, nor another container's.
+- One with neither `gateway` nor a spec's network with a way out is given
+  no DNS servers, as one on `isolated` networks is.
+- A macvlan cannot reach the host on the same NIC, nor the host it: the
+  kernel passes nothing between them. Use `bridge` for a container the host
+  must reach, or give the host a macvlan of its own on the NIC.
+- spawnah's firewall is not on these networks: the container is reached
+  there as the network allows.
