@@ -21,10 +21,8 @@ jobs:
     outputs:
       changed: ${{ steps.diff.outputs.changed }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-just-pinned
+      - uses: defrostediceman/actions/checkout@e6d3bc58288b283f498bd3da2f95298c39e7d167 # main
+      - uses: defrostediceman/actions/setup-just@e6d3bc58288b283f498bd3da2f95298c39e7d167 # main
       - run: just runner-podman
       - run: just deps-bump-go
       - run: just ci
@@ -51,10 +49,11 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: defrostediceman/actions/checkout@e6d3bc58288b283f498bd3da2f95298c39e7d167 # main
         with:
           fetch-depth: 0
-      - uses: ./.github/actions/setup-just-pinned
+          persist-credentials: true
+      - uses: defrostediceman/actions/setup-just@e6d3bc58288b283f498bd3da2f95298c39e7d167 # main
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: deps-patch
