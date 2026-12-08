@@ -39,7 +39,7 @@ VM whose disk was built from something else is planned as a replace:
   not say the host matches the spec.
 - A name under `localhost/`, where podman keeps images built on the host, is
   asked of root's podman, not a registry: building it again moves it as a
-  new push moves a tag. See templates, below. Only root's podman has these,
+  new push moves a tag. See [templates](#templates-images-of-your-own). Only root's podman has these,
   so a `plan` without sudo says it could not check them.
 - A VM is only checked once its disk has been built while the image could be
   looked up. One made before that is not checked until its disk is next

@@ -1,6 +1,7 @@
 # Spec
 
-[`examples/lab.toml`](../examples/lab.toml) is an example. Every key:
+[`examples/lab.toml`](../examples/lab.toml) is an example. Container keys are in [Containers](containers.md). Every
+other key:
 
 | Key | Default | What |
 |---|---|---|

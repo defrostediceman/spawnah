@@ -15,41 +15,42 @@ Status: early development.
 ## Quick start
 
 ```bash
-spawnah check                               # does this host have what spawnah needs?
-spawnah plan       -f examples/lab.toml     # what would change
-sudo spawnah up    -f examples/lab.toml     # make the host match the spec
-spawnah status     -f examples/lab.toml     # state and addresses
-sudo spawnah exec  -f examples/lab.toml -it web   # a shell in a VM or container
-sudo spawnah down  -f examples/lab.toml     # stop everything, keep disks
-sudo spawnah destroy -f examples/lab.toml   # remove everything, disks included
+spawnah check                                  # does this host have what spawnah needs?
+spawnah plan         -f examples/lab.toml        # what would change
+sudo spawnah up      -f examples/lab.toml        # make the host match the spec
+spawnah status       -f examples/lab.toml        # state and addresses
+sudo spawnah exec    -f examples/lab.toml -it web  # a shell in the VM
+sudo spawnah down    -f examples/lab.toml        # stop everything, keep disks
+sudo spawnah destroy -f examples/lab.toml        # remove everything, disks included
 ```
 
 ```
    ~ network.lan  update: subnet (restarts the network and what is on it)
-   ~ vm.db        update: cpus, memory (restarts the VM, disk kept)
  -/+ vm.web       replace: disk (disk rebuilt, DATA ON IT IS LOST)
 
-Plan: 2 to update, 1 to replace.
+Plan: 1 to update, 1 to replace.
 ```
 
-Also `refresh`, `start`, `stop`, `restart`, `ps`, `top`, `logs`, `stats`,
-`inspect`, `cp` and `images`, named and behaving as podman's do.
+Also `refresh`, for ephemeral VMs whose image has moved, `images`, the cached
+disks, and `start`, `stop`, `restart`, `ps`, `top`, `logs`, `stats`, `inspect`
+and `cp`, which behave as podman's do.
 
 ## Install
 
 ```bash
-just install    # builds in the pinned Go image, installs to /usr/local/bin
+just install                        # build in the pinned Go image, install to /usr/local/bin
+just install /var/opt/spawnah/bin   # where /usr/local is read-only
 ```
 
-spawnah runs as root and its units call back into the binary, so it must live
-where systemd may run it and only root can write.
+spawnah's units run the binary as root, so it must live where systemd may run
+it and only root can write.
 
 ## Documentation
 
 | Page | What |
 |---|---|
 | [Using spawnah](docs/usage.md) | Every command, labels, status, JSON output |
-| [Spec](docs/spec.md) | Every key of the TOML file |
+| [Spec](docs/spec.md) | Every VM and network key of the TOML file |
 | [VMs](docs/vms.md) | Console, exec, Secure Boot, ephemeral VMs, data disks, guest images |
 | [Containers](docs/containers.md) | OCI images under `systemd-nspawn` |
 | [Networks](docs/networks.md) | NAT, routed and isolated networks, several cards |
@@ -62,4 +63,4 @@ where systemd may run it and only root can write.
 
 ## Licence
 
-Apache-2.0
+Apache-2.0, see [LICENSE](LICENSE).

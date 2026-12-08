@@ -31,9 +31,9 @@ memory   = "256M"
 | `container.NAME.cpus` | no limit | CPU time, such as `0.5` |
 | `container.NAME.restart` | `always` | `always`, `on-failure` or `never`. Restarts come after 1 second at first and slow down to one every 5 minutes for as long as it keeps stopping |
 | `container.NAME.autostart`, `depends_on`, `labels` | | As for a VM. `depends_on` may name VMs and containers, and they theirs |
-| `container.NAME.networks` | none | Up to 16 of the spec's networks, an interface on each. See networks, below |
+| `container.NAME.networks` | none | Up to 16 of the spec's networks, an interface on each. See [networks](#containers-on-networks) |
 | `container.NAME.ip`, `mac` | none, derived | As for a VM: the first interface's |
-| `container.NAME.bridge`, `macvlan`, `ipvlan`, `interface` | none | At most one: an interface on a network of the host's. See the host's networks, below |
+| `container.NAME.bridge`, `macvlan`, `ipvlan`, `interface` | none | At most one: an interface on a network of the host's. See [the host's networks](#containers-on-the-hosts-networks) |
 | `container.NAME.address`, `gateway` | | That interface's address, such as `192.168.1.50/24`, required, and its default route |
 
 - The image is pulled and unpacked once per digest, under

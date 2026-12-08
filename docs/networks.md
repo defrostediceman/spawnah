@@ -1,5 +1,7 @@
 # Networks
 
+spawnah serves DHCP on a packet socket, so a host firewall cannot block it.
+
 - On a `nat` network guests can open connections to the outside and to the
   host. Nothing outside can open one to a guest.
 - On a `routed` network the host forwards between the guests and the outside
