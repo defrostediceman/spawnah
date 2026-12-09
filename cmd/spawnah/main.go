@@ -1283,24 +1283,55 @@ func writeJSON(w io.Writer, v any) error {
 	return enc.Encode(v)
 }
 
-// rootOwned refuses a spawnah binary that someone other than root could
-// replace: the units run it as root at every start.
-func rootOwned(bin string) error {
-	for p := bin; ; p = filepath.Dir(p) {
-		info, err := os.Stat(p)
+// changedByOthers is the first component of path, itself included, that is
+// missing, not root's, or writable by someone else. An empty string means
+// the whole path is root's alone.
+func changedByOthers(path string) (string, error) {
+	for p := path; ; p = filepath.Dir(p) {
+		info, err := os.Stat(p) //nolint:gosec // validating each component of this operator-supplied path is the job
 		if err != nil {
-			return err
+			return "", err
 		}
 		st, ok := info.Sys().(*syscall.Stat_t)
 		if !ok || st.Uid != 0 || info.Mode().Perm()&0o022 != 0 {
-			return hint.New(
-				fmt.Sprintf("the units would run %s as root, and a user other than root can change %s", bin, p),
-				"install spawnah where only root can write, such as /usr/local/bin, and run that copy")
+			return p, nil
 		}
 		if p == filepath.Dir(p) {
-			return nil
+			return "", nil
 		}
 	}
+}
+
+// rootOwned refuses a spawnah binary that someone other than root could
+// replace: the units run it as root at every start.
+func rootOwned(bin string) error {
+	p, err := changedByOthers(bin)
+	if err != nil || p == "" {
+		return err
+	}
+	return hint.New(
+		fmt.Sprintf("the units would run %s as root, and a user other than root can change %s", bin, p),
+		"install spawnah where only root can write, such as /usr/local/bin, and run that copy")
+}
+
+// programOnlyRoot is the same check for a credential command, as written and
+// as its links resolve. up makes it once; each start makes it again.
+func programOnlyRoot(path string) error {
+	check := func(p string) error {
+		bad, err := changedByOthers(p)
+		if err != nil || bad == "" {
+			return err
+		}
+		return fmt.Errorf("a user other than root can change %s", bad)
+	}
+	if err := check(path); err != nil {
+		return err
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil || real == path {
+		return err
+	}
+	return check(real)
 }
 
 func specError(file string, err error) error {
