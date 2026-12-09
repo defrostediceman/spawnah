@@ -112,7 +112,7 @@ func TestE2ENetwork(t *testing.T) {
 				// them whole from here on is the daemon's doing.
 				deadline := time.Now().Add(5 * time.Second)
 				for {
-					ok, err := firewallIntact(bridge, mode, false)
+					ok, err := firewallIntact(bridge, subnet, mode, false)
 					if err == nil && ok {
 						break
 					}
@@ -161,7 +161,7 @@ func TestE2ENetwork(t *testing.T) {
 			}
 			guests.Store(&[]Guest{{Port: port, MAC: own.String()}})
 			deadline := time.Now().Add(5 * time.Second)
-			for !guardIntact(bridge, 1, false) {
+			for !guardIntact(bridge, []guardRule{{port: port, mac: own}}, false) {
 				if time.Now().After(deadline) {
 					t.Fatal("the guard's rules for the guest did not appear")
 				}
@@ -221,7 +221,8 @@ func TestE2ENetwork(t *testing.T) {
 				t.Fatal(err)
 			}
 			deadline = time.Now().Add(5 * time.Second)
-			for !guardIntact(bridge, 1, false) {
+			leased, _ := netip.AddrFromSlice(lease.ACK.YourIPAddr.To4())
+			for !guardIntact(bridge, []guardRule{{port: port, mac: own, ips: []netip.Addr{leased}}}, false) {
 				if time.Now().After(deadline) {
 					t.Fatal("the guard's rules did not come back")
 				}
@@ -252,6 +253,41 @@ func TestE2ENetwork(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestE2EFirewallRulesRoundTrip(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Fatal("needs root")
+	}
+	const bridge = "sp-fwtest"
+	subnet := netip.MustParsePrefix("10.199.0.0/24")
+	t.Cleanup(func() {
+		_ = removeFirewall(bridge)
+		_ = removeGuard(bridge)
+	})
+	for _, mode := range []Mode{NAT, Routed, Isolated} {
+		for _, apart := range []bool{false, true} {
+			if err := applyFirewall(bridge, subnet, mode, apart); err != nil {
+				t.Fatal(err)
+			}
+			ok, err := firewallIntact(bridge, subnet, mode, apart)
+			if err != nil || !ok {
+				t.Fatalf("%v apart %v: intact %v, %v", mode, apart, ok, err)
+			}
+		}
+	}
+	mac := net.HardwareAddr{2, 0, 0, 0, 0, 9}
+	rules := []guardRule{{port: "vt-a", mac: mac, ips: []netip.Addr{netip.MustParseAddr("10.199.0.9")}}}
+	if err := applyGuard(bridge, rules, true); err != nil {
+		t.Fatal(err)
+	}
+	if !guardIntact(bridge, rules, true) {
+		t.Fatal("guard rules did not read back as they were written")
+	}
+	rules[0].ips = nil
+	if guardIntact(bridge, rules, true) {
+		t.Fatal("a guard with a different address still counted as intact")
 	}
 }
 

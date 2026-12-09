@@ -71,6 +71,65 @@ func rule(parts ...[]expr.Any) []expr.Any {
 	return out
 }
 
+type fwChain struct {
+	name  string
+	hook  nftables.ChainHook
+	prio  nftables.ChainPriority
+	typ   nftables.ChainType
+	rules [][]expr.Any
+}
+
+// planFirewall is the rules a network installs. Applying and checking both
+// read it, so a rewrite that keeps the number of rules is still a change.
+func planFirewall(bridge string, subnet netip.Prefix, mode Mode, apart bool) []fwChain {
+	drop := []expr.Any{&expr.Verdict{Kind: expr.VerdictDrop}}
+	accept := []expr.Any{&expr.Verdict{Kind: expr.VerdictAccept}}
+	fromBridge := matchIf(expr.MetaKeyIIFNAME, expr.CmpOpEq, bridge)
+	toBridge := matchIf(expr.MetaKeyOIFNAME, expr.CmpOpEq, bridge)
+	notFromBridge := matchIf(expr.MetaKeyIIFNAME, expr.CmpOpNeq, bridge)
+	notToBridge := matchIf(expr.MetaKeyOIFNAME, expr.CmpOpNeq, bridge)
+
+	var forward, post, input [][]expr.Any
+	add := func(dst *[][]expr.Any, parts ...[]expr.Any) {
+		*dst = append(*dst, rule(parts...))
+	}
+	// Guests kept apart at the bridge could otherwise reach each other through
+	// the host.
+	if apart {
+		add(&forward, fromBridge, toBridge, drop)
+	}
+	switch mode {
+	case NAT:
+		add(&post, sourceIn(expr.CmpOpEq, subnet), notToBridge, []expr.Any{&expr.Masq{}})
+		add(&forward, fromBridge, notToBridge, sourceIn(expr.CmpOpNeq, subnet), drop)
+		add(&forward, toBridge, notFromBridge, established(false), drop)
+	case Routed:
+		add(&forward, fromBridge, notToBridge, sourceIn(expr.CmpOpNeq, subnet), drop)
+	default:
+		add(&forward, fromBridge, notToBridge, drop)
+		add(&forward, toBridge, notFromBridge, drop)
+		add(&input, fromBridge, established(true), accept)
+		add(&input, fromBridge, drop)
+	}
+	chains := []fwChain{{
+		name: "forward", hook: *nftables.ChainHookForward, prio: *nftables.ChainPriorityFilter,
+		typ: nftables.ChainTypeFilter, rules: forward,
+	}}
+	if mode == NAT {
+		chains = append(chains, fwChain{
+			name: "postrouting", hook: *nftables.ChainHookPostrouting, prio: *nftables.ChainPriorityNATSource,
+			typ: nftables.ChainTypeNAT, rules: post,
+		})
+	}
+	if mode != NAT && mode != Routed {
+		chains = append(chains, fwChain{
+			name: "input", hook: *nftables.ChainHookInput, prio: *nftables.ChainPriorityFilter,
+			typ: nftables.ChainTypeFilter, rules: input,
+		})
+	}
+	return chains
+}
+
 func applyFirewall(bridge string, subnet netip.Prefix, mode Mode, apart bool) error {
 	c, err := nftables.New()
 	if err != nil {
@@ -81,49 +140,14 @@ func applyFirewall(bridge string, subnet netip.Prefix, mode Mode, apart bool) er
 	t := c.AddTable(&nftables.Table{Family: nftables.TableFamilyINet, Name: tableName(bridge)})
 	c.DelTable(t)
 	t = c.AddTable(t)
-
-	drop := []expr.Any{&expr.Verdict{Kind: expr.VerdictDrop}}
-	accept := []expr.Any{&expr.Verdict{Kind: expr.VerdictAccept}}
-	fromBridge := matchIf(expr.MetaKeyIIFNAME, expr.CmpOpEq, bridge)
-	toBridge := matchIf(expr.MetaKeyOIFNAME, expr.CmpOpEq, bridge)
-	notFromBridge := matchIf(expr.MetaKeyIIFNAME, expr.CmpOpNeq, bridge)
-	notToBridge := matchIf(expr.MetaKeyOIFNAME, expr.CmpOpNeq, bridge)
-
-	fwd := c.AddChain(&nftables.Chain{
-		Name: "forward", Table: t, Type: nftables.ChainTypeFilter,
-		Hooknum: nftables.ChainHookForward, Priority: nftables.ChainPriorityFilter,
-	})
-	add := func(chain *nftables.Chain, parts ...[]expr.Any) {
-		c.AddRule(&nftables.Rule{Table: t, Chain: chain, Exprs: rule(parts...)})
-	}
-
-	// Guests kept apart at the bridge could otherwise reach each other through
-	// the host.
-	if apart {
-		add(fwd, fromBridge, toBridge, drop)
-	}
-	switch mode {
-	case NAT:
-		post := c.AddChain(&nftables.Chain{
-			Name: "postrouting", Table: t, Type: nftables.ChainTypeNAT,
-			Hooknum: nftables.ChainHookPostrouting, Priority: nftables.ChainPriorityNATSource,
+	for _, ch := range planFirewall(bridge, subnet, mode, apart) {
+		chain := c.AddChain(&nftables.Chain{
+			Name: ch.name, Table: t, Type: ch.typ,
+			Hooknum: &ch.hook, Priority: &ch.prio,
 		})
-		add(post, sourceIn(expr.CmpOpEq, subnet), notToBridge, []expr.Any{&expr.Masq{}})
-
-		add(fwd, fromBridge, notToBridge, sourceIn(expr.CmpOpNeq, subnet), drop)
-		add(fwd, toBridge, notFromBridge, established(false), drop)
-	case Routed:
-		add(fwd, fromBridge, notToBridge, sourceIn(expr.CmpOpNeq, subnet), drop)
-	default:
-		add(fwd, fromBridge, notToBridge, drop)
-		add(fwd, toBridge, notFromBridge, drop)
-
-		in := c.AddChain(&nftables.Chain{
-			Name: "input", Table: t, Type: nftables.ChainTypeFilter,
-			Hooknum: nftables.ChainHookInput, Priority: nftables.ChainPriorityFilter,
-		})
-		add(in, fromBridge, established(true), accept)
-		add(in, fromBridge, drop)
+		for _, exprs := range ch.rules {
+			c.AddRule(&nftables.Rule{Table: t, Chain: chain, Exprs: exprs})
+		}
 	}
 	if err := c.Flush(); err != nil {
 		return fmt.Errorf("nftables table %s: %w", t.Name, err)
@@ -158,7 +182,7 @@ func wantChains(mode Mode, apart bool) map[string]wantChain {
 	}
 }
 
-func firewallIntact(bridge string, mode Mode, apart bool) (bool, error) {
+func firewallIntact(bridge string, subnet netip.Prefix, mode Mode, apart bool) (bool, error) {
 	c, err := nftables.New()
 	if err != nil {
 		return false, err
@@ -167,26 +191,83 @@ func firewallIntact(bridge string, mode Mode, apart bool) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	want := wantChains(mode, apart)
-	found := 0
+	want := planFirewall(bridge, subnet, mode, apart)
+	found, ours := 0, 0
 	for _, ch := range chains {
-		w, ours := want[ch.Name]
-		if ch.Table.Name != tableName(bridge) || !ours {
+		if ch.Table == nil || ch.Table.Name != tableName(bridge) {
 			continue
 		}
-		if ch.Hooknum == nil || *ch.Hooknum != w.hook || ch.Priority == nil || *ch.Priority != w.prio {
+		ours++
+		var w *fwChain
+		for i := range want {
+			if want[i].name == ch.Name {
+				w = &want[i]
+			}
+		}
+		if w == nil {
+			return false, nil
+		}
+		if ch.Hooknum == nil || *ch.Hooknum != w.hook || ch.Priority == nil || *ch.Priority != w.prio || ch.Type != w.typ {
 			return false, nil
 		}
 		rules, err := c.GetRules(ch.Table, ch)
 		if err != nil {
 			return false, err
 		}
-		if len(rules) != w.rules {
+		if !rulesSame(rules, w.rules) {
 			return false, nil
 		}
 		found++
 	}
-	return found == len(want), nil
+	return found == len(want) && ours == len(want), nil
+}
+
+// rulesSame reports whether the kernel's rules are the ones that were asked
+// for. Registers are left out: the kernel numbers them, and a changed
+// verdict or match is what matters.
+func rulesSame(got []*nftables.Rule, want [][]expr.Any) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range want {
+		if exprText(got[i].Exprs) != exprText(want[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func exprText(exprs []expr.Any) string {
+	var b strings.Builder
+	for _, e := range exprs {
+		switch v := e.(type) {
+		case *expr.Verdict:
+			fmt.Fprintf(&b, "verdict %d %s|", v.Kind, v.Chain)
+		case *expr.Cmp:
+			fmt.Fprintf(&b, "cmp %d %x|", v.Op, v.Data)
+		case *expr.Payload:
+			fmt.Fprintf(&b, "payload %d %d %d|", v.Base, v.Offset, v.Len)
+		case *expr.Meta:
+			fmt.Fprintf(&b, "meta %d|", v.Key)
+		case *expr.Bitwise:
+			fmt.Fprintf(&b, "bit %d %x %x|", v.Len, bytesTrim(v.Mask), bytesTrim(v.Xor))
+		case *expr.Ct:
+			fmt.Fprintf(&b, "ct %d|", v.Key)
+		case *expr.Masq:
+			b.WriteString("masq|")
+		default:
+			fmt.Fprintf(&b, "%T|", e)
+		}
+	}
+	return b.String()
+}
+
+// bytesTrim drops trailing zeros the kernel may add to a mask it was given.
+func bytesTrim(b []byte) []byte {
+	for len(b) > 0 && b[len(b)-1] == 0 {
+		b = b[:len(b)-1]
+	}
+	return b
 }
 
 // keepFirewall polls once a second rather than trusting netlink events, which
@@ -206,7 +287,7 @@ func keepFirewall(done <-chan struct{}, bridge string, subnet netip.Prefix, mode
 		case <-tick.C:
 		}
 		each()
-		ok, err := firewallIntact(bridge, mode, apart)
+		ok, err := firewallIntact(bridge, subnet, mode, apart)
 		if err != nil {
 			// A check that cannot be made says nothing about the rules.
 			if errs++; errs == 1 {
