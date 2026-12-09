@@ -53,7 +53,7 @@ cosign verify-blob spawnah-linux-amd64 \
 The GitHub and Sigstore signers use short-lived workflow OIDC identities; no
 long-lived release-signing secret is stored in the repository.
 
-`scripts/install.sh [TAG] [DIRECTORY]` performs those checks and installs only
+`just install-release [TAG] [DIRECTORY]` performs those checks and installs only
 after they pass. It runs `gh` and Cosign as the invoking user, then uses sudo
 only for an atomic move into the install directory. `spawnah update [--tag
 TAG]` applies the same policy to the running architecture and rechecks the

@@ -37,19 +37,34 @@ and `cp`, which behave as podman's do.
 
 ## Install
 
-Install the latest signed release (GitHub CLI must be authenticated, and
-Cosign installed):
+Install the latest signed release in one line (GitHub CLI must be
+authenticated, and Cosign installed):
 
 ```bash
-scripts/install.sh                         # latest release, /usr/local/bin
-scripts/install.sh v0.1.0                  # a particular release
-scripts/install.sh v0.1.0 /var/opt/spawnah/bin
+gh api -H 'Accept: application/vnd.github.raw+json' repos/defrostediceman/spawnah/contents/justfile | just --justfile - install-release
 ```
 
-The script downloads the binary with `gh`, checks its SHA-256, verifies its
-GitHub build provenance and Sigstore identity, and asks for `sudo` only when
-putting the verified binary in place. To update an installed copy with the
-same checks:
+The equivalent curl form is:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/defrostediceman/spawnah/main/justfile | just --justfile - install-release
+```
+
+Both one-liners trust the Justfile currently on `main`, as well as GitHub's
+TLS. Download and inspect it first if that is not an acceptable bootstrap
+trust. The release binary itself is accepted only after its checksum, GitHub
+build provenance and exact Sigstore identity have all been verified.
+
+The checked-out Justfile also accepts a release and install directory:
+
+```bash
+just install-release                              # latest release, /usr/local/bin
+just install-release v0.1.0                       # a particular release
+just install-release v0.1.0 /var/opt/spawnah/bin
+```
+
+It asks for `sudo` only when putting the verified binary in place. To update
+an installed copy with the same checks:
 
 ```bash
 spawnah update
