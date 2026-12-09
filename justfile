@@ -19,7 +19,7 @@ version() {
 gobuild() { # out version arch
     # reproducible: no paths, VCS stamp or build ID
     local out commit
-    out=$(realpath -e "$1")
+    out=$(realpath "$1")
     commit=$(git rev-parse HEAD 2>/dev/null || echo unknown)
     [[ -z "$(git status --porcelain --untracked-files=all -- cmd internal go.mod go.sum 2>/dev/null)" ]] || commit+="-dirty"
     CGO_ENABLED=0 GO_OUT="$out" just go env GOOS=linux GOARCH="$3" go build -trimpath -buildvcs=false \
@@ -39,7 +39,7 @@ go *args:
     # -buildvcs=false: git in the container can't follow a worktree's .git
     root={{ quote(root) }}
     mounts=(-v "$root:$root:z")
-    if [[ -n "${GO_OUT:-}" ]]; then o=$(realpath -e "$GO_OUT"); [[ "$o" == "$root" || "$o" == "$root"/* ]] || mounts+=(-v "$o:$o:z"); fi
+    if [[ -n "${GO_OUT:-}" ]]; then o=$(realpath "$GO_OUT"); [[ "$o" == "$root" || "$o" == "$root"/* ]] || mounts+=(-v "$o:$o:z"); fi
     cache=/cache/build
     [[ -z "${GO_FRESH_CACHE:-}" ]] || cache=/tmp/gocache
     podman run --rm --userns=keep-id -e HOME=/tmp -e GOTOOLCHAIN=local -e GOFLAGS=-buildvcs=false \
@@ -149,7 +149,7 @@ build out=dist:
 static-check dir=dist:
     #!/usr/bin/env bash
     set -euo pipefail
-    n=0 d=$(realpath -e "{{ dir }}")
+    n=0 d=$(realpath "{{ dir }}")
     for f in "$d"/spawnah-linux-{amd64,arm64}; do
         [[ -e "$f" ]] || continue
         n=$((n + 1))
@@ -174,7 +174,8 @@ static-check dir=dist:
 reproducible:
     #!/usr/bin/env bash
     set -euo pipefail
-    a=$(mktemp -d) b=$(mktemp -d)
+    mkdir -p "{{ dist }}"
+    a=$(mktemp -d "{{ dist }}/repro-a.XXXXXX") b=$(mktemp -d "{{ dist }}/repro-b.XXXXXX")
     trap 'rm -rf "$a" "$b"' EXIT
     just build "$a"
     GO_FRESH_CACHE=1 just build "$b"
