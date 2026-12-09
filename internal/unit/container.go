@@ -29,6 +29,9 @@ func containerService(r resource.Resource, o Options) string {
 		netArgs := []string{"--netns", ct.Netns()}
 		for i, n := range ct.NICs {
 			link := ctnet.Link{Kind: ctnet.KindNetwork, Tap: n.Tap, MAC: n.MAC, Bridge: n.Bridge}
+			if n.Switch {
+				link.Kind = ctnet.KindSwitch
+			}
 			if i == 0 && ct.IP != "" {
 				link.IP, _ = netip.ParseAddr(ct.IP)
 			}

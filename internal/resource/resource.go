@@ -164,6 +164,8 @@ type NIC struct {
 	HostBridge string `json:"host_bridge,omitempty"`
 	MAC        string `json:"mac"`
 	Tap        string `json:"tap"`
+	// Switch is a card on a network that gives out no addresses.
+	Switch bool `json:"switch,omitempty"`
 }
 
 // ExtraTap is a stable host interface name, within 15 characters, for a VM's

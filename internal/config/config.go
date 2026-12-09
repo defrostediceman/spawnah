@@ -27,6 +27,7 @@ const (
 	ModeNAT      = "nat"
 	ModeRouted   = "routed"
 	ModeIsolated = "isolated"
+	ModeSwitch   = "switch"
 )
 
 // maxMachineLen is the longest "<project>-<vm>" whose tap name, "vt-" plus
@@ -410,8 +411,17 @@ func (n *Network) validate() error {
 	if n.Mode == "" {
 		n.Mode = ModeNAT
 	}
-	if n.Mode != ModeNAT && n.Mode != ModeRouted && n.Mode != ModeIsolated {
-		return fmt.Errorf("mode %q: want %q, %q or %q", n.Mode, ModeNAT, ModeRouted, ModeIsolated)
+	if n.Mode != ModeNAT && n.Mode != ModeRouted && n.Mode != ModeIsolated && n.Mode != ModeSwitch {
+		return fmt.Errorf("mode %q: want %q, %q, %q or %q", n.Mode, ModeNAT, ModeRouted, ModeIsolated, ModeSwitch)
+	}
+	if n.Mode == ModeSwitch {
+		switch {
+		case n.Subnet != "":
+			return errors.New(`subnet: a switch has none; the guests use whatever addresses they are given`)
+		case n.IsolateGuests:
+			return errors.New(`isolate_guests: a switch has no guard to keep guests apart`)
+		}
+		return nil
 	}
 	p, err := netip.ParsePrefix(n.Subnet)
 	if err != nil {
@@ -840,6 +850,9 @@ func checkIP(s, network string, nets map[string]Network) (string, error) {
 		return s, fmt.Errorf("ip %q: not an IPv4 address", s)
 	}
 	n, ok := nets[network]
+	if ok && n.Mode == ModeSwitch {
+		return ip.String(), fmt.Errorf("ip %s: network %s is a switch, and spawnah gives out no addresses on it", ip, network)
+	}
 	if !ok || !n.Prefix.IsValid() {
 		return ip.String(), nil // reported as the network's problem
 	}

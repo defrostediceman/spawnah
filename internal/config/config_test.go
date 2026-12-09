@@ -296,8 +296,34 @@ func TestNetworkModes(t *testing.T) {
 		}
 	}
 	_, err := Parse("project=\"lab\"\n[network.lan]\nsubnet=\"10.9.0.0/24\"\nmode=\"open\"\n", ".")
-	if err == nil || !strings.Contains(err.Error(), `want "nat", "routed" or "isolated"`) {
+	if err == nil || !strings.Contains(err.Error(), `want "nat", "routed", "isolated" or "switch"`) {
 		t.Errorf("err = %v", err)
+	}
+}
+
+// Switches have no subnet, so two may carry the same guest addresses, and
+// spawnah reserves none on them.
+func TestSwitchNetworks(t *testing.T) {
+	head := "project=\"lab\"\n[network.left]\nmode=\"switch\"\n[network.right]\nmode=\"switch\"\n[network.lan]\nsubnet=\"10.1.0.0/24\"\n"
+	c, err := Parse(head+"[vm.r]\nimage=\"x\"\nnetworks=[\"left\",\"right\",\"lan\"]\nmac=\"02:00:00:00:00:07\"\n"+
+		"[container.c]\nimage=\"x\"\nnetworks=[\"right\"]\n", ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := c.Networks["left"]; n.Mode != ModeSwitch || n.Prefix.IsValid() {
+		t.Errorf("left: %+v", n)
+	}
+	for name, rest := range map[string]struct{ spec, want string }{
+		"subnet":    {"[network.s]\nmode=\"switch\"\nsubnet=\"10.2.0.0/24\"\n", "subnet: a switch has none"},
+		"apart":     {"[network.s]\nmode=\"switch\"\nisolate_guests=true\n", "isolate_guests: a switch"},
+		"vm ip":     {"[vm.r]\nimage=\"x\"\nnetworks=[\"left\"]\nip=\"10.1.0.5\"\n", "left is a switch"},
+		"ct ip":     {"[container.c]\nimage=\"x\"\nnetworks=[\"left\"]\nip=\"10.1.0.5\"\n", "left is a switch"},
+		"lan ip ok": {"[vm.r]\nimage=\"x\"\nnetworks=[\"lan\",\"left\"]\nip=\"10.1.0.5\"\n", ""},
+	} {
+		_, err := Parse(head+rest.spec, ".")
+		if rest.want == "" && err != nil || rest.want != "" && (err == nil || !strings.Contains(err.Error(), rest.want)) {
+			t.Errorf("%s: err = %v; want %q", name, err, rest.want)
+		}
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/console"
 	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/resource"
@@ -102,6 +103,9 @@ WantedBy=multi-user.target
 
 func netdArgs(r resource.Resource, o Options) []string {
 	n := r.Network
+	if n.Mode == config.ModeSwitch {
+		return []string{o.Bin, "internal", "netd", "--bridge", n.Bridge, "--mode", n.Mode}
+	}
 	args := []string{o.Bin, "internal", "netd", "--bridge", n.Bridge, "--subnet", n.Subnet.String(), "--mode", n.Mode,
 		"--leases", resource.LeaseFile(r.Project, r.Name),
 		"--units", o.UnitDir, "--project", r.Project, "--network", r.Name}

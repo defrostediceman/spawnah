@@ -105,6 +105,10 @@ func planFirewall(bridge string, subnet netip.Prefix, mode Mode, apart bool) []f
 		add(&forward, toBridge, notFromBridge, established(false), drop)
 	case Routed:
 		add(&forward, fromBridge, notToBridge, sourceIn(expr.CmpOpNeq, subnet), drop)
+	case Switch:
+		add(&forward, fromBridge, notToBridge, drop)
+		add(&forward, toBridge, notFromBridge, drop)
+		add(&input, fromBridge, drop)
 	default:
 		add(&forward, fromBridge, notToBridge, drop)
 		add(&forward, toBridge, notFromBridge, drop)
@@ -175,6 +179,11 @@ func wantChains(mode Mode, apart bool) map[string]wantChain {
 		}
 	case Routed:
 		return map[string]wantChain{"forward": {*nftables.ChainHookForward, filter, forward - 1}}
+	case Switch:
+		return map[string]wantChain{
+			"forward": {*nftables.ChainHookForward, filter, forward},
+			"input":   {*nftables.ChainHookInput, filter, 1},
+		}
 	}
 	return map[string]wantChain{
 		"forward": {*nftables.ChainHookForward, filter, forward},

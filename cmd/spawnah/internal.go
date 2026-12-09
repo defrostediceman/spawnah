@@ -96,7 +96,7 @@ func internalInstallUpdate(e env, fs *flag.FlagSet, args []string) error {
 func internalNetd(e env, fs *flag.FlagSet, args []string) error {
 	bridge := fs.String("bridge", "", "bridge interface name")
 	subnet := fs.String("subnet", "", "IPv4 subnet in CIDR form")
-	mode := fs.String("mode", config.ModeNAT, "nat, routed or isolated")
+	mode := fs.String("mode", config.ModeNAT, "nat, routed, isolated or switch")
 	leases := fs.String("leases", "", "DHCP lease file")
 	apart := fs.Bool("isolate-guests", false, "keep the VMs on the network from reaching each other")
 	units := fs.String("units", "", "directory of the project's units, for reserved addresses")
@@ -105,13 +105,17 @@ func internalNetd(e env, fs *flag.FlagSet, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	prefix, err := netip.ParsePrefix(*subnet)
-	if err != nil {
-		return fmt.Errorf("--subnet: %w", err)
-	}
-	modes := map[string]network.Mode{config.ModeNAT: network.NAT, config.ModeRouted: network.Routed, config.ModeIsolated: network.Isolated}
+	modes := map[string]network.Mode{config.ModeNAT: network.NAT, config.ModeRouted: network.Routed,
+		config.ModeIsolated: network.Isolated, config.ModeSwitch: network.Switch}
 	if _, ok := modes[*mode]; !ok {
-		return fmt.Errorf("--mode %q: want %s, %s or %s", *mode, config.ModeNAT, config.ModeRouted, config.ModeIsolated)
+		return fmt.Errorf("--mode %q: want %s, %s, %s or %s", *mode, config.ModeNAT, config.ModeRouted, config.ModeIsolated, config.ModeSwitch)
+	}
+	var prefix netip.Prefix
+	if *mode != config.ModeSwitch {
+		var err error
+		if prefix, err = netip.ParsePrefix(*subnet); err != nil {
+			return fmt.Errorf("--subnet: %w", err)
+		}
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)

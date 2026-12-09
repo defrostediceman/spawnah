@@ -169,7 +169,7 @@ func containerResource(c *config.Config, name string, ct config.Container) Resou
 	// No way out: no network with one, and no gateway on the host's.
 	spec.Isolated = (len(ct.Networks) > 0 || spec.HostLink != nil) && ct.Gateway == ""
 	for _, n := range ct.Networks {
-		if c.Networks[n].Mode != config.ModeIsolated {
+		if m := c.Networks[n].Mode; m != config.ModeIsolated && m != config.ModeSwitch {
 			spec.Isolated = false
 		}
 	}
@@ -179,7 +179,7 @@ func containerResource(c *config.Config, name string, ct config.Container) Resou
 			mac = ct.ExtraMACs[i-1]
 		}
 		spec.NICs = append(spec.NICs, NIC{Network: n, Bridge: BridgeName(c.Project, n), MAC: mac,
-			Tap: ExtraTap(c.Project, name, "container network "+n)})
+			Tap: ExtraTap(c.Project, name, "container network "+n), Switch: c.Networks[n].Mode == config.ModeSwitch})
 	}
 	return Resource{
 		Project: c.Project, Kind: KindContainer, Name: name,
