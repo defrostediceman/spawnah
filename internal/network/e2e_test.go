@@ -266,6 +266,12 @@ func TestE2EFirewallRulesRoundTrip(t *testing.T) {
 		_ = removeFirewall(bridge)
 		_ = removeGuard(bridge)
 	})
+	if err := applyFirewall(bridge, netip.Prefix{}, Switch, false); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := firewallIntact(bridge, netip.Prefix{}, Switch, false); err != nil || !ok {
+		t.Fatalf("switch: intact %v, %v", ok, err)
+	}
 	for _, mode := range []Mode{NAT, Routed, Isolated} {
 		for _, apart := range []bool{false, true} {
 			if err := applyFirewall(bridge, subnet, mode, apart); err != nil {
@@ -288,6 +294,52 @@ func TestE2EFirewallRulesRoundTrip(t *testing.T) {
 	rules[0].ips = nil
 	if guardIntact(bridge, rules, true) {
 		t.Fatal("a guard with a different address still counted as intact")
+	}
+}
+
+// Two switches at once, each a bridge with no address of the host's and its
+// rules, gone again at the stop.
+func TestE2ESwitch(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Fatal("needs root")
+	}
+	bridges := []string{"sp-e2esw1", "sp-e2esw2"}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, len(bridges))
+	for _, b := range bridges {
+		_ = Down(b)
+		go func() { done <- Run(ctx, Config{Bridge: b, Mode: Switch}) }()
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for _, b := range bridges {
+		for !hasTable(t, tableName(b)) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s did not come up", b)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		link, err := netlink.LinkByName(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if addrs, _ := netlink.AddrList(link, netlink.FAMILY_V4); len(addrs) != 0 {
+			t.Errorf("%s has addresses %v", b, addrs)
+		}
+		if v, _ := os.ReadFile("/proc/sys/net/ipv4/conf/" + b + "/arp_ignore"); string(v) != "8\n" {
+			t.Errorf("%s: arp_ignore %q", b, v)
+		}
+	}
+	cancel()
+	for range bridges {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+	for _, b := range bridges {
+		if _, err := netlink.LinkByName(b); err == nil || hasTable(t, tableName(b)) {
+			t.Errorf("%s left behind", b)
+		}
 	}
 }
 

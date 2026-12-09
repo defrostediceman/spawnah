@@ -39,6 +39,7 @@ type inspectInfo struct {
 	Address      string   `json:"address"`
 	MAC          string   `json:"mac"`
 	Subnet       string   `json:"subnet"`
+	Bridge       string   `json:"bridge"`
 	Notes        []string `json:"notes"`
 	StartsAtBoot bool     `json:"starts_at_boot"`
 	Edited       bool     `json:"edited"`
@@ -179,7 +180,7 @@ func (e env) inspectOne(cfg *config.Config, x host.Existing, rows []statusRow) i
 	}
 	if i := slices.IndexFunc(rows, func(r statusRow) bool { return r.ID == x.ID() }); i >= 0 {
 		r := rows[i]
-		info.State, info.Restarts, info.Address, info.MAC, info.Subnet = r.State, r.Restarts, r.Address, r.MAC, r.Subnet
+		info.State, info.Restarts, info.Address, info.MAC, info.Subnet, info.Bridge = r.State, r.Restarts, r.Address, r.MAC, r.Subnet, r.Bridge
 		if r.Notes != nil {
 			info.Notes = r.Notes
 		}

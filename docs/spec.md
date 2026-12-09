@@ -7,9 +7,9 @@ other key:
 |---|---|---|
 | `project` | required | Scopes everything the spec creates. Letters and digits, starting with a letter |
 | `auth_file` | none | A registry login file for pulling private images. See [images](images.md) |
-| `network.NAME.mode` | `nat` | `nat`: guests reach the outside through the host, as the host. `routed`: the same with their own addresses, and the outside reaches them. `isolated`: guests reach nothing but each other, and only the host reaches them |
+| `network.NAME.mode` | `nat` | `nat`: guests reach the outside through the host, as the host. `routed`: the same with their own addresses, and the outside reaches them. `isolated`: guests reach nothing but each other, and only the host reaches them. `switch`: a bridge with no subnet, DHCP or guard. See [networks](networks.md) |
 | `network.NAME.isolate_guests` | `false` | The VMs on the network cannot reach each other, only the host and what the mode allows beyond it |
-| `network.NAME.subnet` | required | An IPv4 network from /16 to /29. The host takes the first address |
+| `network.NAME.subnet` | required | An IPv4 network from /16 to /29. The host takes the first address. None on a `switch` |
 | `vm.NAME.image` | required, or `disk_from` | A bootc container image |
 | `vm.NAME.disk_from` | none | A disk file, raw or qcow2, that the VM's disk is a copy of, in place of an image. See [disks from elsewhere](vms.md#disks-from-elsewhere) |
 | `vm.NAME.cpus` | `1` | |

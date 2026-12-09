@@ -42,15 +42,24 @@ const (
 	// Routed guests reach the outside with their own addresses, and are
 	// reachable from it.
 	Routed
+	// Switch is a bridge and nothing else: no host address, DHCP or guard, so
+	// guests may use any addresses, and reach only each other.
+	Switch
 )
 
 func (m Mode) String() string {
-	return map[Mode]string{Isolated: "isolated", NAT: "nat", Routed: "routed"}[m]
+	return map[Mode]string{Isolated: "isolated", NAT: "nat", Routed: "routed", Switch: "switch"}[m]
 }
 
 func (c Config) validate() error {
 	if c.Bridge == "" {
 		return errors.New("no bridge name")
+	}
+	if c.Mode == Switch {
+		if c.Subnet.IsValid() || c.IsolateGuests {
+			return errors.New("a switch has no subnet and no guard to keep guests apart")
+		}
+		return nil
 	}
 	if !c.Subnet.IsValid() || !c.Subnet.Addr().Is4() || c.Subnet != c.Subnet.Masked() {
 		return fmt.Errorf("subnet %s is not an IPv4 network address", c.Subnet)
@@ -67,6 +76,9 @@ func Run(ctx context.Context, c Config) error {
 	if c.Logf == nil {
 		c.Logf = func(string, ...any) {}
 	}
+	if c.Mode == Switch {
+		return runSwitch(ctx, c)
+	}
 	pool, err := NewPool(c.Subnet, c.LeaseFile, c.Logf)
 	if err != nil {
 		return err
@@ -76,7 +88,7 @@ func Run(ctx context.Context, c Config) error {
 	if err := subnetFree(c.Bridge, c.Subnet); err != nil {
 		return err
 	}
-	if err := ensureBridge(c.Bridge, pool.Gateway(), c.Subnet.Bits()); err != nil {
+	if err := ensureBridge(c.Bridge, netip.PrefixFrom(pool.Gateway(), c.Subnet.Bits())); err != nil {
 		return err
 	}
 	if c.Mode != Isolated {
@@ -127,6 +139,28 @@ func Run(ctx context.Context, c Config) error {
 		stopWatch()
 		return fmt.Errorf("dhcp on %s stopped: %w", c.Bridge, err)
 	}
+}
+
+func runSwitch(ctx context.Context, c Config) error {
+	if err := ensureBridge(c.Bridge, netip.Prefix{}); err != nil {
+		return err
+	}
+	if err := applyFirewall(c.Bridge, netip.Prefix{}, Switch, false); err != nil {
+		return err
+	}
+	c.Logf("network %s up: a switch, with no address of the host's", c.Bridge)
+	if err := notifyReady(); err != nil {
+		c.Logf("sd_notify: %v", err)
+	}
+	watch, watched := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(watched)
+		keepFirewall(watch, c.Bridge, netip.Prefix{}, Switch, false, c.Logf, func() {})
+	}()
+	<-ctx.Done()
+	close(watch)
+	<-watched
+	return Down(c.Bridge)
 }
 
 // Down removes a network's firewall rules and bridge.

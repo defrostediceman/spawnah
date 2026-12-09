@@ -240,3 +240,31 @@ func TestCredentialSchemaOnlyTouchesVMsWithCommands(t *testing.T) {
 		t.Error("a VM with a credential command lacks the credential schema in its hash")
 	}
 }
+
+// A switch has no subnet or gateway, and only a container's card on one is
+// marked, so cards on other networks keep their hashes.
+func TestSwitchResources(t *testing.T) {
+	rs := load(t, `project = "lab"
+[network.seg]
+mode = "switch"
+[network.lan]
+subnet = "10.9.0.0/24"
+[container.c]
+image = "x"
+networks = ["seg", "lan"]
+`)
+	seg := rs[1]
+	if seg.Name != "seg" || seg.Network.Subnet.IsValid() || seg.Network.Gateway.IsValid() || seg.Network.Mode != "switch" {
+		t.Fatalf("seg = %+v", seg.Network)
+	}
+	nics := rs[2].Container.NICs
+	if !nics[0].Switch || nics[1].Switch {
+		t.Errorf("nics = %+v", nics)
+	}
+	if rs[2].Container.Isolated {
+		t.Error("a container on a switch and a nat network counts as isolated")
+	}
+	if alone := load(t, "project = \"lab\"\n[network.seg]\nmode = \"switch\"\n[container.c]\nimage = \"x\"\nnetworks = [\"seg\"]\n"); !alone[1].Container.Isolated {
+		t.Error("a container only on a switch has a way out")
+	}
+}

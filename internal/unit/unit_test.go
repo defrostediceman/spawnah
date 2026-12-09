@@ -105,6 +105,31 @@ func TestNetworkUnit(t *testing.T) {
 	wantAll(t, "routed", render(r, o).Content, "--mode routed")
 }
 
+// A switch's daemon is given its bridge and nothing to serve, and a container
+// on it is given a link that waits for no address.
+func TestSwitchUnits(t *testing.T) {
+	c, err := config.Parse(`project = "lab"
+[network.seg]
+mode = "switch"
+[container.c]
+image = "x"
+command = ["/bin/sh"]
+networks = ["seg"]
+`, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs, o := resource.FromConfig(c), opts(t)
+	seg := rs[0]
+	got := render(seg, o).Content
+	wantAll(t, "switch", got, "ExecStart=/usr/local/bin/spawnah internal netd --bridge "+seg.Network.Bridge+" --mode switch\n")
+	if strings.Contains(got, "--subnet") || strings.Contains(got, "--leases") {
+		t.Errorf("switch unit:\n%s", got)
+	}
+	nic := rs[1].Container.NICs[0]
+	wantAll(t, "container", render(rs[1], o).Content, "--link kind=switch,tap="+nic.Tap+",bridge="+seg.Network.Bridge+",mac="+nic.MAC)
+}
+
 func TestVMUnit(t *testing.T) {
 	rs, o := resources(t), opts(t)
 	web := rs["vm.web"]
