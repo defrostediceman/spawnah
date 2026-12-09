@@ -304,14 +304,16 @@ release-commitlint commit:
 
 [group('release')]
 [positional-arguments]
-release-sign tag dir:
+release-sign tag dir provenance:
     #!/usr/bin/env bash
     set -euo pipefail
     # CI only: keyless, with the workflow's OIDC token
     tag=$1 dir=$(realpath "$2")
+    just release-check-tag "$tag"
+    cp -- "$3" "$dir/spawnah-$tag-provenance.sigstore.json"
     identity="https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$tag"
     cosign() {
-        podman run --rm --userns=keep-id -e ACTIONS_ID_TOKEN_REQUEST_URL -e ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+        podman run --rm --userns=keep-id --user "$(id -u):$(id -g)" -e ACTIONS_ID_TOKEN_REQUEST_URL -e ACTIONS_ID_TOKEN_REQUEST_TOKEN \
             -v "$dir:/release:z" -w /release {{ cosign_image }} "$@"
     }
     for f in spawnah-linux-amd64 spawnah-linux-arm64 SHA256SUMS; do
@@ -327,7 +329,8 @@ release-stash tag dir:
     #!/usr/bin/env bash
     set -euo pipefail
     tag=$1 dir=$(realpath "$2")
-    ref="ghcr.io/$GITHUB_REPOSITORY-release:$tag"
+    just release-check-tag "$tag"
+    ref="ghcr.io/${GITHUB_REPOSITORY,,}-release:$tag"
     work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
     printf 'FROM scratch\nCOPY . /release/\n' > "$work/Containerfile"
     podman build -q -f "$work/Containerfile" --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" -t "$ref" "$dir" >/dev/null
@@ -342,7 +345,8 @@ release-publish tag ref:
     set -euo pipefail
     # CI only: nothing of what was built runs here
     tag=$1 ref=$2
-    [[ "$ref" == "ghcr.io/$GITHUB_REPOSITORY-release@sha256:"* ]] || { echo "::error::unexpected ref $ref" >&2; exit 1; }
+    just release-check-tag "$tag"
+    [[ "$ref" =~ ^ghcr\.io/${GITHUB_REPOSITORY,,}-release@sha256:[0-9a-f]{64}$ ]] || { echo "::error::unexpected ref $ref" >&2; exit 1; }
     now=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
     [[ "$now" == "$GITHUB_SHA" ]] || { echo "::error::$tag now names $now, not the $GITHUB_SHA that was built" >&2; exit 1; }
     dir=$(mktemp -d); trap 'rm -rf "$dir"; podman rm -f release >/dev/null 2>&1 || true' EXIT
