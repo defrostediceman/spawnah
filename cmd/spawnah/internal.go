@@ -603,6 +603,9 @@ func internalCredRun(e env, fs *flag.FlagSet, args []string) error {
 	if *out == "" || fs.NArg() == 0 {
 		return fmt.Errorf("--out and a command are required")
 	}
+	if err := programOnlyRoot(fs.Arg(0)); err != nil {
+		return fmt.Errorf("%s: %w", fs.Arg(0), err)
+	}
 
 	token, err := runCredCommand(e, fs.Args(), *timeout, extra)
 	if err != nil {
