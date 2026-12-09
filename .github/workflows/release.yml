@@ -20,70 +20,37 @@ jobs:
       attestations: write
       contents: read
       id-token: write
+      packages: write
+    outputs:
+      ref: ${{ steps.stash.outputs.ref }}
+    env:
+      TAG: ${{ github.ref_name }}
     steps:
       - uses: defrostediceman/actions/checkout@20ec79442ed24b2cc11a0568f344b99fe631a7a1 # main
         with:
           fetch-depth: 0
       - uses: defrostediceman/actions/setup-just@20ec79442ed24b2cc11a0568f344b99fe631a7a1 # main
-      - name: Validate the signed SemVer tag
-        env:
+      - env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          just release-check-tag "$TAG"
-          tag_object=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq 'select(.object.type == "tag") | .object.sha')
-          [[ -n "$tag_object" ]] || { echo "::error::$TAG is not an annotated tag"; exit 1; }
-          tag=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_object")
-          jq -e --arg tag "$TAG" --arg commit "$GITHUB_SHA" \
-            '.tag == $tag and .object.type == "commit" and .object.sha == $commit and .verification.verified == true' \
-            <<<"$tag" >/dev/null || {
-              reason=$(jq -r '.verification.reason // "unknown"' <<<"$tag")
-              echo "::error::$TAG is not a GitHub-verified signed tag for $GITHUB_SHA ($reason)"
-              exit 1
-            }
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
-            || { echo "::error::$TAG is not on main"; exit 1; }
+        run: just release-verify-tag "$TAG"
       - run: just runner-podman
-      - name: Validate the release's commits
-        run: |
-          base=$(git describe --tags --abbrev=0 "$GITHUB_SHA^" 2>/dev/null \
-            || git rev-list --max-parents=0 "$GITHUB_SHA")
-          just commitlint "$base" "$GITHUB_SHA"
+      - run: just release-commitlint "$GITHUB_SHA"
       - run: just ci
       - run: just test-e2e
-      - env:
-          TAG: ${{ github.ref_name }}
-        run: just release-assets "$TAG" "$RUNNER_TEMP/release"
-      - name: Attest build provenance
-        id: attest
+      - run: just release-assets "$TAG" "$RUNNER_TEMP/release"
+      # GitHub's attestation store, which gh attestation verify and spawnah update read.
+      - id: attest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-checksums: ${{ runner.temp }}/release/SHA256SUMS
-      - name: Keep the provenance bundle with the release
-        env:
+      - env:
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
-          TAG: ${{ github.ref_name }}
         run: cp -- "$BUNDLE" "$RUNNER_TEMP/release/spawnah-$TAG-provenance.sigstore.json"
-      - name: Install Cosign
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4, Cosign v3.1.5
-      - name: Sign and verify the release assets with Sigstore
+      - run: just release-sign "$TAG" "$RUNNER_TEMP/release"
+      - id: stash
         env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          cd "$RUNNER_TEMP/release"
-          identity="https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$TAG"
-          for file in spawnah-linux-amd64 spawnah-linux-arm64 SHA256SUMS; do
-            cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"
-            cosign verify-blob --bundle "$file.sigstore.json" \
-              --certificate-identity "$identity" \
-              --certificate-oidc-issuer https://token.actions.githubusercontent.com "$file"
-          done
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release
-          path: ${{ runner.temp }}/release
-          if-no-files-found: error
-          retention-days: 7
+          GH_TOKEN: ${{ github.token }}
+        run: just release-stash "$TAG" "$RUNNER_TEMP/release"
 
   publish:
     name: Publish
@@ -92,22 +59,13 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      packages: read
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release
-          path: ${{ runner.temp }}/release
+      - uses: defrostediceman/actions/checkout@20ec79442ed24b2cc11a0568f344b99fe631a7a1 # main
+      - uses: defrostediceman/actions/setup-just@20ec79442ed24b2cc11a0568f344b99fe631a7a1 # main
+      - run: just runner-podman
       - env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-          DIR: ${{ runner.temp }}/release
-        run: |
-          now=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
-          [[ "$now" == "$GITHUB_SHA" ]] || { echo "::error::$TAG now names $now, not the $GITHUB_SHA that was built"; exit 1; }
-          cd "$DIR"
-          sha256sum -c SHA256SUMS
-          pre=()
-          [[ "$TAG" != *-* ]] || pre=(--prerelease)
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" \
-            --generate-notes "${pre[@]}" spawnah-linux-amd64 spawnah-linux-arm64 SHA256SUMS \
-            ./*.sigstore.json
+          REF: ${{ needs.build.outputs.ref }}
+        run: just release-publish "$TAG" "$REF"
