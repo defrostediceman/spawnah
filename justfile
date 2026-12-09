@@ -184,13 +184,23 @@ reproducible:
 
 [group('release')]
 [positional-arguments]
+release-check-tag tag:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tag=$1
+    core='(0|[1-9][0-9]*)'
+    pre='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+    [[ "$tag" =~ ^v$core\.$core\.$core(-$pre(\.$pre)*)?$ ]] \
+        || { echo "tag '$tag' is not vMAJOR.MINOR.PATCH with an optional SemVer prerelease" >&2; exit 1; }
+
+[group('release')]
+[positional-arguments]
 release-assets tag out=(dist / "release"):
     #!/usr/bin/env bash
     set -euo pipefail
     # the tag is an argument, never script text: a tag may hold "$("
     tag=$1 out=$2
-    [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]] \
-        || { echo "tag '$tag' is not vMAJOR.MINOR.PATCH, with an optional -prerelease" >&2; exit 1; }
+    just release-check-tag "$tag"
     if [[ -e "$out" ]] && [[ -n "$(ls -A "$out")" ]]; then echo "$out is not empty; give a new or empty directory" >&2; exit 1; fi
     RELEASE_TAG="$tag" just build "$out"
     just static-check "$out"

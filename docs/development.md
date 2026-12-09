@@ -18,13 +18,40 @@ pull requests for that last step. A PR opened that way shows no checks of its
 own, since GitHub starts none for it: they ran in the workflow, before it was
 opened. Closing and reopening it runs them on the PR itself.
 
-A release is made by pushing a tag `vMAJOR.MINOR.PATCH`, with an optional
-prerelease part such as `v0.1.0-rc.1`, on a commit that is on `main`. A
-workflow runs `just ci` and the end to end test, builds both binaries with
-`just release-assets TAG`, stamped with the tag, and publishes them with
-their sums as a GitHub release; a tag with a prerelease part makes a
-prerelease. `just release-assets TAG DIR` builds the same files locally, into
-a directory that is new or empty.
+A release is made from a signed annotated tag `vMAJOR.MINOR.PATCH`, with an
+optional SemVer prerelease part such as `v0.1.0-rc.1`, on a commit that is on
+`main`. The signing key must be registered with GitHub so that GitHub marks the
+tag verified:
+
+```bash
+git tag -s v0.1.0 -m v0.1.0
+git push origin v0.1.0
+```
+
+The workflow checks the tag and its signature, runs `just ci` and the end to
+end test, and runs Commitlint over every commit since the previous release.
+Conventional `fix` commits call for a patch release, `feat` for a minor release,
+and a `!` or `BREAKING CHANGE` for a major release. The chosen tag remains an
+explicit maintainer decision. Both binaries are stamped with that SemVer tag
+and commit SHA. The workflow publishes the binaries and `SHA256SUMS`, a GitHub
+build-provenance attestation, and keyless Sigstore bundles. A tag with a
+prerelease part makes a prerelease. `just release-assets TAG DIR` builds the
+same files locally, into a directory that is new or empty.
+
+After downloading a release, check its sums, GitHub provenance and public
+Sigstore signature (replace the version in both places):
+
+```bash
+sha256sum -c SHA256SUMS
+gh attestation verify spawnah-linux-amd64 -R defrostediceman/spawnah
+cosign verify-blob spawnah-linux-amd64 \
+  --bundle spawnah-linux-amd64.sigstore.json \
+  --certificate-identity https://github.com/defrostediceman/spawnah/.github/workflows/release.yml@refs/tags/v0.1.0 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The GitHub and Sigstore signers use short-lived workflow OIDC identities; no
+long-lived release-signing secret is stored in the repository.
 
 ## Layout
 
