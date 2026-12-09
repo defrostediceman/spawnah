@@ -4,7 +4,7 @@ set ignore-comments
 root := justfile_directory()
 dist := root / "dist"
 
-_pin := 'sed -nE "s/^FROM (.+) AS $2$/\1/p" "$1"'
+_pin := 'v=$(sed -nE "s/^FROM[[:space:]]+(\S+)[[:space:]]+AS[[:space:]]+$2[[:space:]]*\r?$/\1/Ip" "$1"); [ -n "$v" ] && [ "$(printf "%s\n" "$v" | wc -l)" -eq 1 ] || { echo "$1: need exactly one FROM ... AS $2" >&2; exit 1; }; printf %s "$v"'
 go_image := shell(_pin, root / "tools/Dockerfile", "go")
 commitlint_image := shell(_pin, root / "tools/Dockerfile", "commitlint")
 go_volume := "spawnah-go"
