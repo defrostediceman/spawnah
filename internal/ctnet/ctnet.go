@@ -35,6 +35,8 @@ const (
 	// KindNetwork is a veth on one of the spec's networks, addressed by
 	// its DHCP server.
 	KindNetwork = "network"
+	// KindSwitch is a veth on a switch network, which gives out no address.
+	KindSwitch = "switch"
 	// KindBridge is a veth on a bridge of the host's.
 	KindBridge = "bridge"
 	// KindMacvlan and KindIpvlan are made on a NIC of the host's, Parent.
@@ -103,6 +105,8 @@ func ParseLink(s string) (Link, error) {
 	switch l.Kind {
 	case KindNetwork:
 		missing = l.Tap == "" || l.Bridge == "" || l.MAC == ""
+	case KindSwitch:
+		missing = l.Tap == "" || l.Bridge == "" || l.MAC == "" || l.IP.IsValid()
 	case KindBridge:
 		missing = l.Tap == "" || l.Bridge == "" || l.MAC == "" || !l.Address.IsValid()
 	case KindMacvlan:
@@ -237,7 +241,7 @@ func addLink(ctx context.Context, h *netlink.Handle, ns netns.NsHandle, i int, l
 		}
 	}
 	switch l.Kind {
-	case KindNetwork, KindBridge:
+	case KindNetwork, KindSwitch, KindBridge:
 		veth := &netlink.Veth{
 			LinkAttrs: netlink.LinkAttrs{Name: l.Tap},
 			PeerName:  l.Name(i), PeerHardwareAddr: mac, PeerNamespace: netlink.NsFd(int(ns)),
@@ -363,6 +367,10 @@ func waitLink(ctx context.Context, name, typ string) error {
 }
 
 func configure(ctx context.Context, h *netlink.Handle, ns netns.NsHandle, i int, l Link, logf func(string, ...any)) error {
+	if l.Kind == KindSwitch {
+		logf("%s: on switch %s, with no address", l.Name(i), l.Bridge)
+		return nil
+	}
 	if l.Kind != KindNetwork {
 		return configureFixed(h, i, l, logf)
 	}

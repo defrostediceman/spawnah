@@ -9,6 +9,7 @@ func TestParseLink(t *testing.T) {
 	for _, s := range []string{
 		"kind=network,tap=vt-1,bridge=sp-1,mac=02:00:00:00:00:01",
 		"kind=network,tap=vt-1,bridge=sp-1,mac=02:00:00:00:00:01,ip=10.0.0.5",
+		"kind=switch,tap=vt-1,bridge=sp-1,mac=02:00:00:00:00:01",
 		"kind=bridge,tap=vt-2,bridge=br0,mac=02:00:00:00:00:02,address=192.168.1.5/24,gateway=192.168.1.1",
 		"kind=macvlan,parent=eno1,mac=02:00:00:00:00:03,address=192.168.1.6/24",
 		"kind=ipvlan,parent=eno1,address=192.168.1.7/24",
@@ -25,6 +26,7 @@ func TestParseLink(t *testing.T) {
 		"kind=network,tap=vt-1,bridge=sp-1,mac=nomac",
 		"kind=network,tap=vt-1,bridge=sp-1,mac=02:00:00:00:00:01,ip=x",
 		"kind=bridge,tap=vt-2,bridge=br0,mac=02:00:00:00:00:02",
+		"kind=switch,tap=vt-1,bridge=sp-1,mac=02:00:00:00:00:01,ip=10.0.0.5",
 		"kind=ipvlan,parent=eno1",
 		"kind=tunnel,parent=eno1,address=10.0.0.1/24",
 		"kind=ipvlan,parent=eno1,address=10.0.0.1/24,colour=red",

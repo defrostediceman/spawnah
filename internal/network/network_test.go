@@ -522,11 +522,16 @@ func TestConfigValidate(t *testing.T) {
 	if err := good.validate(); err != nil {
 		t.Error(err)
 	}
+	if err := (Config{Bridge: "sp-x", Mode: Switch}).validate(); err != nil {
+		t.Errorf("a switch: %v", err)
+	}
 	for _, c := range []Config{
 		{Subnet: good.Subnet},
 		{Bridge: "sp-x"},
 		{Bridge: "sp-x", Subnet: netip.MustParsePrefix("10.0.0.5/24")},
 		{Bridge: "sp-x", Subnet: netip.MustParsePrefix("fd00::/64")},
+		{Bridge: "sp-x", Mode: Switch, Subnet: good.Subnet},
+		{Bridge: "sp-x", Mode: Switch, IsolateGuests: true},
 	} {
 		if err := c.validate(); err == nil {
 			t.Errorf("%+v accepted", c)
@@ -603,6 +608,26 @@ func TestWantChainsCountsTheApartRule(t *testing.T) {
 		plain, apart := wantChains(mode, false), wantChains(mode, true)
 		if apart["forward"].rules != plain["forward"].rules+1 {
 			t.Errorf("%v: forward has %d rules apart, %d not", mode, apart["forward"].rules, plain["forward"].rules)
+		}
+	}
+}
+
+// Nothing from a switch reaches the host or leaves the bridge, and nothing
+// reaches it from elsewhere.
+func TestSwitchFirewall(t *testing.T) {
+	chains := planFirewall("sp-x", netip.Prefix{}, Switch, false)
+	want := wantChains(Switch, false)
+	if len(chains) != len(want) {
+		t.Fatalf("%d chains, want %d", len(chains), len(want))
+	}
+	for _, ch := range chains {
+		if w, ok := want[ch.name]; !ok || len(ch.rules) != w.rules {
+			t.Errorf("chain %s: %d rules, want %+v", ch.name, len(ch.rules), w)
+		}
+		for _, r := range ch.rules {
+			if v, ok := r[len(r)-1].(*expr.Verdict); !ok || v.Kind != expr.VerdictDrop {
+				t.Errorf("chain %s: a rule that is not a drop: %s", ch.name, exprText(r))
+			}
 		}
 	}
 }

@@ -166,6 +166,8 @@ type NIC struct {
 	// IP is omitempty so that cards with none keep their VM's hash.
 	IP  string `json:"ip,omitempty"`
 	Tap string `json:"tap"`
+	// Switch is a card on a network that gives out no addresses.
+	Switch bool `json:"switch,omitempty"`
 }
 
 // ExtraTap is a stable host interface name, within 15 characters, for a VM's

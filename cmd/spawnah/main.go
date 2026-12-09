@@ -1153,6 +1153,8 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 		switch {
 		case row.Subnet != "":
 			addr = row.Subnet
+		case row.Bridge != "":
+			addr = "switch " + row.Bridge
 		case row.Address != "":
 			addr = row.Address
 		case row.awaited:
@@ -1249,7 +1251,10 @@ func (e env) statusRows(ctx context.Context, cfg *config.Config) []statusRow {
 		row.State = st
 		switch {
 		case r.Kind == resource.KindNetwork:
-			row.Subnet = r.Network.Subnet.String()
+			row.Bridge = r.Network.Bridge
+			if r.Network.Subnet.IsValid() {
+				row.Subnet = r.Network.Subnet.String()
+			}
 		case r.Kind == resource.KindContainer && len(r.Container.NICs) == 0:
 			if hl := r.Container.HostLink; hl != nil {
 				row.Address, _, _ = strings.Cut(hl.Address, "/")
@@ -1260,6 +1265,8 @@ func (e env) statusRows(ctx context.Context, cfg *config.Config) []statusRow {
 			if st == "active" {
 				row.Address = leasedAddress(r.Project, nic.Network, nic.MAC)
 			}
+		case st == "active" && r.VM.Network != "" && cfg.Networks[r.VM.Network].Mode == config.ModeSwitch:
+			row.MAC = installed[r.Name]
 		case st == "active" && r.VM.Network != "":
 			row.MAC = installed[r.Name]
 			row.Address = leasedAddress(r.Project, r.VM.Network, installed[r.Name])
@@ -1291,6 +1298,7 @@ type statusRow struct {
 	Address  string   `json:"address,omitempty"`
 	MAC      string   `json:"mac,omitempty"`
 	Subnet   string   `json:"subnet,omitempty"`
+	Bridge   string   `json:"bridge,omitempty"`
 	Notes    []string `json:"notes,omitempty"`
 	awaited  bool
 }

@@ -187,6 +187,27 @@ func TestStatus(t *testing.T) {
 	}
 }
 
+// A switch shows its bridge, and a VM on one its MAC: there is no lease to
+// wait for.
+func TestStatusOfASwitch(t *testing.T) {
+	f := newFixture(t)
+	f.writeSpec("project = \"lab\"\n[network.seg]\nmode = \"switch\"\n[vm.r]\nimage = \"x\"\nnetworks = [\"seg\"]\nmac = \"02:00:00:00:00:07\"\n")
+	f.install()
+	f.out.Reset()
+	if code := run(f.env, []string{"status", "--json", "-f", f.specPath}); code != exitOK {
+		t.Fatalf("code %d\n%s", code, f.out)
+	}
+	out := f.out.String()
+	if !strings.Contains(out, `"bridge": "`+resource.BridgeName("lab", "seg")+`"`) || strings.Contains(out, `"subnet"`) {
+		t.Errorf("json:\n%s", out)
+	}
+	f.out.Reset()
+	run(f.env, []string{"status", "-f", f.specPath})
+	if out := f.out.String(); !strings.Contains(out, "switch "+resource.BridgeName("lab", "seg")) || strings.Contains(out, "no lease yet") {
+		t.Errorf("table:\n%s", out)
+	}
+}
+
 func TestChangingCommandsNeedRoot(t *testing.T) {
 	f := newFixture(t)
 	for _, cmd := range []string{"up", "refresh", "down", "destroy", "console"} {

@@ -13,6 +13,12 @@ spawnah serves DHCP on a packet socket, so a host firewall cannot block it.
 - On an `isolated` network guests reach each other and get addresses, and
   nothing else: not the outside, and not the host. The host can still open
   connections to them, so SSH from the host works.
+- A `switch` is a bridge and nothing else: no subnet, no address of the
+  host's, no DHCP and no guard. Guests use whatever addresses they are
+  given, so two switches may carry the same subnet, and a guest may route or
+  forward for others. Nothing on a switch reaches the host or leaves it. Its
+  cards take a `mac` but no `ip`, and `status` shows its bridge, for a
+  capture tool.
 - Guests on one network can reach each other, unless `isolate_guests` is
   set (below), and each is held to its own addresses. At a VM's port these are dropped: a frame from another MAC than
   its unit gave it; an IPv4 or ARP packet from an address the network has

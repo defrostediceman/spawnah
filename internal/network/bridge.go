@@ -34,7 +34,9 @@ func bridgeMAC(name string) net.HardwareAddr {
 	return mac
 }
 
-func ensureBridge(name string, gateway netip.Addr, bits int) error {
+// ensureBridge makes the bridge, with addr as the host's address on it; with
+// none, the host has no address there and answers no ARP on it.
+func ensureBridge(name string, addr netip.Prefix) error {
 	link, err := netlink.LinkByName(name)
 	switch {
 	case isNotFound(err):
@@ -66,12 +68,30 @@ func ensureBridge(name string, gateway netip.Addr, bits int) error {
 		return fmt.Errorf("bridge %s: turning off learning from link-local frames: %w", name, err)
 	}
 
-	addr, err := netlink.ParseAddr(fmt.Sprintf("%s/%d", gateway, bits))
-	if err != nil {
-		return err
-	}
-	if err := netlink.AddrReplace(link, addr); err != nil {
-		return fmt.Errorf("addressing bridge %s: %w", name, err)
+	if addr.IsValid() {
+		a, err := netlink.ParseAddr(addr.String())
+		if err != nil {
+			return err
+		}
+		if err := netlink.AddrReplace(link, a); err != nil {
+			return fmt.Errorf("addressing bridge %s: %w", name, err)
+		}
+	} else {
+		// The host answers ARP for its other addresses on any interface
+		// unless told not to.
+		quiet := fmt.Sprintf("/proc/sys/net/ipv4/conf/%s/arp_ignore", name)
+		if err := os.WriteFile(quiet, []byte("8\n"), 0o600); err != nil {
+			return fmt.Errorf("bridge %s: turning off ARP replies: %w", name, err)
+		}
+		addrs, err := netlink.AddrList(link, netlink.FAMILY_V4)
+		if err != nil {
+			return err
+		}
+		for _, a := range addrs {
+			if err := netlink.AddrDel(link, &a); err != nil {
+				return fmt.Errorf("bridge %s: removing %s: %w", name, a.IPNet, err)
+			}
+		}
 	}
 	if err := netlink.LinkSetUp(link); err != nil {
 		return fmt.Errorf("bringing up bridge %s: %w", name, err)
