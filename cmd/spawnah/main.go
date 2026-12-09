@@ -1434,17 +1434,12 @@ func (e env) decryptAuthFile(ctx context.Context, path string) (plain string, cl
 	if e.run == nil || e.tmpDir == "" {
 		return "", nil, errors.New("nothing to decrypt it with")
 	}
-	stale, _ := filepath.Glob(filepath.Join(e.tmpDir, "spawnah-auth-*"))
-	for _, old := range stale {
-		if info, err := os.Stat(old); err == nil && time.Since(info.ModTime()) > time.Hour {
-			_ = os.Remove(old)
-		}
-	}
+	sweepAuthFiles(e.tmpDir)
 	data, err := e.run(ctx, "systemd-creds", "decrypt", "--no-ask-password", "--name=", path, "-")
 	if err != nil {
 		return "", nil, err
 	}
-	f, err := os.CreateTemp(e.tmpDir, "spawnah-auth-")
+	f, err := os.CreateTemp(e.tmpDir, fmt.Sprintf("spawnah-auth-pid-%d-", os.Getpid()))
 	if err != nil {
 		return "", nil, err
 	}
@@ -1458,4 +1453,32 @@ func (e env) decryptAuthFile(ctx context.Context, path string) (plain string, cl
 		return "", nil, err
 	}
 	return f.Name(), cleanup, nil
+}
+
+// sweepAuthFiles removes a decrypted login left behind by a spawnah that is
+// gone. One whose process is still running is left, and so is a file from an
+// older spawnah, which has no process in its name, until it is an hour old.
+func sweepAuthFiles(dir string) {
+	stale, _ := filepath.Glob(filepath.Join(dir, "spawnah-auth-*"))
+	for _, old := range stale {
+		if authFileInUse(old) {
+			continue
+		}
+		_ = os.Remove(old)
+	}
+}
+
+func authFileInUse(path string) bool {
+	rest, ok := strings.CutPrefix(filepath.Base(path), "spawnah-auth-pid-")
+	if !ok {
+		info, err := os.Stat(path)
+		return err == nil && time.Since(info.ModTime()) <= time.Hour
+	}
+	pidText, _, _ := strings.Cut(rest, "-")
+	pid, err := strconv.Atoi(pidText)
+	if err != nil || pid <= 0 {
+		return false
+	}
+	err = syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
 }
