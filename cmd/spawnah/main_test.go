@@ -1468,3 +1468,36 @@ func TestBuiltHereFromTheCache(t *testing.T) {
 		}
 	}
 }
+
+func TestSweepAuthFiles(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("secret"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	live := write(fmt.Sprintf("spawnah-auth-pid-%d-live", os.Getpid()))
+	dead := write("spawnah-auth-pid-2147483646-dead")
+	recent := write("spawnah-auth-old")
+	aged := write("spawnah-auth-aged")
+	past := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(aged, past, past); err != nil {
+		t.Fatal(err)
+	}
+	sweepAuthFiles(dir)
+	if _, err := os.Stat(live); err != nil {
+		t.Error("removed a file this process still has")
+	}
+	if _, err := os.Stat(dead); !os.IsNotExist(err) {
+		t.Errorf("dead process: %v", err)
+	}
+	if _, err := os.Stat(recent); err != nil {
+		t.Error("removed a recent file with no process in its name")
+	}
+	if _, err := os.Stat(aged); !os.IsNotExist(err) {
+		t.Errorf("aged file: %v", err)
+	}
+}
