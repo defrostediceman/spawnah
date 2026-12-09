@@ -21,10 +21,11 @@ func containerService(r resource.Resource, o Options) string {
 		"--directory=" + run.Root, "--volatile=overlay", "--private-users=pick", "--private-users-ownership=map",
 		"--as-pid2", "--kill-signal=SIGRTMIN+3"}
 	// The host's stub resolver is unreachable from a container's own networks,
-	// so it gets the upstream servers. The netns goes at every stop, whatever
-	// the unit now says.
-	netPre, netPost := "", "ExecStopPost="+quoteArgs(o.Bin, "internal", "ct-net-down", "--netns", ct.Netns())+"\n"
+	// so it gets the upstream servers. Only a container that has a namespace
+	// of its own has one taken away at the stop.
+	netPre, netPost := "", ""
 	if ct.OwnNetwork() {
+		netPost = "ExecStopPost=" + quoteArgs(o.Bin, "internal", "ct-net-down", "--netns", ct.Netns()) + "\n"
 		netArgs := []string{"--netns", ct.Netns()}
 		for i, n := range ct.NICs {
 			link := ctnet.Link{Kind: ctnet.KindNetwork, Tap: n.Tap, MAC: n.MAC, Bridge: n.Bridge}
