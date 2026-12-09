@@ -9,6 +9,8 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/insomniacslk/dhcp/dhcpv4"
 	"github.com/insomniacslk/dhcp/dhcpv4/nclient4"
@@ -25,6 +27,9 @@ type dhcpServer struct {
 	dns    []net.IP
 	logf   func(format string, args ...any)
 	busy   chan struct{}
+	// busyLog is the last Unix second an overload was logged. A guest must
+	// not be able to turn dropped requests into unbounded journal traffic.
+	busyLog atomic.Int64
 	// granted, when set, is called once a client has been given an address
 	// and before it is told so.
 	granted func()
@@ -102,6 +107,10 @@ func (s *dhcpServer) handle(conn net.PacketConn, _ net.Addr, req *dhcpv4.DHCPv4)
 	case s.busy <- struct{}{}:
 		defer func() { <-s.busy }()
 	default:
+		now, last := time.Now().Unix(), s.busyLog.Load()
+		if now-last >= int64(time.Minute/time.Second) && s.busyLog.CompareAndSwap(last, now) {
+			s.logf("dhcp: dropped a request from %s: %d already in progress", req.ClientHWAddr, cap(s.busy))
+		}
 		return
 	}
 	resp := s.reply(req)
