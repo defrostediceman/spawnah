@@ -4,11 +4,11 @@ set ignore-comments
 root := justfile_directory()
 dist := root / "dist"
 
-go_image := "docker.io/library/golang:1.27.4-trixie@sha256:430985542100b871e108ccc00e8dcc5eef08ca14ee5825e98ebf563d8ffec4ee"
+_pin := 'sed -nE "s/^FROM (.+) AS $2$/\1/p" "$1"'
+go_image := shell(_pin, root / "tools/Dockerfile", "go")
+commitlint_image := shell(_pin, root / "tools/Dockerfile", "commitlint")
 go_volume := "spawnah-go"
-golangci_lint := "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0"
-govulncheck := "golang.org/x/vuln/cmd/govulncheck@v1.10.0"
-commitlint_image := "docker.io/commitlint/commitlint:21.2.3@sha256:33f225c84111a38ebac0c81fa21c488a79709b8a8e04056dfaaf4f80ef20be25"
+tool := "go tool -modfile=tools/go.mod"
 
 _lib := '''
 version() {
@@ -48,7 +48,7 @@ go *args:
 
 [group('dev')]
 fmt:
-    just go go run {{ golangci_lint }} fmt ./...
+    just go {{ tool }} golangci-lint fmt ./...
 
 [group('dev')]
 [positional-arguments]
@@ -148,6 +148,7 @@ check: mod fmt-check vet lint licence-check vuln test test-race
 mod:
     just go go mod tidy -diff
     just go go mod verify
+    just go sh -c 'cd tools && go mod tidy -diff && go mod verify'
 
 [group('ci')]
 test:
@@ -172,7 +173,7 @@ vet:
 
 [group('ci')]
 lint:
-    just go go run {{ golangci_lint }} run ./...
+    just go {{ tool }} golangci-lint run ./...
 
 [group('ci')]
 fmt-check:
@@ -195,7 +196,7 @@ licence-check:
 
 [group('ci')]
 vuln:
-    just go go run {{ govulncheck }} ./...
+    just go {{ tool }} govulncheck ./...
 
 [group('ci')]
 commitlint from to="HEAD":
@@ -283,98 +284,3 @@ runner-podman:
     mkdir -p ~/.config/containers
     printf '[engine]\ncgroup_manager="cgroupfs"\nevents_logger="file"\n' > ~/.config/containers/containers.conf
     podman --version
-
-[group('deps')]
-deps-bump-go:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    latest() { just go env GOTOOLCHAIN=auto go list -m -f '{{{{.Version}}' "$1@latest"; }
-    v=$(latest go)
-    [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "unexpected Go version '$v'" >&2; exit 1; }
-    ref="docker.io/library/golang:$v-trixie"
-    digest="sha256:$(skopeo inspect --raw "docker://$ref" | sha256sum | cut -d' ' -f1)"
-    pin() { # variable value
-        sed -i -E "s|^$1 := \".*\"$|$1 := \"$2\"|" justfile
-        grep -qxF "$1 := \"$2\"" justfile || { echo "failed to pin $1" >&2; exit 1; }
-    }
-    pin go_image "$ref@$digest"
-    just go go mod edit -go="$v"
-    just go go get -u ./...
-    just go go mod tidy
-    # one lookup per line, so a failed one fails the recipe
-    lint=$(latest github.com/golangci/golangci-lint/v2)
-    vuln=$(latest golang.org/x/vuln)
-    sem='^v[0-9]+\.[0-9]+\.[0-9]+$'
-    [[ "$lint" =~ $sem && "$vuln" =~ $sem ]] || { echo "unexpected tool versions '$lint' '$vuln'" >&2; exit 1; }
-    pin golangci_lint "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$lint"
-    pin govulncheck "golang.org/x/vuln/cmd/govulncheck@$vuln"
-    git diff --stat -- justfile go.mod go.sum
-
-[group('deps')]
-deps-check:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    # the PR job holds a write token: only deps-bump-go's pins may change
-    export LC_ALL=C
-    bad() { echo "::error::$1" >&2; exit 1; }
-    for f in justfile go.mod go.sum; do [[ -f "$f" && ! -L "$f" ]] || bad "$f is not a regular file"; done
-    ! git status --porcelain | grep -vE '^ M (justfile|go\.mod|go\.sum)$' || bad "more than justfile, go.mod & go.sum changed"
-    [[ -z "$(git diff --summary)" ]] || bad "a file mode or type changed"
-    [[ -z "$(git diff --numstat | grep '^-' || true)" ]] || bad "a file is no longer text"
-    v=$(sed -n 's/^go //p' go.mod)
-    [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || bad "unexpected go line '$v'"
-    for p in go_image golangci_lint govulncheck; do
-        [[ "$(grep -ac "^$p := " justfile)" == 1 ]] || bad "$p must be pinned exactly once"
-    done
-    grep -qxE "go_image := \"docker\.io/library/golang:${v//./\\.}-trixie@sha256:[0-9a-f]{64}\"" justfile \
-        || bad "go_image is not golang:$v-trixie pinned by digest"
-    ver() { sed -nE "$2" | head -1; }
-    for e in 's/^go ([0-9.]+)$/\1/p go.mod' 's/^golangci_lint := ".*@v([0-9.]+)"$/\1/p justfile' 's/^govulncheck := ".*@v([0-9.]+)"$/\1/p justfile'; do
-        f=${e##* } x=${e% *}
-        was=$(git show "HEAD:$f" | ver - "$x") now=$(ver - "$x" < "$f")
-        [[ -n "$now" ]] || bad "$f: a pin no longer parses"
-        [[ "$(printf '%s\n' "$was" "$now" | sort -V | tail -1)" == "$now" ]] || bad "$f goes back from $was to $now"
-    done
-    only() { # file regex: every added or removed line must match
-        local out
-        out=$(git diff --text -U0 -- "$1" | tail -n +5 | grep -av '^@@ ' | grep -avE "^[-+]($2)\$" || true)
-        [[ -z "$out" ]] || bad "$1 changes more than deps-bump-go would: $out"
-    }
-    sem='v[0-9]+\.[0-9]+\.[0-9]+'
-    only justfile "go_image := \"docker\.io/library/golang:[0-9.]+-trixie@sha256:[0-9a-f]{64}\"|golangci_lint := \"github\.com/golangci/golangci-lint/v2/cmd/golangci-lint@$sem\"|govulncheck := \"golang\.org/x/vuln/cmd/govulncheck@$sem\""
-    mod='[A-Za-z0-9._~/-]+ v[0-9A-Za-z.+-]+'
-    only go.mod "|go [0-9]+\.[0-9]+\.[0-9]+|(require )?	?$mod( // indirect)?|require \(|\)"
-    only go.sum "$mod(/go\.mod)? h1:[A-Za-z0-9+/]+=*"
-    echo "only the deps-bump-go pins changed (go $v)"
-
-[group('deps')]
-[positional-arguments]
-open-deps-pr branch title +paths:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    # never over a human's commit on BRANCH
-    branch=$1 title=$2; shift 2
-    if git diff --quiet -- "$@"; then echo "no changes in $*"; exit 0; fi
-    bot="41898282+github-actions[bot]@users.noreply.github.com"
-    git config user.name "github-actions[bot]"
-    git config user.email "$bot"
-    rc=0; git ls-remote --exit-code --heads origin "$branch" >/dev/null || rc=$?
-    if ((rc == 0)); then
-        git fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch"
-        who=$(git log --format='%ae%n%ce' "HEAD..origin/$branch")
-        if [[ -n "$who" ]] && grep -qvxF -- "$bot" <<<"$who"; then
-            echo "::warning::$branch has commits not by the bot; leaving it alone"; exit 0
-        fi
-    elif ((rc != 2)); then
-        echo "::error::could not list origin's $branch (git ls-remote exit $rc)"; exit 1
-    fi
-    git checkout -B "$branch"
-    git add -- "$@"
-    git commit -q -m "$title"
-    git push -q --force-with-lease origin "$branch"
-    if gh pr view "$branch" --json state -q .state 2>/dev/null | grep -qx OPEN; then
-        gh pr edit "$branch" -t "$title" >/dev/null
-        echo "updated the open PR for $branch"
-    else
-        gh pr create --head "$branch" -t "$title" -b ""
-    fi
