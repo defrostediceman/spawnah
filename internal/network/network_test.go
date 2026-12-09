@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/nftables/expr"
 	"github.com/insomniacslk/dhcp/dhcpv4"
 )
 
@@ -434,6 +435,20 @@ func TestGuardRules(t *testing.T) {
 
 // What firewallIntact expects follows what applyFirewall makes, with and
 // without the guests kept apart.
+func TestExprTextSeesAChangedVerdict(t *testing.T) {
+	plan := planFirewall("sp-x", netip.MustParsePrefix("10.9.0.0/24"), Isolated, false)
+	text := exprText(plan[0].rules[0])
+	changed := append([]expr.Any{}, plan[0].rules[0]...)
+	changed[len(changed)-1] = &expr.Verdict{Kind: expr.VerdictAccept}
+	if exprText(changed) == text {
+		t.Fatal("an accept looks like the rule it replaced")
+	}
+	mac := net.HardwareAddr{2, 0, 0, 0, 0, 1}
+	if n := len(guestRules(guardRule{port: "vt-a", mac: mac})); n != rulesPerGuest {
+		t.Fatalf("%d rules for a guest, want %d", n, rulesPerGuest)
+	}
+}
+
 func TestWantChainsCountsTheApartRule(t *testing.T) {
 	for _, mode := range []Mode{NAT, Routed, Isolated} {
 		plain, apart := wantChains(mode, false), wantChains(mode, true)

@@ -90,7 +90,7 @@ func (g *guard) sync(check bool) {
 	want := describeGuard(rules)
 	// On the DHCP server's way to an answer only what is wanted is looked
 	// at: whether the kernel still has it is the once-a-second loop's to see.
-	if want == g.applied && (!check || guardIntact(g.bridge, len(rules), g.apart)) {
+	if want == g.applied && (!check || guardIntact(g.bridge, rules, g.apart)) {
 		return
 	}
 	if err := applyGuard(g.bridge, rules, g.apart); err != nil {
@@ -163,6 +163,27 @@ func applyGuard(bridge string, rules []guardRule, apart bool) error {
 		Name: guardChain, Table: t, Type: nftables.ChainTypeFilter,
 		Hooknum: nftables.ChainHookPrerouting, Priority: nftables.ChainPriorityFilter,
 	})
+	var want [][]expr.Any
+	for _, r := range rules {
+		want = append(want, guestRules(r)...)
+	}
+	for _, exprs := range want {
+		c.AddRule(&nftables.Rule{Table: t, Chain: chain, Exprs: exprs})
+	}
+	if apart {
+		between := c.AddChain(&nftables.Chain{
+			Name: apartChain, Table: t, Type: nftables.ChainTypeFilter,
+			Hooknum: nftables.ChainHookForward, Priority: nftables.ChainPriorityFilter,
+		})
+		c.AddRule(&nftables.Rule{Table: t, Chain: between, Exprs: apartRule(bridge)})
+	}
+	if err := c.Flush(); err != nil {
+		return fmt.Errorf("nftables bridge table %s: %w", t.Name, err)
+	}
+	return nil
+}
+
+func guestRules(r guardRule) [][]expr.Any {
 	drop := []expr.Any{&expr.Verdict{Kind: expr.VerdictDrop}}
 	field := func(base expr.PayloadBase, offset, length uint32, op expr.CmpOp, value []byte) []expr.Any {
 		return []expr.Any{
@@ -195,47 +216,41 @@ func applyGuard(bridge string, rules []guardRule, apart bool) error {
 		}
 		return out
 	}
-	for _, r := range rules {
-		from := matchIf(expr.MetaKeyIIFNAME, expr.CmpOpEq, r.port)
-		add := func(parts ...[]expr.Any) {
-			c.AddRule(&nftables.Rule{Table: t, Chain: chain, Exprs: rule(append([][]expr.Any{from}, parts...)...)})
-		}
-		add(field(link, 6, 6, expr.CmpOpNeq, r.mac), drop)
-		add(etherType(protoVLAN), drop)
-		add(etherType(protoQinQ), drop)
-		add(proto(protoARP), field(network, 8, 6, expr.CmpOpNeq, r.mac), drop)
-		add(proto(protoARP), notOneOf(14, r.ips), drop)
-		add(proto(protoIPv4), notOneOf(12, r.ips), drop)
-		add(proto(protoIPv4), field(network, 12, 4, expr.CmpOpEq, []byte{0, 0, 0, 0}), field(network, 9, 1, expr.CmpOpNeq, protoUDP), drop)
-		add(udp, field(transport, 0, 2, expr.CmpOpEq, portBOOTPS), drop)
-		add(udp, field(transport, 2, 2, expr.CmpOpEq, portBOOTPS), field(transport, 36, 6, expr.CmpOpNeq, r.mac), drop)
+	from := matchIf(expr.MetaKeyIIFNAME, expr.CmpOpEq, r.port)
+	var out [][]expr.Any
+	add := func(parts ...[]expr.Any) {
+		out = append(out, rule(append([][]expr.Any{from}, parts...)...))
 	}
-	if apart {
-		between := c.AddChain(&nftables.Chain{
-			Name: apartChain, Table: t, Type: nftables.ChainTypeFilter,
-			Hooknum: nftables.ChainHookForward, Priority: nftables.ChainPriorityFilter,
-		})
-		// vmspawn names every VM's tap "vt-" and the machine's name, and
-		// spawnah a VM's further cards' taps "vt-" and a sum.
-		tap := func(key expr.MetaKey) []expr.Any {
-			return []expr.Any{
-				&expr.Meta{Key: key, Register: 1},
-				&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte(tapPrefix)},
-			}
-		}
-		c.AddRule(&nftables.Rule{Table: t, Chain: between, Exprs: rule(
-			matchIf(expr.MetaKeyBRIIIFNAME, expr.CmpOpEq, bridge),
-			tap(expr.MetaKeyIIFNAME), tap(expr.MetaKeyOIFNAME), drop)})
-	}
-	if err := c.Flush(); err != nil {
-		return fmt.Errorf("nftables bridge table %s: %w", t.Name, err)
-	}
-	return nil
+	add(field(link, 6, 6, expr.CmpOpNeq, r.mac), drop)
+	add(etherType(protoVLAN), drop)
+	add(etherType(protoQinQ), drop)
+	add(proto(protoARP), field(network, 8, 6, expr.CmpOpNeq, r.mac), drop)
+	add(proto(protoARP), notOneOf(14, r.ips), drop)
+	add(proto(protoIPv4), notOneOf(12, r.ips), drop)
+	add(proto(protoIPv4), field(network, 12, 4, expr.CmpOpEq, []byte{0, 0, 0, 0}), field(network, 9, 1, expr.CmpOpNeq, protoUDP), drop)
+	add(udp, field(transport, 0, 2, expr.CmpOpEq, portBOOTPS), drop)
+	add(udp, field(transport, 2, 2, expr.CmpOpEq, portBOOTPS), field(transport, 36, 6, expr.CmpOpNeq, r.mac), drop)
+	return out
 }
 
-// guardIntact reports whether the guard table still has its chain, on its
-// hook, with the rules of that many guests.
-func guardIntact(bridge string, guests int, apart bool) bool {
+// apartRule drops every frame from one guest tap to another.
+func apartRule(bridge string) []expr.Any {
+	drop := []expr.Any{&expr.Verdict{Kind: expr.VerdictDrop}}
+	// vmspawn names every VM's tap "vt-" and the machine's name, and
+	// spawnah a VM's further cards' taps "vt-" and a sum.
+	tap := func(key expr.MetaKey) []expr.Any {
+		return []expr.Any{
+			&expr.Meta{Key: key, Register: 1},
+			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte(tapPrefix)},
+		}
+	}
+	return rule(matchIf(expr.MetaKeyBRIIIFNAME, expr.CmpOpEq, bridge),
+		tap(expr.MetaKeyIIFNAME), tap(expr.MetaKeyOIFNAME), drop)
+}
+
+// guardIntact reports whether the guard table still has these rules, not
+// merely the same number of them.
+func guardIntact(bridge string, rules []guardRule, apart bool) bool {
 	c, err := nftables.New()
 	if err != nil {
 		return false
@@ -244,32 +259,40 @@ func guardIntact(bridge string, guests int, apart bool) bool {
 	if err != nil {
 		return false
 	}
+	var wantGuests [][]expr.Any
+	for _, r := range rules {
+		wantGuests = append(wantGuests, guestRules(r)...)
+	}
 	want := map[string]struct {
 		hook  nftables.ChainHook
-		rules int
-	}{guardChain: {*nftables.ChainHookPrerouting, guests * rulesPerGuest}}
+		rules [][]expr.Any
+	}{guardChain: {*nftables.ChainHookPrerouting, wantGuests}}
 	if apart {
 		want[apartChain] = struct {
 			hook  nftables.ChainHook
-			rules int
-		}{*nftables.ChainHookForward, 1}
+			rules [][]expr.Any
+		}{*nftables.ChainHookForward, [][]expr.Any{apartRule(bridge)}}
 	}
-	found := 0
+	found, inTable := 0, 0
 	for _, ch := range chains {
-		w, ours := want[ch.Name]
-		if ch.Table.Name != tableName(bridge) || !ours {
+		if ch.Table == nil || ch.Table.Name != tableName(bridge) {
 			continue
+		}
+		inTable++
+		w, ok := want[ch.Name]
+		if !ok {
+			return false
 		}
 		if ch.Hooknum == nil || *ch.Hooknum != w.hook || ch.Priority == nil || *ch.Priority != *nftables.ChainPriorityFilter {
 			return false
 		}
-		rules, err := c.GetRules(ch.Table, ch)
-		if err != nil || len(rules) != w.rules {
+		got, err := c.GetRules(ch.Table, ch)
+		if err != nil || !rulesSame(got, w.rules) {
 			return false
 		}
 		found++
 	}
-	return found == len(want)
+	return found == len(want) && inTable == len(want)
 }
 
 func removeGuard(bridge string) error {
