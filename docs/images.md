@@ -57,7 +57,7 @@ A bootc image is a container image, so a VM template is a `Containerfile`
 on top of one: what every VM of a kind should have, built once on the host
 and named under `localhost/`.
 
-```dockerfile
+```containerfile
 # Containerfile
 FROM quay.io/fedora/fedora-bootc:45
 RUN dnf -y install tmux htop && dnf clean all
