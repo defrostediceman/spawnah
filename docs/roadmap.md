@@ -8,7 +8,7 @@ spawnah makes one host's VMs and virtual networks match a TOML file. These choic
 
 - spawnah is systemd-native. VMs run under `systemd-vmspawn`. Containers run under `systemd-nspawn`, in the same model.
 - spawnah creates its own networks: a bridge over netlink, an nftables table of its own and its own DHCP server. A VM may also join a bridge the host owns: spawnah attaches to it and never changes or removes it.
-- The spec is the only interface for changing things. There is no imperative command set beside it.
+- The spec is the only description of what should exist. `start`, `stop` and `restart` run or stop resources the spec already names. They do not add, remove or reconfigure them, and nor do `exec`, `ps`, `logs`, `stats`, `inspect` or `cp`.
 - No state file. What exists is read back from the units spawnah wrote.
 - Nothing is needed from the host beyond `systemd-vmspawn` and what it runs, KVM and podman.
 
@@ -107,5 +107,5 @@ In scope, not needed yet.
 | A VNC console | vmspawn offers a serial console or a local window, not a remote display. `spawnah console` is the console |
 | Snapshots, export to other formats | Not part of making a host match a spec |
 | A libvirt backend | Not planned. spawnah replaces libvirt on a host; it does not drive it. To be looked at again if a UI becomes a requirement |
-| Imperative commands beside the spec | Two ways to change a host means two things to keep correct |
+| A second way to create, change or destroy a resource, beside the spec | `start`, `stop` and `restart` only run or stop what the spec already describes. What exists is still the spec's to say, so two descriptions of the host cannot drift apart |
 | A rootless mode | Disks can be built without root (bcvk does it in a VM), but bridges, firewall rules, taps and system units cannot. A user's spawnah would support only part of the spec, so spawnah runs as root only |
