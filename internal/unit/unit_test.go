@@ -318,6 +318,9 @@ plain = "/etc/spawnah/plain"
 			"-- /usr/sbin/mosquitto -c /etc/m.conf\n",
 		"Restart=on-failure\nRestartSec=1\nRestartSteps=10\nRestartMaxDelaySec=300\n",
 		"Kind=ct\nName=mqtt\n")
+	if strings.Contains(f.Content, "ct-net-down") {
+		t.Error("a container with no network of its own runs ct-net-down")
+	}
 	// A VM that depends on a container is ordered after its unit.
 	wantAll(t, "vm", render(rs[1], opts(t)).Content, "After=spawnah-lab-ct-mqtt.service\n")
 	// A name that changes kind is a change to what depends on it.
