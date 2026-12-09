@@ -412,6 +412,7 @@ func TestCommands(t *testing.T) {
 		{[]string{"version"}, exitOK, "spawnah dev"},
 		{[]string{"help"}, exitOK, "Usage:"},
 		{[]string{"nope"}, exitError, "unknown command"},
+		{[]string{"internal", "cred-run"}, exitError, "must be run as root"},
 		{[]string{"plan", "extra"}, exitError, "unexpected argument"},
 	}
 	for _, c := range cases {
@@ -427,7 +428,7 @@ func TestCredRun(t *testing.T) {
 	var stderr bytes.Buffer
 	run := func(args ...string) int {
 		stderr.Reset()
-		return cmdInternal(env{stderr: &stderr}, append([]string{"cred-run", "--out", out, "--timeout", "2s", "--"}, args...))
+		return cmdInternal(env{stderr: &stderr, root: true}, append([]string{"cred-run", "--out", out, "--timeout", "2s", "--"}, args...))
 	}
 
 	// One newline at the end is the command's, not the value's.
@@ -446,7 +447,7 @@ func TestCredRun(t *testing.T) {
 	// and one given twice is the later.
 	t.Setenv("TOKEN_HOME", "/inherited")
 	stderr.Reset()
-	if code := cmdInternal(env{stderr: &stderr}, []string{"cred-run", "--out", out, "--env", "TOKEN_HOME=/x", "--env", "TOKEN_HOME=/srv/t k",
+	if code := cmdInternal(env{stderr: &stderr, root: true}, []string{"cred-run", "--out", out, "--env", "TOKEN_HOME=/x", "--env", "TOKEN_HOME=/srv/t k",
 		"--", "/bin/sh", "-c", `echo "home=$TOKEN_HOME"`}); code != exitOK {
 		t.Fatalf("code %d: %s", code, stderr.String())
 	}
@@ -804,7 +805,7 @@ func TestCredentialCommandsKeepNoteOfTrouble(t *testing.T) {
 	dir := t.TempDir()
 	out, state := filepath.Join(dir, "cred"), filepath.Join(dir, "trouble.json")
 	var stderr bytes.Buffer
-	internal := func(args ...string) int { return cmdInternal(env{stderr: &stderr}, args) }
+	internal := func(args ...string) int { return cmdInternal(env{stderr: &stderr, root: true}, args) }
 
 	began := time.Now()
 	if code := internal("cred-wait", "--state", state); code != exitOK || time.Since(began) > 2*time.Second {
@@ -1139,7 +1140,7 @@ func TestGuestReportsItIsHealthy(t *testing.T) {
 	t.Setenv("NOTIFY_SOCKET", "") // vm-run sets it for its child; put back after
 	var stderr bytes.Buffer
 	run := func(script string) int {
-		return cmdInternal(env{stderr: &stderr}, []string{"vm-run", "--socket", filepath.Join(dir, "console"),
+		return cmdInternal(env{stderr: &stderr, root: true}, []string{"vm-run", "--socket", filepath.Join(dir, "console"),
 			"--trouble", state, "--healthy", "runner registered", "--", "/bin/sh", "-c", script})
 	}
 	if code := run("exit 0"); code != exitOK {

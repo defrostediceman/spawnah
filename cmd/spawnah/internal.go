@@ -24,6 +24,7 @@ import (
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/console"
 	"github.com/defrostediceman/spawnah/internal/ctnet"
+	"github.com/defrostediceman/spawnah/internal/hint"
 	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/image"
 	"github.com/defrostediceman/spawnah/internal/network"
@@ -34,6 +35,9 @@ import (
 
 // cmdInternal runs the commands spawnah's own systemd units call.
 func cmdInternal(e env, args []string) int {
+	if !e.root {
+		return e.fail(hint.New("spawnah internal must be run as root", "the units run it as root; it is not a command to run by hand"))
+	}
 	if len(args) == 0 {
 		fmt.Fprintln(e.stderr, "spawnah internal: missing command")
 		return exitError
