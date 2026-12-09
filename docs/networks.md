@@ -20,8 +20,8 @@ spawnah serves DHCP on a packet socket, so a host firewall cannot block it.
   sends; and a DHCP request made in another VM's name. So a guest cannot
   take another's address, answer for it, give up its lease or hand it a
   router of its own.
-- That protection has limits. IPv6 between guests is not looked at. A VM on
-  a bridge of the host's is not held to anything. A VM whose unit was
+- That protection has limits. IPv6 from a guest is dropped, since spawnah is
+  IPv4 only. A VM on a bridge of the host's is not held to anything. A VM whose unit was
   written in the last second is not yet held. And if the kernel cannot take
   the rules, the network runs without them and says so in its journal.
 - With `isolate_guests = true` the VMs on a network do not reach each other
