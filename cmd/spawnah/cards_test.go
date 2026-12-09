@@ -54,4 +54,9 @@ func TestCardsOnNetworks(t *testing.T) {
 	if i < 0 || rows[i].MAC != "52:54:00:00:00:02" {
 		t.Errorf("status rows: %+v", rows)
 	}
+	f.env.systemd.(*fakeState).stopped = map[string]bool{"spawnah-lab-vm-web.service": true}
+	rows = f.env.statusRows(t.Context(), cfg)
+	if i := slices.IndexFunc(rows, func(r statusRow) bool { return r.ID == "vm.web" }); i < 0 || rows[i].MAC != "52:54:00:00:00:02" || rows[i].Address != "" {
+		t.Errorf("stopped: status rows: %+v", rows)
+	}
 }
