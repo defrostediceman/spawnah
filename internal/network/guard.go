@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/nftables"
 	"github.com/google/nftables/expr"
+	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 )
 
@@ -72,10 +73,33 @@ func (g *guard) refresh() {
 			g.logf("guard of network %s: the VMs on it could not be listed, keeping the last list: %v", g.bridge, err)
 		}
 		g.failing = true
+		g.noteLive()
 		return
 	}
 	g.failing = false
 	g.last = list
+	g.noteLive()
+}
+
+// portUp reports whether a guest's tap is still on the host. A test replaces it.
+var portUp = func(name string) bool {
+	_, err := netlink.LinkByName(name)
+	return err == nil
+}
+
+// noteLive runs with g.mu held. A port that is still there keeps its address
+// even after the lease has lapsed.
+func (g *guard) noteLive() {
+	if g.pool == nil {
+		return
+	}
+	live := map[string]bool{}
+	for _, guest := range g.last {
+		if guest.Port != "" && guest.MAC != "" && portUp(guest.Port) {
+			live[guest.MAC] = true
+		}
+	}
+	g.pool.setLive(live)
 }
 
 // sync is also called before the DHCP ACK, so the guest's first frame from
