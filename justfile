@@ -5,9 +5,9 @@ root := justfile_directory()
 dist := root / "dist"
 
 _pin := 'v=$(sed -nE "s/^FROM[[:space:]]+(\S+)[[:space:]]+AS[[:space:]]+$2[[:space:]]*\r?$/\1/Ip" "$1"); [ -n "$v" ] && [ "$(printf "%s\n" "$v" | wc -l)" -eq 1 ] || { echo "$1: need exactly one FROM ... AS $2" >&2; exit 1; }; printf %s "$v"'
-go_image := shell(_pin, root / "tools/Dockerfile", "go")
-commitlint_image := shell(_pin, root / "tools/Dockerfile", "commitlint")
-cosign_image := shell(_pin, root / "tools/Dockerfile", "cosign")
+go_image := shell(_pin, root / "tools/Containerfile", "go")
+commitlint_image := shell(_pin, root / "tools/Containerfile", "commitlint")
+cosign_image := shell(_pin, root / "tools/Containerfile", "cosign")
 go_volume := "spawnah-go"
 tool := "go tool -modfile=tools/go.mod"
 

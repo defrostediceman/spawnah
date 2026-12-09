@@ -12,7 +12,7 @@ just --list
 ```
 
 Dependabot opens a PR each week for newer Go modules, the Go tools in
-`tools/go.mod`, the images pinned in `tools/Dockerfile` (Go itself among
+`tools/go.mod`, the images pinned in `tools/Containerfile` (Go itself among
 them) and the actions the workflows use.
 
 A release is made from a signed annotated tag `vMAJOR.MINOR.PATCH`, with an
