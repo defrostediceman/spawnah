@@ -83,6 +83,30 @@ From the same operators, once their runners were on spawnah.
 | A VM that is only started by hand | Built. `vm.NAME.autostart = false` |
 | A VM's console kept on the host | Built. `vm.NAME.log_console` copies it to the journal under the VM's unit, so a boot that failed can be read after the VM has cycled |
 
+### Moving the rest of a libvirt host
+
+From the same operators, moving their remaining VMs (17 made by hand, copied in with `disk_from`). Accepted.
+
+| Item | How it fits |
+|---|---|
+| Several host bridges on one VM | A VM's cards may each be on a network of the spec or a bridge the host owns, in a list. spawnah still only attaches to a host bridge |
+| A MAC for every card, in a stable order | The guest's DHCP reservations, firewall rules and network profiles hold today's MACs. The first card's `mac` already exists; this gives every card one |
+| A network that gives no default route | `network.NAME.default_route = false`: DHCP sends no router, for a guest whose default route is on another card |
+| A fixed PCI slot per card | Guest interface names stay the same across spawnah versions. Matching by MAC remains the advice |
+
+### A local API for a lab platform
+
+From a platform that runs short-lived network labs for many users, each lab a set of VMs on isolated networks. Accepted. The spec stays the only description of what exists: the API takes a whole project's spec, as a file does, so this is another way to hand one over, not a second way to change resources.
+
+| Item | How it fits |
+|---|---|
+| A root Varlink service, `io.spawnah.Project`, socket-activated | systemd's own IPC. Callers are identified by `SO_PEERCRED` against a policy file per client |
+| `Plan` and `Apply` of a whole project spec, with an expected revision | The revision is a hash of the spec the project's units record, so there is still no state file. A caller that goes away never means "empty" |
+| `List`, `Get`, `Start`, `Stop`, `Restart`, `Reset`, `Destroy` and an event stream | The commands spawnah has, scoped to the caller's projects. `Reset` replaces a VM's disk, firmware variables and TPM, and needs leave to lose data |
+| A console stream, then a vsock channel to the guest | The console socket already exists; the vsock relay is new |
+| Disks only from the caller's import directory | A caller never names a host path. Credential commands, binds, host bridges and host NICs are refused through the API |
+| Ceilings per caller: VMs, memory, processors, disk, networks | Defence in depth for the host; the platform keeps its own quotas |
+
 ### Later
 
 In scope, not needed yet.
