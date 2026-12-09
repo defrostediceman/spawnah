@@ -19,6 +19,7 @@ import (
 	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/image"
 	"github.com/defrostediceman/spawnah/internal/resource"
+	"github.com/defrostediceman/spawnah/internal/unit"
 )
 
 const inspectUsage = "usage: spawnah inspect [-f FILE] [--format TEMPLATE] NAME..."
@@ -45,9 +46,60 @@ type inspectInfo struct {
 	Base         string   `json:"base"`
 	Disk         string   `json:"disk"`
 	Root         string   `json:"root"`
+	// Cards are its network cards as up last made them, in the guest's order.
+	Cards []inspectCard `json:"cards"`
 	// Spec is what up last made it from, as spawnah resolved it: what it
 	// runs as now, which a spec edited since may no longer ask for.
 	Spec json.RawMessage `json:"spec"`
+}
+
+// inspectCard is one network card: Bridge is the bridge its Tap is on, the
+// network's own or the host's.
+type inspectCard struct {
+	Network    string `json:"network"`
+	HostBridge string `json:"host_bridge"`
+	Bridge     string `json:"bridge"`
+	Tap        string `json:"tap"`
+	MAC        string `json:"mac"`
+	IP         string `json:"ip"`
+}
+
+func cardsOf(x host.Existing) []inspectCard {
+	out := []inspectCard{}
+	card := func(n resource.NIC) inspectCard {
+		c := inspectCard{Network: n.Network, HostBridge: n.HostBridge, Bridge: n.Bridge, Tap: n.Tap, MAC: n.MAC, IP: n.IP}
+		if c.Bridge == "" {
+			c.Bridge = c.HostBridge
+		}
+		return c
+	}
+	switch x.Kind {
+	case resource.KindVM:
+		var vm resource.VM
+		if json.Unmarshal([]byte(x.Spec), &vm) != nil {
+			return out
+		}
+		if vm.Network != "" || vm.HostBridge != "" {
+			out = append(out, card(resource.NIC{Network: vm.Network, Bridge: vm.Bridge, HostBridge: vm.HostBridge,
+				MAC: vm.MAC, IP: vm.IP, Tap: unit.TapName(vm.Machine)}))
+		}
+		for _, n := range vm.NICs {
+			out = append(out, card(n))
+		}
+	case resource.KindContainer:
+		var ct resource.Container
+		if json.Unmarshal([]byte(x.Spec), &ct) != nil {
+			return out
+		}
+		for i, n := range ct.NICs {
+			c := card(n)
+			if i == 0 {
+				c.IP = ct.IP
+			}
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // cmdInspect prints what spawnah knows of the VMs, containers and networks
@@ -120,7 +172,7 @@ func (e env) inspectOne(cfg *config.Config, x host.Existing, rows []statusRow) i
 		Unit: x.UnitName(), UnitFile: x.UnitPath,
 		StartsAtBoot: !x.Disabled, Edited: x.Edited,
 		ImageDigest: x.ImageDigest, Base: x.Base,
-		State: "inactive", Notes: []string{},
+		State: "inactive", Notes: []string{}, Cards: cardsOf(x),
 	}
 	if x.Active {
 		info.State = "active"

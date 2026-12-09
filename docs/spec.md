@@ -23,6 +23,7 @@ other key:
 | `vm.NAME.depends_on` | none | VMs of the spec whose units start before this one's, at boot and at `up`, and stop after it when the host shuts down. It orders the units only: it does not wait for a guest to be ready, or start a VM that was stopped by hand. A VM waits while one it names is still starting, which for one whose starts are slowed can be minutes, and starts whether or not that one then fails. Changing the list restarts the VM |
 | `vm.NAME.mac` | derived from the names | The first network card's MAC address. The same on every start either way |
 | `vm.NAME.ip` | from the pool | An address on the VM's first network that is kept for it. Not for a VM whose only card is on `bridge` |
+| `vm.NAME.cards` | none | The VM's network cards in order, each on a `network` of the spec's or a host `bridge`, with its own `mac` and, on a network, `ip`. In place of `networks`, `bridge`, `mac` and `ip`. See [several network cards](networks.md#several-network-cards) |
 | `vm.NAME.log_console` | `false` | Keep what the VM prints on its console in the host's journal. See [the console](vms.md#console--exec) |
 | `vm.NAME.tpm` | `false` | A virtual TPM whose state is kept with the disk |
 | `vm.NAME.firmware` | `uefi` | `uefi` or `bios`. A BIOS has no Secure Boot. Changing it restarts the VM on the disk it has, so the image must boot either way: a stock fedora-bootc disk does |
