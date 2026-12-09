@@ -32,7 +32,9 @@ and a `!` or `BREAKING CHANGE` for a major release. The chosen tag remains an
 explicit maintainer decision. Both binaries are stamped with that SemVer tag
 and commit SHA. The workflow publishes the binaries and `SHA256SUMS`, a GitHub
 build-provenance attestation, and keyless Sigstore bundles. A tag with a
-prerelease part makes a prerelease. `just release-assets TAG DIR` builds the
+prerelease part makes a prerelease. Tests run in a job of their own; only the
+job that builds may sign, and it hands the files to the one that publishes as
+the image `ghcr.io/defrostediceman/spawnah-release:TAG`. `just release-assets TAG DIR` builds the
 same files locally, into a directory that is new or empty.
 
 After downloading a release, check its sums, GitHub provenance and public
