@@ -7,6 +7,7 @@ dist := root / "dist"
 _pin := 'sed -nE "s/^FROM (.+) AS $2$/\1/p" "$1"'
 go_image := shell(_pin, root / "tools/Dockerfile", "go")
 commitlint_image := shell(_pin, root / "tools/Dockerfile", "commitlint")
+cosign_image := shell(_pin, root / "tools/Dockerfile", "cosign")
 go_volume := "spawnah-go"
 tool := "go tool -modfile=tools/go.mod"
 
@@ -274,6 +275,86 @@ release-assets tag out=(dist / "release"):
     just static-check "$out"
     (cd "$out" && sha256sum spawnah-linux-amd64 spawnah-linux-arm64 > SHA256SUMS)
     cat "$out/SHA256SUMS"
+
+[group('release')]
+[positional-arguments]
+release-verify-tag tag:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # CI only: the tag must be annotated, GitHub-verified, name this commit and be on main
+    tag=$1
+    just release-check-tag "$tag"
+    object=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq 'select(.object.type == "tag") | .object.sha')
+    [[ -n "$object" ]] || { echo "::error::$tag is not an annotated tag" >&2; exit 1; }
+    info=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$object")
+    jq -e --arg tag "$tag" --arg commit "$GITHUB_SHA" \
+        '.tag == $tag and .object.type == "commit" and .object.sha == $commit and .verification.verified == true' \
+        <<<"$info" >/dev/null \
+        || { echo "::error::$tag is not a verified signed tag for $GITHUB_SHA ($(jq -r '.verification.reason // "unknown"' <<<"$info"))" >&2; exit 1; }
+    git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$tag is not on main" >&2; exit 1; }
+
+[group('release')]
+[positional-arguments]
+release-commitlint commit:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # every commit since the previous release
+    base=$(git describe --tags --abbrev=0 "$1^" 2>/dev/null || git rev-list --max-parents=0 "$1")
+    just commitlint "$base" "$1"
+
+[group('release')]
+[positional-arguments]
+release-sign tag dir:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # CI only: keyless, with the workflow's OIDC token
+    tag=$1 dir=$(realpath "$2")
+    identity="https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$tag"
+    cosign() {
+        podman run --rm --userns=keep-id -e ACTIONS_ID_TOKEN_REQUEST_URL -e ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+            -v "$dir:/release:z" -w /release {{ cosign_image }} "$@"
+    }
+    for f in spawnah-linux-amd64 spawnah-linux-arm64 SHA256SUMS; do
+        cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
+        cosign verify-blob --bundle "$f.sigstore.json" --certificate-identity "$identity" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$f"
+    done
+
+# Hands the release files to the publish job, as a scratch image on GHCR
+[group('release')]
+[positional-arguments]
+release-stash tag dir:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tag=$1 dir=$(realpath "$2")
+    ref="ghcr.io/$GITHUB_REPOSITORY-release:$tag"
+    work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+    printf 'FROM scratch\nCOPY . /release/\n' > "$work/Containerfile"
+    podman build -q -f "$work/Containerfile" --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" -t "$ref" "$dir" >/dev/null
+    podman login -u "$GITHUB_ACTOR" --password-stdin ghcr.io <<<"$GH_TOKEN"
+    podman push -q --digestfile "$work/digest" "$ref"
+    echo "ref=${ref%:*}@$(cat "$work/digest")" | tee -a "${GITHUB_OUTPUT:-/dev/null}"
+
+[group('release')]
+[positional-arguments]
+release-publish tag ref:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # CI only: nothing of what was built runs here
+    tag=$1 ref=$2
+    [[ "$ref" == "ghcr.io/$GITHUB_REPOSITORY-release@sha256:"* ]] || { echo "::error::unexpected ref $ref" >&2; exit 1; }
+    now=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
+    [[ "$now" == "$GITHUB_SHA" ]] || { echo "::error::$tag now names $now, not the $GITHUB_SHA that was built" >&2; exit 1; }
+    dir=$(mktemp -d); trap 'rm -rf "$dir"; podman rm -f release >/dev/null 2>&1 || true' EXIT
+    podman login -u "$GITHUB_ACTOR" --password-stdin ghcr.io <<<"$GH_TOKEN"
+    podman create -q --name release "$ref" /none >/dev/null
+    podman cp release:/release/. "$dir"
+    cd "$dir"
+    sha256sum -c SHA256SUMS
+    pre=()
+    [[ "$tag" != *-* ]] || pre=(--prerelease)
+    gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$tag" --generate-notes "${pre[@]}" \
+        spawnah-linux-amd64 spawnah-linux-arm64 SHA256SUMS ./*.sigstore.json
 
 [group('ci')]
 runner-podman:
