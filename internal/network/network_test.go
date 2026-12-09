@@ -5,6 +5,7 @@ package network
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
@@ -328,6 +329,22 @@ func TestDHCPExchange(t *testing.T) {
 		dhcpv4.WithOption(dhcpv4.OptServerIdentifier(net.IPv4(10, 50, 0, 99))))
 	if r := s.reply(other); r != nil {
 		t.Errorf("answered a request for another server: %v", r)
+	}
+}
+
+func TestDHCPDropsARequestWhenBusy(t *testing.T) {
+	p, _ := testPool(t, "10.50.0.0/24")
+	var lines []string
+	s := newDHCPServer(p, true, func(format string, args ...any) {
+		lines = append(lines, fmt.Sprintf(format, args...))
+	})
+	for range cap(s.busy) {
+		s.busy <- struct{}{}
+	}
+	s.handle(nil, nil, request(t, dhcpv4.MessageTypeDiscover, "52:54:00:00:00:01"))
+	s.handle(nil, nil, request(t, dhcpv4.MessageTypeDiscover, "52:54:00:00:00:02"))
+	if len(lines) != 1 || !strings.Contains(lines[0], "dropped a request") || !strings.Contains(lines[0], "52:54:00:00:00:01") {
+		t.Fatalf("log = %q", lines)
 	}
 }
 
