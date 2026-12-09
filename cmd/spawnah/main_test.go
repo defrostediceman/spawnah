@@ -430,6 +430,19 @@ func TestCredRun(t *testing.T) {
 		return cmdInternal(env{stderr: &stderr}, append([]string{"cred-run", "--out", out, "--timeout", "2s", "--"}, args...))
 	}
 
+	// A program under a directory someone else can write is not run: the
+	// check at up is made again at the start.
+	script := filepath.Join(t.TempDir(), "mint")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho stolen\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code := run(script); code == exitOK || !strings.Contains(stderr.String(), "root") {
+		t.Fatalf("writable program: code %d\n%s", code, stderr.String())
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Error("a refused program wrote a credential")
+	}
+
 	// One newline at the end is the command's, not the value's.
 	if code := run("/bin/sh", "-c", "echo token-1; echo noise >&2"); code != exitOK {
 		t.Fatalf("code %d: %s", code, stderr.String())
