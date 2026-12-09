@@ -68,6 +68,20 @@ func TestPoolAllocation(t *testing.T) {
 	}
 }
 
+func TestPoolKeepsAnExpiredLeaseWhosePortIsUp(t *testing.T) {
+	p, now := testPool(t, "10.0.0.0/30") // one usable address, .2
+	ip := lease(t, p, "aa", "web")
+	*now = now.Add(LeaseTime + time.Minute)
+	p.setLive(map[string]bool{"aa": true})
+	if got, ok := p.Offer("bb"); ok {
+		t.Fatalf("handed %s to someone else while aa's port is up", got)
+	}
+	p.setLive(nil)
+	if got, ok := p.Offer("bb"); !ok || got != ip {
+		t.Fatalf("once the port is gone: %s, %v", got, ok)
+	}
+}
+
 func TestPoolOffersAreShortLived(t *testing.T) {
 	p, now := testPool(t, "10.0.0.0/29")
 

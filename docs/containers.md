@@ -145,11 +145,11 @@ way a VM is:
   `isolate_guests` hold it as they hold a VM's card.
 - spawnah asks the network's DHCP server for each interface's address
   before the program starts, as the program has nothing in it to ask, and
-  asks again at each start. Nothing renews it while it runs: after the
-  lease's hour the address stays the container's only for as long as the
-  network has others to give out. Give the container `ip` to keep its
-  first address whatever the network's pool does; with it, a start waits
-  for that address.
+  asks again at each start. Nothing renews it while it runs. After the
+  lease's hour the address is still not given to anyone else for as long
+  as the container's port is up, and it can be once the container has
+  stopped. Give the container `ip` to keep its first address whether or
+  not it is running; with it, a start waits for that address.
 - Each network with a way out gives it a default route; the first one's is
   preferred.
 - It has no address of the host's: it is reached at its own, as a VM is,
