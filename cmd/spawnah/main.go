@@ -1261,10 +1261,13 @@ func (e env) statusRows(ctx context.Context, cfg *config.Config) []statusRow {
 			row.MAC = r.VM.MAC
 			// The first card on one of the spec's networks is the one with an
 			// address spawnah knows.
-			if i := slices.IndexFunc(r.VM.NICs, func(n resource.NIC) bool { return n.Network != "" }); st == "active" && i >= 0 {
+			if i := slices.IndexFunc(r.VM.NICs, func(n resource.NIC) bool { return n.Network != "" }); i >= 0 {
 				nic := r.VM.NICs[i]
-				row.MAC, row.Address = nic.MAC, leasedAddress(r.Project, nic.Network, nic.MAC)
-				row.awaited = row.Address == ""
+				row.MAC = nic.MAC
+				if st == "active" {
+					row.Address = leasedAddress(r.Project, nic.Network, nic.MAC)
+					row.awaited = row.Address == ""
+				}
 			}
 		}
 		rows = append(rows, row)
