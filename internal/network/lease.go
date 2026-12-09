@@ -63,6 +63,10 @@ type Pool struct {
 	logf    func(format string, args ...any)
 	leases  map[string]Lease // by MAC
 	offers  map[string]offer // by MAC; never stored
+	// live is the MACs whose port is still up. An expired lease of one is
+	// not handed to anyone else: a container keeps its address without
+	// asking again, for as long as it runs.
+	live map[string]bool
 
 	reserved    func() (map[string]netip.Addr, error)
 	fixed       map[string]netip.Addr
@@ -169,6 +173,13 @@ func ReadLeases(path string) ([]Lease, error) {
 
 func (p *Pool) Gateway() netip.Addr { return p.gateway }
 
+// setLive replaces the MACs whose port is still up.
+func (p *Pool) setLive(macs map[string]bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.live = macs
+}
+
 func (p *Pool) usable(ip netip.Addr) bool {
 	if !ip.Is4() || !p.subnet.Contains(ip) || ip == p.subnet.Addr() || ip == p.gateway {
 		return false
@@ -220,7 +231,7 @@ func (p *Pool) Offer(mac string) (ip netip.Addr, ok bool) {
 			p.offers[mac] = offer{ip: ip, expires: now.Add(offerTime)}
 			return ip, true
 		}
-		if !expired.IsValid() && p.leases[owner].Expires.Before(now) {
+		if !expired.IsValid() && p.leases[owner].Expires.Before(now) && !p.live[owner] {
 			expired = ip
 		}
 	}
