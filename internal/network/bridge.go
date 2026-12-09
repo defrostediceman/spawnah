@@ -11,10 +11,13 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/defrostediceman/spawnah/internal/hint"
 	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 )
 
 func isNotFound(err error) bool {
@@ -174,8 +177,87 @@ func IsBridge(name string) error {
 	return nil
 }
 
-// enableForwarding turns on IPv4 routing for the host, which a network
-// with a way out needs. It is left on at teardown: other software may rely on it.
-func enableForwarding() error {
-	return os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1\n"), 0o600)
+// Where forwarding is switched, and where a network that needs it is recorded.
+// Tests point both at a temporary directory.
+var (
+	ipForwardPath = "/proc/sys/net/ipv4/ip_forward"
+	forwardDir    = "/run/spawnah/forward"
+)
+
+// enableForwarding turns on IPv4 routing for the host, which a network with a
+// way out needs. Forwarding that was already on is left on. Forwarding that
+// spawnah turned on is turned off once the last such network is gone.
+func enableForwarding(bridge string) error {
+	return withForwardLock(func() error { return enableForwardingLocked(bridge) })
+}
+
+func enableForwardingLocked(bridge string) error {
+	if err := os.MkdirAll(forwardDir, 0o700); err != nil {
+		return err
+	}
+	was, err := os.ReadFile(ipForwardPath)
+	if err != nil {
+		return err
+	}
+	turnedOn := strings.TrimSpace(string(was)) != "1"
+	ours := filepath.Join(forwardDir, ".ours")
+	if turnedOn {
+		if err := os.WriteFile(ours, []byte("1\n"), 0o600); err != nil {
+			return err
+		}
+		if err := os.WriteFile(ipForwardPath, []byte("1\n"), 0o600); err != nil {
+			return errors.Join(err, os.Remove(ours))
+		}
+	}
+	if err := os.WriteFile(filepath.Join(forwardDir, filepath.Base(bridge)), []byte("1\n"), 0o600); err != nil {
+		if turnedOn {
+			return errors.Join(err, os.WriteFile(ipForwardPath, []byte("0\n"), 0o600), os.Remove(ours))
+		}
+		return err
+	}
+	return nil
+}
+
+// releaseForwarding forgets that this network needed forwarding, and turns it
+// off when spawnah was what turned it on and no network still needs it.
+func releaseForwarding(bridge string) error {
+	return withForwardLock(func() error { return releaseForwardingLocked(bridge) })
+}
+
+func releaseForwardingLocked(bridge string) error {
+	_ = os.Remove(filepath.Join(forwardDir, filepath.Base(bridge)))
+	if _, err := os.Stat(filepath.Join(forwardDir, ".ours")); err != nil {
+		return nil
+	}
+	entries, err := os.ReadDir(forwardDir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.Name() != ".ours" {
+			return nil
+		}
+	}
+	if err := os.WriteFile(ipForwardPath, []byte("0\n"), 0o600); err != nil {
+		return err
+	}
+	return os.Remove(filepath.Join(forwardDir, ".ours"))
+}
+
+// withForwardLock serialises network units changing the host-wide forwarding
+// switch and its ownership records.
+func withForwardLock(fn func() error) error {
+	if err := os.MkdirAll(filepath.Dir(forwardDir), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(forwardDir+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
+		return err
+	}
+	defer unix.Flock(int(f.Fd()), unix.LOCK_UN) //nolint:errcheck // closing the file releases it too
+	return fn()
 }

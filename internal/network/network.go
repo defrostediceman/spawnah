@@ -80,7 +80,7 @@ func Run(ctx context.Context, c Config) error {
 		return err
 	}
 	if c.Mode != Isolated {
-		if err := enableForwarding(); err != nil {
+		if err := enableForwarding(c.Bridge); err != nil {
 			return fmt.Errorf("enabling IPv4 forwarding: %w", err)
 		}
 	}
@@ -131,7 +131,7 @@ func Run(ctx context.Context, c Config) error {
 
 // Down removes a network's firewall rules and bridge.
 func Down(bridge string) error {
-	return errors.Join(removeFirewall(bridge), removeGuard(bridge), deleteBridge(bridge))
+	return errors.Join(removeFirewall(bridge), removeGuard(bridge), deleteBridge(bridge), releaseForwarding(bridge))
 }
 
 func notifyReady() error {

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -36,6 +37,123 @@ func lease(t *testing.T, p *Pool, mac, hostname string) netip.Addr {
 		t.Fatalf("%s: no lease (offered %s, %v)", mac, ip, ok)
 	}
 	return ip
+}
+
+func TestForwardingFollowsTheNetworksThatNeedIt(t *testing.T) {
+	dir := t.TempDir()
+	sysctl := filepath.Join(dir, "ip_forward")
+	state := filepath.Join(dir, "state")
+	oldPath, oldDir := ipForwardPath, forwardDir
+	ipForwardPath, forwardDir = sysctl, state
+	t.Cleanup(func() { ipForwardPath, forwardDir = oldPath, oldDir })
+
+	write := func(v string) {
+		t.Helper()
+		if err := os.WriteFile(sysctl, []byte(v), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() string {
+		t.Helper()
+		b, err := os.ReadFile(sysctl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(b))
+	}
+	write("0\n")
+	if err := enableForwarding("sp-a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := enableForwarding("sp-b"); err != nil {
+		t.Fatal(err)
+	}
+	if read() != "1" {
+		t.Fatalf("two networks: %s", read())
+	}
+	if err := releaseForwarding("sp-a"); err != nil {
+		t.Fatal(err)
+	}
+	if read() != "1" {
+		t.Fatalf("one network still up: %s", read())
+	}
+	if err := releaseForwarding("sp-b"); err != nil {
+		t.Fatal(err)
+	}
+	if read() != "0" {
+		t.Fatalf("last network gone: %s", read())
+	}
+
+	// Already on, for something else: bringing a network up and down leaves it.
+	write("1\n")
+	if err := enableForwarding("sp-c"); err != nil {
+		t.Fatal(err)
+	}
+	if err := releaseForwarding("sp-c"); err != nil {
+		t.Fatal(err)
+	}
+	if read() != "1" {
+		t.Fatalf("forwarding that was already on: %s", read())
+	}
+}
+
+func TestForwardingConcurrent(t *testing.T) {
+	dir := t.TempDir()
+	oldPath, oldDir := ipForwardPath, forwardDir
+	ipForwardPath, forwardDir = filepath.Join(dir, "ip_forward"), filepath.Join(dir, "state")
+	t.Cleanup(func() { ipForwardPath, forwardDir = oldPath, oldDir })
+	if err := os.WriteFile(ipForwardPath, []byte("0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const networks = 20
+	var wg sync.WaitGroup
+	for i := range networks {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := enableForwarding(fmt.Sprintf("sp-%d", i)); err != nil {
+				t.Errorf("enable: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if got, err := os.ReadFile(ipForwardPath); err != nil || string(got) != "1\n" {
+		t.Fatalf("forwarding after enable = %q, %v", got, err)
+	}
+
+	for i := range networks {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := releaseForwarding(fmt.Sprintf("sp-%d", i)); err != nil {
+				t.Errorf("release: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if got, err := os.ReadFile(ipForwardPath); err != nil || string(got) != "0\n" {
+		t.Fatalf("forwarding after release = %q, %v", got, err)
+	}
+}
+
+func TestForwardingStateFailureDoesNotEnableIt(t *testing.T) {
+	dir := t.TempDir()
+	oldPath, oldDir := ipForwardPath, forwardDir
+	ipForwardPath, forwardDir = filepath.Join(dir, "ip_forward"), filepath.Join(dir, "state")
+	t.Cleanup(func() { ipForwardPath, forwardDir = oldPath, oldDir })
+	if err := os.WriteFile(ipForwardPath, []byte("0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(forwardDir, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := enableForwarding("sp-a"); err == nil {
+		t.Fatal("forwarding enabled without a state directory")
+	}
+	if got, err := os.ReadFile(ipForwardPath); err != nil || string(got) != "0\n" {
+		t.Fatalf("forwarding after failed enable = %q, %v", got, err)
+	}
 }
 
 func TestPoolAllocation(t *testing.T) {
