@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -18,13 +17,13 @@ import (
 	"syscall"
 
 	"github.com/defrostediceman/spawnah/internal/config"
+	"github.com/defrostediceman/spawnah/internal/ctnet"
 	"github.com/defrostediceman/spawnah/internal/hint"
 	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/image"
 	"github.com/defrostediceman/spawnah/internal/plan"
 	"github.com/defrostediceman/spawnah/internal/resource"
 	"github.com/defrostediceman/spawnah/internal/unit"
-	"github.com/vishvananda/netlink"
 )
 
 // Systemd is the part of systemd that applying a plan needs.
@@ -452,36 +451,9 @@ func inRoot(root, path string) bool {
 	return true
 }
 
-// nicInUse says why the host needs the NIC: it is a port of a bridge, or the
-// host's default route goes through it.
-var nicInUse = func(name string) string {
-	link, err := netlink.LinkByName(name)
-	if err != nil {
-		return ""
-	}
-	if link.Attrs().MasterIndex != 0 {
-		return "it is a port of a bridge or a bond of the host's"
-	}
-	routes, err := netlink.RouteList(link, netlink.FAMILY_ALL)
-	if err != nil {
-		return ""
-	}
-	for _, r := range routes {
-		if r.Dst == nil || r.Dst.IP.IsUnspecified() && isZero(r.Dst.Mask) {
-			return "the host's default route goes through it"
-		}
-	}
-	return ""
-}
-
-func isZero(mask net.IPMask) bool {
-	for _, b := range mask {
-		if b != 0 {
-			return false
-		}
-	}
-	return true
-}
+// nicInUse says why the host needs the NIC. It is a variable so a test can
+// stand in for the host.
+var nicInUse = ctnet.HostNICHeld
 
 var uplinkResolvConf = "/run/systemd/resolve/resolv.conf"
 
