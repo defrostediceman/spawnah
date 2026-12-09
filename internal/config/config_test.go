@@ -378,6 +378,9 @@ func TestCards(t *testing.T) {
 // Cards in any order, several of the host's bridges among them, each with an
 // address of its own.
 func TestCardList(t *testing.T) {
+	old := hostID
+	hostID = func() string { return " on host-1" }
+	defer func() { hostID = old }()
 	nets := `project="lab"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[network.b]\nsubnet=\"10.1.0.0/24\"\n"
 	spec := nets + "[vm.v]\nimage=\"x\"\n" +
 		"[[vm.v.cards]]\nbridge=\"br0\"\nmac=\"52:54:00:65:86:61\"\n" +
@@ -401,16 +404,35 @@ func TestCardList(t *testing.T) {
 
 	// Cards that say what networks and bridge said give the same addresses,
 	// so a spec moved from one to the other changes nothing.
-	old, err := Parse(nets+"[vm.v]\nimage=\"x\"\nnetworks=[\"a\",\"b\"]\nbridge=\"br0\"\nip=\"10.0.0.9\"\n", ".")
-	if err != nil {
-		t.Fatal(err)
+	// The first card's address is salted with the host when the VM is on a
+	// bridge of the host's at all, with bridge or with cards.
+	for _, rest := range []string{"", "bridge=\"br0\"\n"} {
+		before, err := Parse(nets+"[vm.v]\nimage=\"x\"\nnetworks=[\"a\",\"b\"]\nip=\"10.0.0.9\"\n"+rest, ".")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cards := "[[vm.v.cards]]\nnetwork=\"a\"\nip=\"10.0.0.9\"\n[[vm.v.cards]]\nnetwork=\"b\"\n"
+		if rest != "" {
+			cards += "[[vm.v.cards]]\nbridge=\"br0\"\n"
+		}
+		moved, err := Parse(nets+"[vm.v]\nimage=\"x\"\n"+cards, ".")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a, b := before.VMs["v"].NetCards(), moved.VMs["v"].NetCards(); !slices.Equal(a, b) {
+			t.Errorf("%q: networks gave %+v, cards %+v", rest, a, b)
+		}
+		salted := before.VMs["v"].MAC != deriveMAC("lab", "v", "")
+		if salted != (rest != "") {
+			t.Errorf("%q: first address salted %v", rest, salted)
+		}
 	}
-	moved, err := Parse(nets+"[vm.v]\nimage=\"x\"\n[[vm.v.cards]]\nnetwork=\"a\"\nip=\"10.0.0.9\"\n[[vm.v.cards]]\nnetwork=\"b\"\n[[vm.v.cards]]\nbridge=\"br0\"\n", ".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if a, b := old.VMs["v"].NetCards(), moved.VMs["v"].NetCards(); !slices.Equal(a, b) {
-		t.Errorf("networks gave %+v, cards %+v", a, b)
+
+	// A derived address that clashes says to give that card another.
+	clash := nets + "[vm.a]\nimage=\"x\"\n[[vm.a.cards]]\nnetwork=\"a\"\nmac=\"" + deriveMAC("lab", "z", "") + "\"\n" +
+		"[vm.z]\nimage=\"x\"\n[[vm.z.cards]]\nnetwork=\"b\"\n"
+	if _, err := Parse(clash, "."); err == nil || !strings.Contains(err.Error(), "vm.z: the address derived for one of its cards") {
+		t.Errorf("derived clash: %v", err)
 	}
 
 	for in, want := range map[string]string{

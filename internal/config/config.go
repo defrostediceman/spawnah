@@ -92,6 +92,8 @@ type VM struct {
 	// Cards are the VM's network cards in the guest's order, in place of
 	// networks, bridge, mac and ip.
 	Cards []Card `toml:"cards"`
+	// derived marks the cards whose MAC Load derived.
+	derived []bool
 	// LogConsole copies the VM's console to the host's journal, so a failed
 	// boot can be read afterwards.
 	LogConsole bool `toml:"log_console"`
@@ -277,20 +279,26 @@ func Parse(data, baseDir string) (*Config, error) {
 		}
 		v.ExtraMACs = nil
 		if len(v.Cards) > 0 {
+			// The first card's address is salted when any card is on the
+			// host's bridge, as it was with bridge, so a spec moved to cards
+			// keeps it.
+			anyBridge := slices.ContainsFunc(v.Cards, func(c Card) bool { return c.Bridge != "" })
+			v.derived = make([]bool, len(v.Cards))
 			for i, card := range v.Cards {
 				if card.MAC == "" {
-					v.Cards[i].MAC = cardMAC(c.Project, name, i, card)
+					v.Cards[i].MAC = cardMAC(c.Project, name, i, card, card.Bridge != "" || i == 0 && anyBridge)
+					v.derived[i] = true
 				}
 			}
 			c.VMs[name] = v
 			continue
 		}
 		if v.MAC == "" && v.connected() {
-			v.MAC = cardMAC(c.Project, name, 0, Card{Bridge: v.Bridge})
+			v.MAC = cardMAC(c.Project, name, 0, Card{}, v.Bridge != "")
 		}
 		if cards := v.NetCards(); len(cards) > 1 {
 			for i, card := range cards[1:] {
-				v.ExtraMACs = append(v.ExtraMACs, cardMAC(c.Project, name, i+1, card))
+				v.ExtraMACs = append(v.ExtraMACs, cardMAC(c.Project, name, i+1, card, card.Bridge != ""))
 			}
 		}
 		c.VMs[name] = v
@@ -815,12 +823,12 @@ func (v VM) NetCards() []Card {
 	return out
 }
 
-// cardMAC is a card's address when the spec gives none. One on a bridge of
-// the host's is likely on a network other hosts are on, and the same spec
-// on two of them must not give one address.
-func cardMAC(project, vm string, i int, card Card) string {
+// cardMAC is a card's address when the spec gives none. One salted with the
+// host is for a host's bridge, likely on a network other hosts are on: the
+// same spec on two of them must not give one address.
+func cardMAC(project, vm string, i int, card Card, salted bool) string {
 	host := ""
-	if card.Bridge != "" {
+	if salted {
 		host = hostID()
 	}
 	if i == 0 {
@@ -1005,8 +1013,11 @@ func addressClashes(vms map[string]VM, cts map[string]Container) []error {
 			all = append(all, cards{"vm." + name, v.MAC, v.IP, v.ExtraMACs, v.Networks})
 			continue
 		}
-		for _, card := range v.Cards {
+		for i, card := range v.Cards {
 			c := cards{who: "vm." + name, mac: card.MAC, ip: card.IP}
+			if i < len(v.derived) && v.derived[i] {
+				c.mac, c.extra = "", []string{card.MAC}
+			}
 			if card.Network != "" {
 				c.networks = []string{card.Network}
 			}
