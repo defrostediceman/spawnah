@@ -162,13 +162,14 @@ func describeGuard(rules []guardRule) string {
 }
 
 // rulesPerGuest is how many rules applyGuard makes for each guest.
-const rulesPerGuest = 9
+const rulesPerGuest = 10
 
 var (
 	protoIPv4  = []byte{0x08, 0x00}
 	protoARP   = []byte{0x08, 0x06}
 	protoVLAN  = []byte{0x81, 0x00}
 	protoQinQ  = []byte{0x88, 0xa8}
+	protoIPv6  = []byte{0x86, 0xdd}
 	protoUDP   = []byte{17}
 	portBOOTPS = []byte{0, 67}
 )
@@ -248,6 +249,7 @@ func guestRules(r guardRule) [][]expr.Any {
 	add(field(link, 6, 6, expr.CmpOpNeq, r.mac), drop)
 	add(etherType(protoVLAN), drop)
 	add(etherType(protoQinQ), drop)
+	add(etherType(protoIPv6), drop)
 	add(proto(protoARP), field(network, 8, 6, expr.CmpOpNeq, r.mac), drop)
 	add(proto(protoARP), notOneOf(14, r.ips), drop)
 	add(proto(protoIPv4), notOneOf(12, r.ips), drop)
