@@ -37,3 +37,13 @@ func TestParseLink(t *testing.T) {
 		t.Error("names")
 	}
 }
+
+func TestHostNICHeld(t *testing.T) {
+	if why := HostNICHeld("spawnah-no-such-nic"); why != "" {
+		t.Errorf("a missing NIC is held: %q", why)
+	}
+	// lo is never a bridge port and never the default route.
+	if why := HostNICHeld("lo"); why != "" {
+		t.Errorf("lo: %q", why)
+	}
+}

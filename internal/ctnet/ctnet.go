@@ -282,6 +282,11 @@ func addLink(ctx context.Context, h *netlink.Handle, ns netns.NsHandle, i int, l
 			return fmt.Errorf("making a %s on %s: %w", l.Kind, l.Parent, err)
 		}
 	case KindInterface:
+		// up refused a NIC the host needs. The host may have come to need it
+		// since, and a start looks again before taking it.
+		if why := HostNICHeld(l.Parent); why != "" {
+			return fmt.Errorf("interface %s: %s, and the container would take it from the host", l.Parent, why)
+		}
 		// A NIC that was in a namespace that went a moment ago is on its way
 		// back to the host.
 		if err := waitLink(ctx, l.Parent, ""); err != nil {
@@ -300,6 +305,38 @@ func addLink(ctx context.Context, h *netlink.Handle, ns netns.NsHandle, i int, l
 		return err
 	}
 	return h.LinkSetUp(inner)
+}
+
+// HostNICHeld says why the host needs the NIC: it is a port of a bridge or a
+// bond, or the host's default route goes through it. A missing NIC is not a
+// reason; the move fails on its own.
+func HostNICHeld(name string) string {
+	link, err := netlink.LinkByName(name)
+	if err != nil {
+		return ""
+	}
+	if link.Attrs().MasterIndex != 0 {
+		return "it is a port of a bridge or a bond of the host's"
+	}
+	routes, err := netlink.RouteList(link, netlink.FAMILY_ALL)
+	if err != nil {
+		return ""
+	}
+	for _, r := range routes {
+		if r.Dst == nil || r.Dst.IP.IsUnspecified() && maskZero(r.Dst.Mask) {
+			return "the host's default route goes through it"
+		}
+	}
+	return ""
+}
+
+func maskZero(mask net.IPMask) bool {
+	for _, b := range mask {
+		if b != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // waitLink waits for a host interface, of type typ if given, which may appear
