@@ -313,8 +313,11 @@ func hostLinkClashes(vms map[string]VM, cts map[string]Container) []error {
 	type use struct{ who, how string }
 	uses := map[string][]use{}
 	for _, name := range sortedKeys(vms) {
-		if b := vms[name].Bridge; b != "" {
-			uses[b] = append(uses[b], use{"vm." + name, "bridge"})
+		v := vms[name]
+		for _, card := range v.NetCards() {
+			if card.Bridge != "" {
+				uses[card.Bridge] = append(uses[card.Bridge], use{"vm." + name, "bridge"})
+			}
 		}
 	}
 	for _, name := range sortedKeys(cts) {
