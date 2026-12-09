@@ -11,12 +11,9 @@ just install             # build and install to /usr/local/bin (or `just install
 just --list
 ```
 
-Go, the modules and the Go tools are moved to their newest once a week by a
-workflow that runs `just deps-bump-go`, then every check a PR gets, and opens
-a PR with the result. The repository has to allow GitHub Actions to create
-pull requests for that last step. A PR opened that way shows no checks of its
-own, since GitHub starts none for it: they ran in the workflow, before it was
-opened. Closing and reopening it runs them on the PR itself.
+Dependabot opens a PR each week for newer Go modules, the Go tools in
+`tools/go.mod`, the images pinned in `tools/Dockerfile` (Go itself among
+them) and the actions the workflows use.
 
 A release is made from a signed annotated tag `vMAJOR.MINOR.PATCH`, with an
 optional SemVer prerelease part such as `v0.1.0-rc.1`, on a commit that is on
