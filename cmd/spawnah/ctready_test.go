@@ -50,6 +50,7 @@ func TestCtReady(t *testing.T) {
 
 	f := newFixture(t)
 	f.env.proc = proc
+	f.env.root = true
 	asked := 0
 	f.env.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
 		if name == "machinectl" && strings.Join(args, " ") == "show lab-web --property=Leader --value" {
