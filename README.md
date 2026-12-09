@@ -37,6 +37,27 @@ and `cp`, which behave as podman's do.
 
 ## Install
 
+Install the latest signed release (GitHub CLI must be authenticated, and
+Cosign installed):
+
+```bash
+scripts/install.sh                         # latest release, /usr/local/bin
+scripts/install.sh v0.1.0                  # a particular release
+scripts/install.sh v0.1.0 /var/opt/spawnah/bin
+```
+
+The script downloads the binary with `gh`, checks its SHA-256, verifies its
+GitHub build provenance and Sigstore identity, and asks for `sudo` only when
+putting the verified binary in place. To update an installed copy with the
+same checks:
+
+```bash
+spawnah update
+spawnah update --tag v0.1.0
+```
+
+For a build from source instead:
+
 ```bash
 just install                        # build in the pinned Go image, install to /usr/local/bin
 just install /var/opt/spawnah/bin   # where /usr/local is read-only

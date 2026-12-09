@@ -88,6 +88,8 @@ Commands:
             "spawnah images rm DISK..." the ones named; podman's
             "image ls", "image rm", "rmi" and "image prune -a" do the same
   check     Check that this host has what spawnah needs
+  update    Download the latest release with gh, verify its provenance and
+            Sigstore signature, and replace this binary
   version   Print the version
 
 Flags:
@@ -143,6 +145,7 @@ type env struct {
 	cgroup         string
 	interact       func(args, environ []string, mode console.Mode) (int, error)
 	journal        func(ctx context.Context, args []string, stdout, stderr io.Writer) (int, error)
+	installUpdate  func(source, target, checksum string) error
 	onConsole      func(ctx context.Context, socket, command string, out io.Writer) (int, error)
 	running        bool
 	statsEvery     time.Duration
@@ -181,21 +184,22 @@ func main() {
 	}
 	e := env{
 		stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr,
-		unitDir:   resource.UnitDir,
-		cacheDir:  filepath.Join(resource.DataDir, "images"),
-		lockDir:   resource.DataDir,
-		tmpDir:    "/run",
-		systemd:   systemctl{run: runCommand},
-		run:       runCommand,
-		bin:       bin,
-		checkBin:  rootOwned,
-		digest:    lookUp,
-		root:      os.Geteuid() == 0,
-		proc:      "/proc",
-		cgroup:    "/sys/fs/cgroup",
-		interact:  interactive,
-		onConsole: runOnConsole,
-		journal:   runJournal,
+		unitDir:       resource.UnitDir,
+		cacheDir:      filepath.Join(resource.DataDir, "images"),
+		lockDir:       resource.DataDir,
+		tmpDir:        "/run",
+		systemd:       systemctl{run: runCommand},
+		run:           runCommand,
+		bin:           bin,
+		checkBin:      rootOwned,
+		digest:        lookUp,
+		root:          os.Geteuid() == 0,
+		proc:          "/proc",
+		cgroup:        "/sys/fs/cgroup",
+		interact:      interactive,
+		onConsole:     runOnConsole,
+		journal:       runJournal,
+		installUpdate: installUpdate,
 
 		stdoutTerminal: isTerminal(os.Stdout),
 	}
@@ -212,6 +216,8 @@ func run(e env, args []string) int {
 		return cmdSpec(e, args[0], args[1:])
 	case "check":
 		return cmdCheck(e)
+	case "update":
+		return cmdUpdate(e, args[1:])
 	case "images":
 		return cmdImages(e, args[1:])
 	case "image", "rmi":
