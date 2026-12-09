@@ -38,6 +38,17 @@ func TestInspect(t *testing.T) {
 	if spec, ok := vm["spec"].(map[string]any); !ok || spec["image"] != "quay.io/fedora/fedora-bootc:45" || spec["memory"] != float64(4<<30) {
 		t.Errorf("vm spec: %v", vm["spec"])
 	}
+	cards, _ := vm["cards"].([]any)
+	if len(cards) != 1 {
+		t.Fatalf("vm cards: %v", vm["cards"])
+	}
+	if card := cards[0].(map[string]any); card["network"] != "lan" || card["tap"] != "vt-lab-web" ||
+		!strings.HasPrefix(card["bridge"].(string), "sp-") || card["mac"] == "" {
+		t.Errorf("vm card: %v", card)
+	}
+	if c, ok := net["cards"].([]any); !ok || len(c) != 0 {
+		t.Errorf("network cards: %v", net["cards"])
+	}
 	if net["id"] != "network.lan" || net["subnet"] != "10.50.0.0/24" || net["machine"] != "" || net["notes"] == nil {
 		t.Errorf("network: %v", net)
 	}
