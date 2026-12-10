@@ -103,8 +103,11 @@ type Service struct {
 	// After, if set, is run once a call called with upgrade has its reply,
 	// and the connection is then left to it.
 	After map[string]func(ctx context.Context, c *Call) error
-	// Idle, if set, is how long a caller may take to send its next call.
+	// Idle, if set, is how long a caller may take to send its next call,
+	// and to read each reply.
 	Idle time.Duration
+	// Lifetime, if set, is how long the connection may last at all.
+	Lifetime time.Duration
 }
 
 type reply struct {
@@ -114,8 +117,9 @@ type reply struct {
 }
 
 type conn struct {
-	r *bufio.Reader
-	w io.Writer
+	r    *bufio.Reader
+	w    io.Writer
+	idle time.Duration
 }
 
 func (c *conn) write(r reply) error {
@@ -125,6 +129,12 @@ func (c *conn) write(r reply) error {
 	data, err := json.Marshal(r)
 	if err != nil {
 		return err
+	}
+	if d, ok := c.w.(interface{ SetWriteDeadline(time.Time) error }); ok && c.idle > 0 {
+		if err := d.SetWriteDeadline(time.Now().Add(c.idle)); err != nil {
+			return err
+		}
+		defer func() { _ = d.SetWriteDeadline(time.Time{}) }()
 	}
 	_, err = c.w.Write(append(data, 0))
 	return err
@@ -154,11 +164,16 @@ func (c *conn) read() ([]byte, error) {
 // Serve answers calls on rw, one after another, until the caller hangs up or
 // a call is upgraded.
 func (s *Service) Serve(ctx context.Context, rw io.ReadWriter) error {
-	c := &conn{r: bufio.NewReader(rw), w: rw}
+	c := &conn{r: bufio.NewReader(rw), w: rw, idle: min(s.Idle, time.Minute)}
 	deadline, _ := rw.(interface{ SetReadDeadline(time.Time) error })
+	end := time.Now().Add(s.Lifetime)
 	for {
 		if s.Idle > 0 && deadline != nil {
-			if err := deadline.SetReadDeadline(time.Now().Add(s.Idle)); err != nil {
+			next := time.Now().Add(s.Idle)
+			if s.Lifetime > 0 && end.Before(next) {
+				next = end
+			}
+			if err := deadline.SetReadDeadline(next); err != nil {
 				return err
 			}
 		}
