@@ -326,6 +326,8 @@ disk_import = "sha256:3f2a…"
   `routed` one from the uplink to the bridge as well. With firewalld a
   bridge in no zone is treated as the default zone, which works when the
   uplink is in that zone and the zone forwards within itself (the default).
-  Between two bridges that are in no zone it did not on the host this was
-  tried on (Fedora 45): firewalld rejected what one spawnah network sent to
-  another, whatever their modes. Put the bridges in a zone that allows it.
+  With the uplink in no zone as well, guests had no way out at all on one
+  host (Fedora 44), and between two bridges in no zone firewalld rejected
+  what one spawnah network sent to another (Fedora 45). Put the uplink and
+  the bridges in a zone that forwards, such as
+  `firewall-cmd --permanent --zone=public --add-interface=sp-…`.
