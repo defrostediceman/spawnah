@@ -132,8 +132,10 @@ into the disk store, and returns its digest, size and format for
   64 KiB of what the VM last printed. Several callers may attach; with
   `read_only`, what a caller sends is not passed on. The first lines are
   `systemd-vmspawn`'s own, which name the VM's disk on the host.
+- A console ends when either side closes, so a caller that only reads must
+  still keep its side open.
 - A `Watch` or console lasts as long as the caller keeps it, within the 8
-  connections a user may hold.
+  connections a user may hold and the 64 all users share.
 
 ## Example
 

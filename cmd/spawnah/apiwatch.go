@@ -158,10 +158,9 @@ func (s *apiServer) afterAttach(_ context.Context, c *varlink.Call) error {
 	conn := s.console
 	defer conn.Close()
 	caller := c.Upgraded()
-	done := make(chan struct{}, 3)
+	done := make(chan struct{}, 2)
 	go func() {
 		_, _ = io.Copy(caller, conn)
-		done <- struct{}{}
 		done <- struct{}{}
 	}()
 	go func() {
@@ -172,12 +171,9 @@ func (s *apiServer) afterAttach(_ context.Context, c *varlink.Call) error {
 		_, _ = io.Copy(to, caller)
 		done <- struct{}{}
 	}()
-	// Either end closing ends both; a caller that only reads may close its
-	// side of the connection, and goes on reading.
+	// Either end closing ends both: a caller that hangs up cannot be told
+	// from one that only stops sending.
 	<-done
-	if s.readOnly {
-		<-done
-	}
 	return nil
 }
 
