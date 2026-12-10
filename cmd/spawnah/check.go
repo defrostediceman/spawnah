@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -22,6 +23,7 @@ import (
 	"github.com/defrostediceman/spawnah/internal/resource"
 	"github.com/defrostediceman/spawnah/internal/unit"
 	"github.com/defrostediceman/spawnah/internal/vmspawn"
+	"golang.org/x/sys/unix"
 )
 
 type prerequisite struct {
@@ -89,6 +91,7 @@ func prerequisites() []prerequisite {
 			return "", fmt.Errorf("no firmware with enrolled keys: vms with secure_boot = true and no secure_boot_vars will not start")
 		}},
 		{"firewalld zones", false, firewalldZones},
+		{"selinux label", false, binaryLabel},
 		{"swtpm", false, func(context.Context, env) (string, error) {
 			path, err := exec.LookPath("swtpm")
 			if err != nil {
@@ -153,6 +156,43 @@ func firewalldZones(ctx context.Context, e env) (string, error) {
 
 // warning is what check reports as warn: something that may be wrong.
 type warning struct{ error }
+
+// Where SELinux says it is on, and how a file's label is read: tests change
+// them.
+var (
+	selinuxOn = func() bool { _, err := os.Stat("/sys/fs/selinux/enforce"); return err == nil }
+	fileLabel = func(path string) (string, error) {
+		buf := make([]byte, 256)
+		n, err := unix.Getxattr(path, "security.selinux", buf)
+		if err != nil {
+			return "", err
+		}
+		return strings.TrimRight(string(buf[:n]), "\x00"), nil
+	}
+)
+
+// binaryLabel warns of a spawnah binary that systemd, under SELinux, may
+// not run from the units: one under /var is var_lib_t, and its units fail
+// with status 203/EXEC.
+func binaryLabel(_ context.Context, e env) (string, error) {
+	if !selinuxOn() {
+		return "SELinux is off", nil
+	}
+	label, err := fileLabel(e.bin)
+	if err != nil {
+		return "", warning{fmt.Errorf("%s: its label could not be read: %w", e.bin, err)}
+	}
+	parts := strings.Split(label, ":")
+	if len(parts) < 3 {
+		return "", warning{fmt.Errorf("%s is labelled %q", e.bin, label)}
+	}
+	if typ := parts[2]; typ != "bin_t" {
+		dir := filepath.Dir(e.bin)
+		return "", warning{fmt.Errorf("%s is %s, not bin_t: systemd may not run it from spawnah's units (status 203/EXEC); "+
+			"label it: semanage fcontext -a -t bin_t '%s(/.*)?' && restorecon -Rv %s", e.bin, typ, dir, dir)}
+	}
+	return e.bin + ": bin_t", nil
+}
 
 func firmware(ctx context.Context, e env) []string {
 	out, err := e.run(ctx, "systemd-vmspawn", "--firmware=list")

@@ -341,6 +341,12 @@ disk_import = "sha256:3f2a…"
   listens there, whatever keys the spec injects. `spawnah exec` uses it.
 - `inject.hostname` only applies to an image with no hostname of its own: a
   static `/etc/hostname` in the image wins.
+- Fedora Cloud 44, with selinux-policy 43.3, does not let systemd listen on
+  the vsock, so its `sshd-vsock.socket` fails ("Permission denied", an AVC
+  for `init_t` and `vsock_socket`), and `spawnah exec` falls back to typing
+  at the console, which needs `inject.console_autologin = true`. A newer
+  policy, or a local module allowing `init_t self:vsock_socket listen`,
+  restores it. fedora-bootc 45 is not affected.
 - A `nat` or `routed` network's traffic is forwarded by the host, through
   any firewall it has as well as spawnah's rules. Where firewalld runs with
   its nftables backend, each such network puts its bridge in firewalld's
