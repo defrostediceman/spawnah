@@ -1292,7 +1292,7 @@ func (e env) statusRows(ctx context.Context, cfg *config.Config) []statusRow {
 				said = append(said, fmt.Sprintf("%s: the command for credential %s failed (%s) at %s; see why with: journalctl -e -u %s",
 					r.ID(), name, f.how, f.when, r.UnitName()))
 			}
-			if t, ok := readTrouble(resource.TroubleFile(r.Project, r.Name)); ok && r.Kind == resource.KindVM &&
+			if t, ok := readTrouble(filepath.Join(e.dataRoot, resource.TroubleFile(r.Project, r.Name))); ok && r.Kind == resource.KindVM &&
 				!t.Since.IsZero() && st != "inactive" &&
 				// A VM held to its guest's report is in trouble while it
 				// runs too, for as long as the guest has not said it is well.
@@ -1333,7 +1333,7 @@ func (e env) statusRows(ctx context.Context, cfg *config.Config) []statusRow {
 			nic := r.Container.NICs[0]
 			row.MAC = nic.MAC
 			if st == "active" {
-				row.Address = leasedAddress(r.Project, nic.Network, nic.MAC)
+				row.Address = e.leasedAddress(r.Project, nic.Network, nic.MAC)
 			}
 		default:
 			// The first card on a network of the spec's that gives out
@@ -1357,7 +1357,7 @@ func (e env) statusRows(ctx context.Context, cfg *config.Config) []statusRow {
 			case i >= 0:
 				row.MAC = cards[i].mac
 				if st == "active" {
-					row.Address = leasedAddress(r.Project, cards[i].network, cards[i].mac)
+					row.Address = e.leasedAddress(r.Project, cards[i].network, cards[i].mac)
 					row.awaited = row.Address == ""
 				}
 			case len(cards) > 0:
@@ -1487,8 +1487,8 @@ func vmNames(cfg *config.Config) []string {
 	return names
 }
 
-func leasedAddress(project, netName, mac string) string {
-	leases, err := network.ReadLeases(resource.LeaseFile(project, netName))
+func (e env) leasedAddress(project, netName, mac string) string {
+	leases, err := network.ReadLeases(filepath.Join(e.dataRoot, resource.LeaseFile(project, netName)))
 	if err != nil {
 		return ""
 	}
