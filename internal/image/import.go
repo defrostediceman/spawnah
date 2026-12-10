@@ -6,6 +6,7 @@ package image
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -23,52 +25,78 @@ import (
 	"github.com/defrostediceman/spawnah/internal/hint"
 )
 
-// ImportDir is where imported disk files are kept, each named by its sha256.
+// ImportDir is where imported disk files are kept, each named by its sha256
+// and the format it was found to be at import, which is never probed again.
 const ImportDir = "imports"
 
 // Imported is a disk file taken in by Import.
 type Imported struct {
 	Digest string
+	Format string
+	Path   string
 	Size   uint64
 	OnDisk uint64
 	Added  time.Time
 }
 
-var hexRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+var (
+	hexRe     = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	storedRe  = regexp.MustCompile(`^([0-9a-f]{64})\.(raw|qcow2)$`)
+	formats   = []string{"raw", "qcow2"}
+	qcowMagic = []byte("QFI\xfb")
+)
 
-// ImportPath is where the import with this digest, "sha256:HEX", is kept.
-func ImportPath(cacheDir, digest string) string {
-	return filepath.Join(cacheDir, ImportDir, strings.TrimPrefix(digest, "sha256:"))
+func digestHex(digest string) (string, error) {
+	h := strings.TrimPrefix(digest, "sha256:")
+	if !hexRe.MatchString(h) {
+		return "", fmt.Errorf("digest %q: want sha256: and 64 lower-case hex digits", digest)
+	}
+	return h, nil
 }
 
-// Import copies the disk file src into the store under its sha256, refusing
-// anything but a regular file, and what check refuses of the copy. A digest
-// or size that is given must match. A file already there is left as it is.
-func Import(cacheDir, src, wantDigest string, wantSize int64, check func(path string) error) (Imported, error) {
-	if wantDigest != "" && !hexRe.MatchString(strings.TrimPrefix(wantDigest, "sha256:")) {
-		return Imported{}, fmt.Errorf("digest %q: want sha256: and 64 lower-case hex digits", wantDigest)
+// HeaderFormat reads a disk's first bytes: qcow2 if they say so, else raw. A
+// qcow2 that reads another file or is encrypted is refused.
+func HeaderFormat(r io.ReaderAt) (string, error) {
+	h := make([]byte, 104)
+	n, err := r.ReadAt(h, 0)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
 	}
-	// Not followed and not waited on: a link or a pipe in its place is
-	// refused, not read.
-	in, err := os.OpenFile(src, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if n < 4 || !bytes.Equal(h[:4], qcowMagic) {
+		return "raw", nil
+	}
+	if n < 72 {
+		return "", errors.New("a qcow2 header too short to read")
+	}
+	version := binary.BigEndian.Uint32(h[4:8])
+	switch {
+	case binary.BigEndian.Uint64(h[8:16]) != 0:
+		return "", hint.New("the qcow2 reads a backing file", "flatten it into a file of its own first: qemu-img convert -O qcow2 IN.qcow2 FLAT.qcow2")
+	case binary.BigEndian.Uint32(h[32:36]) != 0:
+		return "", errors.New("the qcow2 is encrypted; decrypt it first")
+	case version >= 3 && n >= 80 && binary.BigEndian.Uint64(h[72:80])&(1<<2) != 0:
+		return "", errors.New("the qcow2 keeps its data in another file; flatten it first")
+	}
+	return "qcow2", nil
+}
+
+// Import copies the disk file src into the store under its sha256. The path
+// may pass through no symbolic link, and must name a regular file with no
+// other hard link. check is given the copy and the format its header shows. A
+// digest or size that is given must match. A file already there is left.
+func Import(cacheDir, src, wantDigest string, wantSize int64, check func(path, format string) error) (Imported, error) {
+	if wantDigest != "" {
+		if _, err := digestHex(wantDigest); err != nil {
+			return Imported{}, err
+		}
+	}
+	in, info, err := openImport(src)
 	if err != nil {
 		return Imported{}, err
 	}
 	defer in.Close()
-	info, err := in.Stat()
-	if err != nil {
-		return Imported{}, err
-	}
-	if !info.Mode().IsRegular() {
-		return Imported{}, fmt.Errorf("%s: not a regular file", src)
-	}
 	if wantSize >= 0 && info.Size() != wantSize {
 		return Imported{}, fmt.Errorf("%s: %d bytes, not the %d expected", src, info.Size(), wantSize)
-	}
-	if wantDigest != "" {
-		if done, err := Find(cacheDir, wantDigest); err == nil {
-			return done, nil
-		}
 	}
 
 	dir := filepath.Join(cacheDir, ImportDir)
@@ -93,28 +121,78 @@ func Import(cacheDir, src, wantDigest string, wantSize int64, check func(path st
 	}
 	digest := "sha256:" + hex.EncodeToString(sum)
 	switch {
-	case wantSize >= 0 && n != wantSize:
-		return Imported{}, fmt.Errorf("%s: read %d bytes, not the %d expected; it changed while it was read", src, n, wantSize)
+	case n != info.Size() || (wantSize >= 0 && n != wantSize):
+		return Imported{}, fmt.Errorf("%s: read %d bytes, not %d; it changed while it was read", src, n, info.Size())
 	case wantDigest != "" && strings.TrimPrefix(wantDigest, "sha256:") != strings.TrimPrefix(digest, "sha256:"):
 		return Imported{}, hint.New(fmt.Sprintf("%s is %s, not the %s expected", src, digest, wantDigest), "nothing was imported")
-	}
-	// Checked as copied, so the file cannot be changed between the check
-	// and its use.
-	if err := check(tmp); err != nil {
-		return Imported{}, err
 	}
 	if done, err := Find(cacheDir, digest); err == nil {
 		return done, nil
 	}
-	dst := ImportPath(cacheDir, digest)
-	if err := os.Rename(tmp, dst); err != nil {
+	// Checked as copied, so the file cannot change between the check and its
+	// use.
+	f, err := os.Open(tmp) //nolint:gosec // the store's own copy
+	if err != nil {
 		return Imported{}, err
 	}
-	if d, err := os.Open(dir); err == nil {
+	format, err := HeaderFormat(f)
+	_ = f.Close()
+	if err != nil {
+		return Imported{}, fmt.Errorf("%s: %w", src, err)
+	}
+	if err := check(tmp, format); err != nil {
+		return Imported{}, err
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, strings.TrimPrefix(digest, "sha256:")+"."+format)); err != nil {
+		return Imported{}, err
+	}
+	if d, err := os.Open(dir); err == nil { //nolint:gosec // the store
 		_ = d.Sync()
 		_ = d.Close()
 	}
 	return Find(cacheDir, digest)
+}
+
+// openImport opens src for reading without following a link anywhere in its
+// path, and without opening anything but a regular file with one name: a
+// device would act on being opened, and a second name could be a hard link
+// to a file only root may read.
+func openImport(src string) (*os.File, os.FileInfo, error) {
+	fd, err := unix.Openat2(unix.AT_FDCWD, src, &unix.OpenHow{
+		Flags:   unix.O_PATH | unix.O_CLOEXEC,
+		Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS,
+	})
+	if errors.Is(err, unix.ELOOP) {
+		return nil, nil, fmt.Errorf("%s: the path passes through a symbolic link", src)
+	}
+	if err != nil {
+		return nil, nil, &os.PathError{Op: "open", Path: src, Err: err}
+	}
+	defer func() { _ = unix.Close(fd) }()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return nil, nil, err
+	}
+	switch {
+	case st.Mode&unix.S_IFMT != unix.S_IFREG:
+		return nil, nil, fmt.Errorf("%s: not a regular file", src)
+	case st.Nlink != 1:
+		return nil, nil, fmt.Errorf("%s: has %d hard links; import a file with one name", src, st.Nlink)
+	}
+	f, err := os.OpenFile("/proc/self/fd/"+strconv.Itoa(fd), os.O_RDONLY|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, err
+	}
+	if now, ok := info.Sys().(*syscall.Stat_t); !ok || now.Dev != st.Dev || now.Ino != st.Ino || !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("%s: changed while it was opened", src)
+	}
+	return f, info, nil
 }
 
 // copyHashed copies in to out whole, leaving holes where in reads as zeros,
@@ -149,22 +227,31 @@ func copyHashed(out *os.File, in io.Reader) ([]byte, int64, error) {
 
 // Find is the import with this digest, or an error saying how to make it.
 func Find(cacheDir, digest string) (Imported, error) {
-	path := ImportPath(cacheDir, digest)
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return Imported{}, hint.New(fmt.Sprintf("no disk %s has been imported", digest), "import it first: sudo spawnah import FILE")
-	}
+	h, err := digestHex(digest)
 	if err != nil {
 		return Imported{}, err
 	}
-	if !info.Mode().IsRegular() {
-		return Imported{}, fmt.Errorf("%s: not a regular file", path)
+	for _, format := range formats {
+		path := filepath.Join(cacheDir, ImportDir, h+"."+format)
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return Imported{}, err
+		}
+		if !info.Mode().IsRegular() {
+			return Imported{}, fmt.Errorf("%s: not a regular file", path)
+		}
+		return imported(path, info), nil
 	}
-	return imported(info), nil
+	return Imported{}, hint.New(fmt.Sprintf("no disk sha256:%s has been imported", h), "import it first: sudo spawnah import FILE")
 }
 
-func imported(info os.FileInfo) Imported {
-	i := Imported{Digest: "sha256:" + info.Name(), Size: uint64(info.Size()), Added: info.ModTime()} //nolint:gosec // a size is never negative
+func imported(path string, info os.FileInfo) Imported {
+	m := storedRe.FindStringSubmatch(info.Name())
+	i := Imported{Digest: "sha256:" + m[1], Format: m[2], Path: path,
+		Size: uint64(info.Size()), Added: info.ModTime()} //nolint:gosec // a size is never negative
 	if st, ok := info.Sys().(*syscall.Stat_t); ok {
 		i.OnDisk = uint64(st.Blocks) * 512 //nolint:gosec // nor is its block count
 	}
@@ -173,7 +260,8 @@ func imported(info os.FileInfo) Imported {
 
 // Imports lists the imports, oldest first.
 func Imports(cacheDir string) ([]Imported, error) {
-	entries, err := os.ReadDir(filepath.Join(cacheDir, ImportDir))
+	dir := filepath.Join(cacheDir, ImportDir)
+	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -183,10 +271,10 @@ func Imports(cacheDir string) ([]Imported, error) {
 	var out []Imported
 	for _, e := range entries {
 		info, err := e.Info()
-		if err != nil || !info.Mode().IsRegular() || !hexRe.MatchString(e.Name()) {
+		if err != nil || !info.Mode().IsRegular() || !storedRe.MatchString(e.Name()) {
 			continue
 		}
-		out = append(out, imported(info))
+		out = append(out, imported(filepath.Join(dir, e.Name()), info))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Added.Before(out[j].Added) })
 	return out, nil
@@ -194,9 +282,9 @@ func Imports(cacheDir string) ([]Imported, error) {
 
 // RemoveImport removes the import with this digest.
 func RemoveImport(cacheDir, digest string) error {
-	err := os.Remove(ImportPath(cacheDir, digest))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+	i, err := Find(cacheDir, digest)
+	if err != nil {
+		return err
 	}
-	return err
+	return os.Remove(i.Path)
 }

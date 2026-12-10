@@ -15,7 +15,7 @@ import (
 	"github.com/defrostediceman/spawnah/internal/image"
 )
 
-const importUsage = "usage: spawnah import [--digest sha256:HEX] [--size BYTES] FILE"
+const importUsage = "usage: spawnah import [--digest sha256:HEX] [--size BYTES] [--json] FILE"
 
 // cmdImport takes a raw or qcow2 disk file into the store, by its sha256, for
 // a VM's disk_import.
@@ -31,21 +31,23 @@ func cmdImport(e env, args []string) int {
 	if fs.NArg() != 1 {
 		return e.fail(hint.New("import takes one disk file", importUsage))
 	}
+	sizeGiven := false
+	fs.Visit(func(f *flag.Flag) { sizeGiven = sizeGiven || f.Name == "size" })
+	if sizeGiven && *size < 0 {
+		return e.fail(hint.New(fmt.Sprintf("--size %d: a size is not negative", *size), importUsage))
+	}
 	if !e.root {
 		return e.fail(hint.New("import must be run as root", "run it with sudo"))
 	}
 	unlock, err := image.Lock(e.cacheDir, false)
-	if errors.Is(err, image.ErrBusy) {
-		return e.fail(hint.New("spawnah images prune or rm is running", "run it again when that has finished"))
-	}
 	if err != nil {
 		return e.fail(err)
 	}
 	defer unlock()
 	ctx := context.Background()
 	src := fs.Arg(0)
-	got, err := image.Import(e.cacheDir, src, *digest, *size, func(path string) error {
-		_, err := diskFormat(ctx, e.run, path)
+	got, err := image.Import(e.cacheDir, src, *digest, *size, func(path, format string) error {
+		err := checkFormat(ctx, e.run, path, format)
 		if err == nil {
 			return nil
 		}
