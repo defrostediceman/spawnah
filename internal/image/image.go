@@ -258,6 +258,11 @@ func Leftovers(cacheDir string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	imports, err := filepath.Glob(filepath.Join(cacheDir, ImportDir, ".import-*"))
+	if err != nil {
+		return 0, err
+	}
+	work = append(work, imports...)
 	for _, w := range work {
 		if err := os.RemoveAll(w); err != nil {
 			return n, err
