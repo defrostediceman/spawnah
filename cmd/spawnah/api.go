@@ -48,6 +48,10 @@ const (
 	apiRecordFile = "api.json"
 )
 
+// apiRunDir holds the socket. What spawnah keeps in it is 0700 itself, so it
+// is opened for callers that are not root.
+var apiRunDir = filepath.Dir(apiSocket)
+
 // apiCapabilities are what this build serves of the interface.
 var apiCapabilities = []string{"switch", "cards", "ephemeral"}
 
@@ -552,6 +556,7 @@ Description=spawnah's local API
 
 [Socket]
 ListenStream=` + apiSocket + `
+DirectoryMode=0755
 SocketMode=0666
 Accept=yes
 MaxConnections=64
@@ -601,6 +606,12 @@ func cmdAPI(e env, args []string) int {
 		if err := e.checkBin(e.bin); err != nil {
 			return e.fail(err)
 		}
+	}
+	if err := os.MkdirAll(apiRunDir, 0o755); err != nil { //nolint:gosec // callers reach the socket through it
+		return e.fail(err)
+	}
+	if err := os.Chmod(apiRunDir, 0o755); err != nil { //nolint:gosec // callers reach the socket through it
+		return e.fail(err)
 	}
 	for path, content := range map[string]string{socket: apiSocketUnit, service: fmt.Sprintf(apiServiceUnit, e.bin)} {
 		if err := os.WriteFile(path, []byte(content), 0o644); err != nil { //nolint:gosec // a unit file, read by systemd
