@@ -439,6 +439,11 @@ func TestE2EBridgeOwner(t *testing.T) {
 	if err := Down(b, "spawnah:other/clash"); err != nil {
 		t.Fatal(err)
 	}
+	// A daemon of an older unit, which has no owner, leaves a labelled
+	// bridge too.
+	if err := down(b, "", false); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := netlink.LinkByName(b); err != nil {
 		t.Fatalf("Down took another's bridge: %v", err)
 	}
