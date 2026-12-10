@@ -1,0 +1,37 @@
+name: spawnah
+arch: @ARCH@
+platform: linux
+version: @VERSION@
+version_schema: semver
+release: "1"
+maintainer: spawnah authors
+description: Runs VMs and containers on one host from a spec, as systemd units
+homepage: https://github.com/defrostediceman/spawnah
+license: Apache-2.0
+contents:
+  - src: @BIN@
+    dst: /usr/bin/spawnah
+    file_info:
+      mode: 0755
+  - src: packaging/tmpfiles.conf
+    dst: /usr/lib/tmpfiles.d/spawnah.conf
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/licenses/spawnah/LICENSE
+    type: license
+    file_info:
+      mode: 0644
+scripts:
+  postinstall: packaging/postinstall.sh
+overrides:
+  rpm:
+    depends:
+      - systemd-container
+      - qemu-kvm-core
+      - qemu-img
+      - @FIRMWARE@
+      - podman
+      - openssh-clients
+    recommends:
+      - swtpm

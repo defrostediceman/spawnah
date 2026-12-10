@@ -63,7 +63,14 @@ just install-release v0.1.0                       # a particular release
 just install-release v0.1.0 /var/opt/spawnah/bin
 ```
 
-It asks for `sudo` only when putting the verified binary in place. To update
+It asks for `sudo` only when putting the verified binary in place.
+
+Each release also has RPMs, with the same checksums and signatures, for
+`dnf install` or a system extension. They hold `/usr/bin/spawnah` and a
+`tmpfiles.d` file for spawnah's directories, all under `/usr`, and run
+nothing at install beyond `systemd-tmpfiles`.
+
+To update
 an installed copy with the same checks:
 
 ```bash

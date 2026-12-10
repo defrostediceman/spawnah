@@ -43,7 +43,7 @@ go *args:
     if [[ -n "${GO_OUT:-}" ]]; then o=$(realpath "$GO_OUT"); [[ "$o" == "$root" || "$o" == "$root"/* ]] || mounts+=(-v "$o:$o:z"); fi
     cache=/cache/build
     [[ -z "${GO_FRESH_CACHE:-}" ]] || cache=/tmp/gocache
-    podman run --rm --userns=keep-id -e HOME=/tmp -e GOTOOLCHAIN=local -e GOFLAGS=-buildvcs=false \
+    podman run --rm --hostname spawnah-build --userns=keep-id -e HOME=/tmp -e GOTOOLCHAIN=local -e GOFLAGS=-buildvcs=false \
         -e CGO_ENABLED="${CGO_ENABLED:-0}" -e GOCACHE="$cache" -e GOMODCACHE=/cache/mod \
         -v {{ go_volume }}:/cache:U "${mounts[@]}" -w "$root" {{ go_image }} "$@"
 
@@ -140,7 +140,7 @@ clean:
     rm -rf {{ dist }}
 
 [group('ci')]
-ci: check build static-check reproducible
+ci: check build static-check rpm reproducible
 
 [group('ci')]
 check: mod fmt-check vet lint licence-check vuln test test-race
@@ -214,6 +214,31 @@ build out=dist:
     mkdir -p "{{ out }}"
     for arch in amd64 arm64; do gobuild "{{ out }}" "$v" "$arch"; done
 
+# RPMs of the binaries in dir, for dnf and for system extensions
+[group('ci')]
+[positional-arguments]
+rpm dir=dist:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{ _lib }}
+    dir=$(realpath "${1:-{{ dist }}}") v=$(version)
+    v=${v#v}
+    [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || v=0.0.0-dev
+    epoch=$(git log -1 --format=%ct 2>/dev/null || echo 0)
+    for arch in amd64 arm64; do
+        case $arch in
+            amd64) rpmarch=x86_64 firmware=edk2-ovmf ;;
+            arm64) rpmarch=aarch64 firmware=edk2-aarch64 ;;
+        esac
+        conf="$dir/.nfpm-$arch.yaml"
+        sed -e "s|@ARCH@|$arch|" -e "s|@VERSION@|$v|" -e "s|@BIN@|$dir/spawnah-linux-$arch|" -e "s|@FIRMWARE@|$firmware|" \
+            packaging/nfpm.yaml > "$conf"
+        GO_OUT="$dir" just go env SOURCE_DATE_EPOCH="$epoch" \
+            {{ tool }} nfpm package -f "$conf" -p rpm -t "$dir/spawnah-${v//-/\~}-1.$rpmarch.rpm"
+        rm "$conf"
+    done
+    ls "$dir"/*.rpm
+
 [group('ci')]
 static-check dir=dist:
     #!/usr/bin/env bash
@@ -246,10 +271,10 @@ reproducible:
     mkdir -p "{{ dist }}"
     a=$(mktemp -d "{{ dist }}/repro-a.XXXXXX") b=$(mktemp -d "{{ dist }}/repro-b.XXXXXX")
     trap 'rm -rf "$a" "$b"' EXIT
-    just build "$a"
-    GO_FRESH_CACHE=1 just build "$b"
+    just build "$a" && just rpm "$a"
+    GO_FRESH_CACHE=1 just build "$b" && just rpm "$b"
     diff -r "$a" "$b"
-    echo "reproducible: $(ls "$a" | wc -l) binaries byte-identical"
+    echo "reproducible: $(ls "$a" | wc -l) binaries & rpms byte-identical"
 
 [group('release')]
 [positional-arguments]
@@ -273,7 +298,8 @@ release-assets tag out=(dist / "release"):
     if [[ -e "$out" ]] && [[ -n "$(ls -A "$out")" ]]; then echo "$out is not empty; give a new or empty directory" >&2; exit 1; fi
     RELEASE_TAG="$tag" just build "$out"
     just static-check "$out"
-    (cd "$out" && sha256sum spawnah-linux-amd64 spawnah-linux-arm64 > SHA256SUMS)
+    RELEASE_TAG="$tag" just rpm "$out"
+    (cd "$out" && sha256sum spawnah-linux-amd64 spawnah-linux-arm64 spawnah-*.rpm > SHA256SUMS)
     cat "$out/SHA256SUMS"
 
 [group('release')]
@@ -316,7 +342,7 @@ release-sign tag dir provenance:
         podman run --rm --userns=keep-id --user "$(id -u):$(id -g)" -e ACTIONS_ID_TOKEN_REQUEST_URL -e ACTIONS_ID_TOKEN_REQUEST_TOKEN \
             -v "$dir:/release:z" -w /release {{ cosign_image }} "$@"
     }
-    for f in spawnah-linux-amd64 spawnah-linux-arm64 SHA256SUMS; do
+    for f in spawnah-linux-amd64 spawnah-linux-arm64 spawnah-*.rpm SHA256SUMS; do
         cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
         cosign verify-blob --bundle "$f.sigstore.json" --certificate-identity "$identity" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com "$f"
@@ -358,7 +384,7 @@ release-publish tag ref:
     pre=()
     [[ "$tag" != *-* ]] || pre=(--prerelease)
     gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$tag" --generate-notes "${pre[@]}" \
-        spawnah-linux-amd64 spawnah-linux-arm64 SHA256SUMS ./*.sigstore.json
+        spawnah-linux-amd64 spawnah-linux-arm64 spawnah-*.rpm SHA256SUMS ./*.sigstore.json
 
 [group('ci')]
 runner-podman:
