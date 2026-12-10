@@ -144,7 +144,12 @@ func (a *Applier) Apply(ctx context.Context, actions []plan.Action) error {
 		} else {
 			a.Logf("%s: %s", act.ID(), verb(act.Op))
 		}
-		err := a.one(ctx, act)
+		var err error
+		if act.Kind() == resource.KindNetwork && act.Op != plan.Delete {
+			err = a.oneNetwork(ctx, act)
+		} else {
+			err = a.one(ctx, act)
+		}
 		if err == nil {
 			continue
 		}
@@ -263,11 +268,6 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 			return err
 		}
 	case plan.Create:
-		if act.Desired.Kind == resource.KindNetwork {
-			if err := a.bridgeFree(act.Desired); err != nil {
-				return err
-			}
-		}
 		// Leftovers of a create or delete that failed part-way: no unit owned
 		// them.
 		if act.Desired.Kind == resource.KindVM {
@@ -884,10 +884,33 @@ func writeFile(path, content string, mode os.FileMode) error {
 // bridgeName is resource.BridgeName; tests make names clash with it.
 var bridgeName = resource.BridgeName
 
+// oneNetwork applies an action that writes or starts a network's unit, once
+// no other network's bridge has its name. The check and the write are one
+// at a time on the host: two of the API's clients apply at once.
+func (a *Applier) oneNetwork(ctx context.Context, act plan.Action) error {
+	lock := a.path("/run/spawnah/.bridges.lock")
+	if err := os.MkdirAll(filepath.Dir(lock), 0o755); err != nil { //nolint:gosec // as the console sockets' directory
+		return err
+	}
+	f, err := os.OpenFile(lock, os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // a fixed path
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil { //nolint:gosec // a descriptor fits an int
+		return err
+	}
+	if err := a.bridgeFree(act.Desired); err != nil {
+		return err
+	}
+	return a.one(ctx, act)
+}
+
 // bridgeFree refuses a network whose bridge name is another network's: the
 // name is a short hash, and a client of the API picks its networks' names.
 // The bridge's label catches the same at run time, but not on a bridge an
-// older spawnah made, which has none.
+// older spawnah made, which has none. It names nothing of the other's, which
+// may be another client's.
 func (a *Applier) bridgeFree(r *resource.Resource) error {
 	nets, err := host.DiscoverNetworks(a.Unit.UnitDir)
 	if err != nil {
@@ -896,7 +919,7 @@ func (a *Applier) bridgeFree(r *resource.Resource) error {
 	want := bridgeName(r.Project, r.Name)
 	for _, n := range nets {
 		if (n.Project != r.Project || n.Name != r.Name) && bridgeName(n.Project, n.Name) == want {
-			return hint.New(fmt.Sprintf("%s: its bridge, %s, would be the bridge of project %s's network %s", r.ID(), want, n.Project, n.Name),
+			return hint.New(fmt.Sprintf("%s: its bridge's name, %s, is another network's on this host", r.ID(), want),
 				"give the network another name")
 		}
 	}

@@ -36,6 +36,8 @@ const (
 	// cardSchema applies only to VMs with a network card: 2 puts each at a PCI
 	// address of spawnah's.
 	cardSchema = "2"
+	// switchSchema applies only to switch networks: 1 names their owner.
+	switchSchema = "1"
 )
 
 const (
@@ -323,7 +325,7 @@ func FromConfig(c *config.Config) []Resource {
 		}
 		out = append(out, Resource{
 			Project: c.Project, Kind: KindNetwork, Name: name,
-			Hash: hash(netSchema, spec), Network: spec,
+			Hash: hash(netVersion(spec), spec), Network: spec,
 		})
 	}
 	deps := map[string][]string{}
@@ -473,6 +475,13 @@ func vmVersion(v *VM) string {
 		version += "+c" + cardSchema
 	}
 	return version
+}
+
+func netVersion(n *Network) string {
+	if n.Mode == config.ModeSwitch {
+		return netSchema + "+s" + switchSchema
+	}
+	return netSchema
 }
 
 func hash(version string, v any) string {
