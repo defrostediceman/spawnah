@@ -323,15 +323,12 @@ disk_import = "sha256:3f2a…"
   listens there, whatever keys the spec injects. `spawnah exec` uses it.
 - `inject.hostname` only applies to an image with no hostname of its own: a
   static `/etc/hostname` in the image wins.
-- A `nat` or `routed` network's traffic is forwarded by the host, so the host's firewall must
-  allow forwarding from the network's bridge to the uplink, and for a
-  `routed` one from the uplink to the bridge as well. With firewalld a
-  bridge in no zone is treated as the default zone, which works when the
-  uplink is in that zone and the zone forwards within itself (the default).
-  With the uplink in no zone as well, guests had no way out at all on one
-  host (Fedora 44), and between two bridges in no zone firewalld rejected
-  what one spawnah network sent to another (Fedora 45). Put the uplink and
-  each bridge (`sp-` and ten hex digits, as `spawnah inspect NETWORK` shows)
-  in a zone that forwards, then `firewall-cmd --reload`:
-  `firewall-cmd --permanent --zone=public --add-interface=eth0 --add-interface=sp-3fa9c1d0e2`.
-  `spawnah check` says whether they share one, and the command to run if not.
+- A `nat` or `routed` network's traffic is forwarded by the host, through
+  any firewall it has as well as spawnah's rules. Where firewalld runs,
+  each such network puts its bridge in firewalld's zone `spawnah` while it
+  runs, and again within a second if firewalld is reloaded. The zone lets
+  the guests' traffic through, as libvirt's zone does, and is written to
+  `/etc/firewalld/zones` if no package installed it. A bridge an admin has
+  put in another zone is left there. What may reach a `routed` network's
+  guests from outside stays firewalld's to allow. `spawnah check` says
+  which zone each bridge is in.
