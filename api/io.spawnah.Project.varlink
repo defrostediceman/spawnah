@@ -163,8 +163,9 @@ method AttachConsole(namespace: string, name: string, read_only: ?bool) -> ()
 # pcap stream (microseconds, Ethernet), until max_seconds or max_bytes is
 # reached, the network goes down or restarts, or the caller closes the
 # connection or the side of it that it sends on. Each limit defaults to, and
-# may not exceed, the client's policy, and max_bytes is at least 24; a policy without a [capture] table
-# allows no capture. snaplen (default and most 262144) is the most kept of each frame.
+# may not exceed, the client's policy, and max_bytes is at least 24; a
+# policy without a [capture] table allows no capture. snaplen (default and
+# most 262144) is the most kept of each frame.
 # Frames are dropped, not queued, while the caller reads too slowly, so the
 # capture never holds the network back.
 # Errors: NotFound, InvalidSpec for a network that is not up, and
