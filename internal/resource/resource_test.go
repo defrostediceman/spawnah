@@ -220,3 +220,15 @@ func TestCredentialSchemaOnlyTouchesVMsWithCommands(t *testing.T) {
 		t.Error("a VM with a credential command lacks the credential schema in its hash")
 	}
 }
+
+// An imported disk is part of what the disk is made from, so another digest
+// rebuilds it.
+func TestDiskImportHash(t *testing.T) {
+	vm := func(d string) Resource {
+		return load(t, "project = \"lab\"\n[vm.a]\ndisk_import = \"sha256:"+strings.Repeat(d, 64)+"\"\n")[0]
+	}
+	a, b := vm("a"), vm("b")
+	if a.VM.DiskImport == "" || a.DiskHash == b.DiskHash || a.Hash == b.Hash {
+		t.Errorf("a %+v\nb %+v", a, b)
+	}
+}

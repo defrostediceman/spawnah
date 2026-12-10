@@ -60,6 +60,8 @@ type Applier struct {
 	Unit     unit.Options
 	// TreeDir is where the unpacked images are.
 	TreeDir string
+	// CacheDir holds the cached disks and the imported ones.
+	CacheDir string
 	// Root is prepended to data paths; empty outside tests.
 	Root string
 	// LeaveStopped keeps a refresh from starting a VM that was stopped on
@@ -96,6 +98,11 @@ func (a *Applier) Apply(ctx context.Context, actions []plan.Action) error {
 		}
 		if err := a.checkData(act); err != nil {
 			return fmt.Errorf("%s: %w", act.ID(), err)
+		}
+		if d := act.Desired.VM.DiskImport; d != "" && (act.Op == plan.Create || act.Op == plan.Replace) {
+			if _, err := image.Find(a.path(a.CacheDir), d); err != nil {
+				return fmt.Errorf("%s: %w", act.ID(), err)
+			}
 		}
 		if a.SafeProgram != nil {
 			for _, name := range sortedNames(act.Desired.VM.CredentialCommands) {
@@ -211,7 +218,7 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 	case plan.Replace:
 		// The new base disk first: if the image cannot be had, the VM and
 		// its old disk are left as they were.
-		if from := act.Desired.VM.DiskFrom; from != "" {
+		if from := a.diskSource(act.Desired.VM); from != "" {
 			if _, err := os.Stat(from); err != nil {
 				return err
 			}
@@ -260,7 +267,7 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 	if r.Kind == resource.KindVM {
 		// Which cached disk the VM's own came from is recorded likewise: the
 		// one just copied, or for a disk that is kept the one on record.
-		if act.Existing != nil && r.VM.DiskFrom == "" {
+		if act.Existing != nil && a.diskSource(r.VM) == "" {
 			r.Base = act.Existing.Base
 		}
 		from, digest, err := a.prepareVM(ctx, r, act.Desired.ImageDigest != "")
@@ -527,9 +534,9 @@ func sortedNames[V any](m map[string]V) []string {
 func (a *Applier) prepareVM(ctx context.Context, r resource.Resource, lookedUp bool) (from, digest string, err error) {
 	dir := a.path(resource.VMDir(r.Project, r.Name))
 	disk := filepath.Join(dir, "disk.raw")
-	if _, err := os.Stat(disk); errors.Is(err, os.ErrNotExist) && r.VM.DiskFrom != "" {
-		if err := a.copyDisk(ctx, r.VM, dir, disk); err != nil {
-			return "", "", fmt.Errorf("copying %s: %w", r.VM.DiskFrom, err)
+	if _, err := os.Stat(disk); errors.Is(err, os.ErrNotExist) && a.diskSource(r.VM) != "" {
+		if err := a.copyDisk(ctx, a.diskSource(r.VM), r.VM.Disk, dir, disk); err != nil {
+			return "", "", fmt.Errorf("copying %s: %w", a.diskSource(r.VM), err)
 		}
 	} else if errors.Is(err, os.ErrNotExist) {
 		// The base disk first: if the image cannot be had, nothing of the
@@ -554,19 +561,27 @@ func (a *Applier) prepareVM(ctx context.Context, r resource.Resource, lookedUp b
 	return from, digest, a.prepareFiles(r, dir)
 }
 
-func (a *Applier) copyDisk(ctx context.Context, v *resource.VM, dir, disk string) error {
+// diskSource is the file a VM's disk is a copy of, for one with no image.
+func (a *Applier) diskSource(v *resource.VM) string {
+	if v.DiskImport != "" {
+		return a.path(image.ImportPath(a.CacheDir, v.DiskImport))
+	}
+	return v.DiskFrom
+}
+
+func (a *Applier) copyDisk(ctx context.Context, src string, size uint64, dir, disk string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	tmp := disk + ".tmp"
 	_ = os.Remove(tmp)
-	if err := a.Convert(ctx, v.DiskFrom, tmp); err != nil {
+	if err := a.Convert(ctx, src, tmp); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
 	info, err := os.Stat(tmp)
-	if err == nil && uint64(info.Size()) < v.Disk { //nolint:gosec // a size is never negative
-		err = os.Truncate(tmp, int64(v.Disk)) //nolint:gosec // config bounds it
+	if err == nil && uint64(info.Size()) < size { //nolint:gosec // a size is never negative
+		err = os.Truncate(tmp, int64(size)) //nolint:gosec // config bounds it
 	}
 	if err == nil {
 		err = os.Chmod(tmp, 0o600)

@@ -10,8 +10,9 @@ other key:
 | `network.NAME.mode` | `nat` | `nat`: guests reach the outside through the host, as the host. `routed`: the same with their own addresses, and the outside reaches them. `isolated`: guests reach nothing but each other, and only the host reaches them |
 | `network.NAME.isolate_guests` | `false` | The VMs on the network cannot reach each other, only the host and what the mode allows beyond it |
 | `network.NAME.subnet` | required | An IPv4 network from /16 to /29. The host takes the first address |
-| `vm.NAME.image` | required, or `disk_from` | A bootc container image |
+| `vm.NAME.image` | required, or `disk_from` or `disk_import` | A bootc container image |
 | `vm.NAME.disk_from` | none | A disk file, raw or qcow2, that the VM's disk is a copy of, in place of an image. See [disks from elsewhere](vms.md#disks-from-elsewhere) |
+| `vm.NAME.disk_import` | none | The digest `spawnah import` printed for a disk file, in place of an image or `disk_from`. See [imported disks](vms.md#imported-disks) |
 | `vm.NAME.cpus` | `1` | |
 | `vm.NAME.memory` | `2G` | At least 256M |
 | `vm.NAME.disk` | `10G` | At least 4G |

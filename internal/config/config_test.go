@@ -421,6 +421,25 @@ func TestDiskFrom(t *testing.T) {
 	}
 }
 
+func TestDiskImport(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("ab", 32)
+	c, err := Parse(`project="lab"`+"\n[vm.a]\ndisk_import=\""+digest+"\"\n", t.TempDir())
+	if err != nil || c.VMs["a"].DiskImport != digest {
+		t.Fatalf("disk_import = %q, %v", c.VMs["a"].DiskImport, err)
+	}
+	for in, want := range map[string]string{
+		"disk_import=\"sha256:abc\"\n":                                          "64 lower-case hex",
+		"disk_import=\"" + strings.ToUpper(digest) + "\"\n":                     "64 lower-case hex",
+		"disk_import=\"" + digest + "\"\nimage=\"x\"\n":                         "one of image, disk_from and disk_import",
+		"disk_import=\"" + digest + "\"\ndisk_from=\"/x\"\n":                    "one of image, disk_from and disk_import",
+		"disk_import=\"" + digest + "\"\n[vm.a.install]\nfilesystem=\"ext4\"\n": "has no image",
+	} {
+		if _, err := Parse(`project="lab"`+"\n[vm.a]\n"+in, t.TempDir()); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: err = %v; want %q", in, err, want)
+		}
+	}
+}
+
 // inject.files: guest paths are checked, host paths made absolute and never
 // read here.
 func TestInjectFiles(t *testing.T) {

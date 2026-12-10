@@ -85,6 +85,9 @@ type Network struct {
 type VM struct {
 	Machine string `json:"machine"`
 	Image   string `json:"image"`
+	// DiskImport is the digest of an imported disk file the VM's disk is a
+	// copy of.
+	DiskImport string `json:"disk_import,omitempty"`
 	// DiskFrom is the disk file the VM's disk is a copy of, for one with no
 	// image.
 	DiskFrom string `json:"disk_from,omitempty"`
@@ -327,6 +330,7 @@ func FromConfig(c *config.Config) []Resource {
 			Machine:             MachineName(c.Project, name),
 			Image:               v.Image,
 			DiskFrom:            v.DiskFrom,
+			DiskImport:          v.DiskImport,
 			CPUs:                v.CPUs,
 			Memory:              uint64(v.Memory),
 			Disk:                uint64(v.Disk),
@@ -381,11 +385,12 @@ func FromConfig(c *config.Config) []Resource {
 			Project: c.Project, Kind: KindVM, Name: name,
 			Hash: hash(vmVersion(spec), spec),
 			DiskHash: hash(diskSchema, struct {
-				Image    string
-				Disk     uint64
-				Install  *Install `json:",omitempty"`
-				DiskFrom string   `json:",omitempty"`
-			}{spec.Image, spec.Disk, spec.Install, spec.DiskFrom}),
+				Image      string
+				Disk       uint64
+				Install    *Install `json:",omitempty"`
+				DiskFrom   string   `json:",omitempty"`
+				DiskImport string   `json:",omitempty"`
+			}{spec.Image, spec.Disk, spec.Install, spec.DiskFrom, spec.DiskImport}),
 			VM: spec,
 		})
 	}
