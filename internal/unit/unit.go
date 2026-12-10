@@ -18,6 +18,7 @@ import (
 	"github.com/defrostediceman/spawnah/internal/console"
 	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/resource"
+	"github.com/defrostediceman/spawnah/internal/vmspawn"
 )
 
 type File struct {
@@ -438,6 +439,19 @@ func vmSpawnArgs(v *resource.VM, dir, volume string) []string {
 		args = append(args, "--load-credential="+name+":"+commandCredPath(v.Machine, name))
 	}
 	return args
+}
+
+// VMSpawnOptions is the systemd-vmspawn options the VM's unit passes, named as
+// vmspawn.Since names them.
+func VMSpawnOptions(v *resource.VM) []string {
+	var out []string
+	for _, a := range vmSpawnArgs(v, "/", "/volume")[1:] {
+		if a != vmspawn.BIOS {
+			a, _, _ = strings.Cut(a, "=")
+		}
+		out = append(out, a)
+	}
+	return out
 }
 
 // credsDir stands in a command line for the unit's credentials directory,

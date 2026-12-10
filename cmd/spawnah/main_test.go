@@ -1008,6 +1008,9 @@ func TestEncryptedAuthFile(t *testing.T) {
 	f.writeSpec("auth_file = \"/etc/spawnah/auth.cred\"\n" + spec)
 	var plainPath, plainContent string
 	f.env.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if name == "systemd-vmspawn" {
+			return nil, errors.New("not here")
+		}
 		if name != "systemd-creds" || strings.Join(args, " ") != "decrypt --no-ask-password --name= /etc/spawnah/auth.cred -" {
 			t.Errorf("ran %s %q", name, args)
 		}
@@ -1499,5 +1502,45 @@ func TestSweepAuthFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(aged); !os.IsNotExist(err) {
 		t.Errorf("aged file: %v", err)
+	}
+}
+
+// On a host whose vmspawn lacks an option, check says which VMs cannot run
+// and plan refuses those.
+func TestOlderVMSpawn(t *testing.T) {
+	help, err := os.ReadFile("../../internal/vmspawn/testdata/help-older.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFixture(t)
+	f.env.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		switch {
+		case name == "systemd-vmspawn" && args[0] == "--version":
+			return []byte("systemd 259 (259.3)\n"), nil
+		case name == "systemd-vmspawn" && args[0] == "--help":
+			return help, nil
+		case name == "systemd-vmspawn":
+			return []byte("/usr/share/qemu/firmware/50-edk2-ovmf-nosb.json\n"), nil
+		}
+		return nil, errors.New("not found")
+	}
+	cmdCheck(f.env)
+	for _, want := range []string{
+		"ok       vmspawn options       --machine --image",
+		"missing  uefi vms              needs --efi-nvram-state (systemd 261 or later)",
+		"missing  ephemeral vms         needs --ephemeral (systemd 260 or later)",
+		"ok       tpm                   --tpm-state",
+	} {
+		if !strings.Contains(f.out.String(), want) {
+			t.Errorf("missing %q in:\n%s", want, f.out)
+		}
+	}
+
+	f.out.Reset()
+	code := run(f.env, []string{"plan", "-f", f.specPath})
+	if out := f.out.String(); code != exitError ||
+		!strings.Contains(out, "vm.web: this host's systemd-vmspawn (systemd 259) has no --efi-nvram-state\nhint: these need systemd 261 or later") ||
+		!strings.Contains(out, "1 VM(s) need what this host's systemd-vmspawn lacks") {
+		t.Errorf("plan: code %d\n%s", code, out)
 	}
 }

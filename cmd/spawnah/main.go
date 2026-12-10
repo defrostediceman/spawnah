@@ -36,6 +36,7 @@ import (
 	"github.com/defrostediceman/spawnah/internal/registry"
 	"github.com/defrostediceman/spawnah/internal/resource"
 	"github.com/defrostediceman/spawnah/internal/unit"
+	"github.com/defrostediceman/spawnah/internal/vmspawn"
 )
 
 // Set by the build (see the justfile).
@@ -818,6 +819,9 @@ func cmdPlan(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 	}
 	e.noteUnrecorded(desired, existing)
 	e.render(actions, unchecked, held)
+	if err := e.refuseUnrunnable(ctx, actions); err != nil {
+		return exitError, err
+	}
 	if len(actions) > 0 {
 		return exitChanges, nil
 	}
@@ -1434,7 +1438,45 @@ func (e env) applyLocked(ctx context.Context, cfg *config.Config, actions []plan
 		}
 		defer unlock()
 	}
-	return e.applier(cfg).Apply(ctx, actions)
+	a := e.applier(cfg)
+	a.VMSpawn = e.vmspawnCheck(ctx)
+	return a.Apply(ctx, actions)
+}
+
+// vmspawnCheck reports what a VM's unit would pass that this host's
+// systemd-vmspawn lacks; nil if vmspawn could not be asked, which check says.
+func (e env) vmspawnCheck(ctx context.Context) func(*resource.VM) error {
+	if e.run == nil {
+		return nil
+	}
+	f, err := vmspawn.Probe(ctx, e.run)
+	if err != nil {
+		return nil
+	}
+	return func(v *resource.VM) error { return f.Check(unit.VMSpawnOptions(v)) }
+}
+
+// refuseUnrunnable names each VM in the plan that this host cannot run.
+func (e env) refuseUnrunnable(ctx context.Context, actions []plan.Action) error {
+	check := e.vmspawnCheck(ctx)
+	if check == nil {
+		return nil
+	}
+	n := 0
+	for _, act := range actions {
+		if !apply.WritesVMUnit(act) {
+			continue
+		}
+		if err := check(act.Desired.VM); err != nil {
+			n++
+			fmt.Fprintf(e.stderr, "%s: %v\nhint: %s\n", act.ID(), err, hint.Of(err))
+		}
+	}
+	if n == 0 {
+		return nil
+	}
+	return hint.New(fmt.Sprintf("%d VM(s) need what this host's systemd-vmspawn lacks", n),
+		"up leaves them out and makes the rest")
 }
 
 func (e env) authFile(cfg *config.Config) string {
