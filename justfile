@@ -397,6 +397,8 @@ release-sign tag dir provenance:
         podman run --rm --userns=keep-id --user "$(id -u):$(id -g)" -e ACTIONS_ID_TOKEN_REQUEST_URL -e ACTIONS_ID_TOKEN_REQUEST_TOKEN \
             -v "$dir:/release:z" -w /release {{ cosign_image }} "$@"
     }
+    cd "$dir"
+    shopt -s failglob
     for f in spawnah-linux-amd64 spawnah-linux-arm64 spawnah-*.rpm SHA256SUMS; do
         cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
         cosign verify-blob --bundle "$f.sigstore.json" --certificate-identity "$identity" \
