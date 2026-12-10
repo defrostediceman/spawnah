@@ -92,7 +92,7 @@ Both are built. Measured on systemd 262.1 with Fedora Cloud Base 45, CentOS Stre
 
 - `--ephemeral` puts a throwaway layer over `--image` and never writes the image: its content and modification time are unchanged after any run. Two VMs can run from one image file at once.
 - The layer is an unlinked file in vmspawn's runtime directory, which is `/run/systemd/vmspawn/<machine>` and so in memory: a guest that wrote 1 GiB took 1 GiB of a host with no swap. There is no flag for another place, but vmspawn takes `$RUNTIME_DIRECTORY` as the parent of that directory. spawnah sets it to `run` in the VM's own directory, and looks for the control socket there too.
-- Before systemd 262 the layer is QEMU's `snapshot=on`, made under `$TMPDIR`, else `/var/tmp`, which spawnah's units keep in memory; spawnah sets `TMPDIR` to the same `run` directory.
+- Before systemd 261 the layer is QEMU's `snapshot=on`, made under `$TMPDIR`, else `/var/tmp`, which spawnah's units keep in memory; spawnah sets `TMPDIR` to the same `run` directory.
 - The layer's space is returned when vmspawn exits, however it exits. A vmspawn that is killed leaves the rest of its runtime directory, which spawnah empties at the next start.
 - A guest that powers off makes vmspawn exit 0. A guest that reboots, or panics with `kernel.panic` set, restarts inside the same vmspawn and keeps the layer: only a new vmspawn gives a new root.
 - With `Restart=always` a guest that powers off 30 seconds after boot is restarted for ever; systemd's start limit (5 starts in 10 seconds) only catches a vmspawn that fails at once.
