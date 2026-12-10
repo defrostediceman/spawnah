@@ -309,6 +309,35 @@ func TestCheck(t *testing.T) {
 	}
 }
 
+func TestCheckSELinuxLabel(t *testing.T) {
+	oldOn, oldLabel := selinuxOn, fileLabel
+	t.Cleanup(func() { selinuxOn, fileLabel = oldOn, oldLabel })
+	f := newFixture(t)
+	f.env.bin = "/var/opt/spawnah/bin/spawnah"
+	for _, c := range []struct {
+		on    bool
+		label string
+		want  string
+	}{
+		{false, "", "SELinux is off"},
+		{true, "system_u:object_r:bin_t:s0", "/var/opt/spawnah/bin/spawnah: bin_t"},
+		{true, "system_u:object_r:var_lib_t:s0", "is var_lib_t, not bin_t"},
+	} {
+		selinuxOn = func() bool { return c.on }
+		fileLabel = func(string) (string, error) { return c.label, nil }
+		got, err := binaryLabel(context.Background(), f.env)
+		if c.label == "system_u:object_r:var_lib_t:s0" {
+			if !errors.As(err, new(warning)) || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "restorecon -Rv /var/opt/spawnah/bin") {
+				t.Errorf("%s: %v", c.label, err)
+			}
+			continue
+		}
+		if err != nil || got != c.want {
+			t.Errorf("%v %s: %q %v", c.on, c.label, got, err)
+		}
+	}
+}
+
 func TestConsoleArguments(t *testing.T) {
 	f := newFixture(t)
 	f.env.root = true
