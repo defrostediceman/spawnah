@@ -1302,29 +1302,32 @@ func TestDiskFormat(t *testing.T) {
 	if err := os.WriteFile(raw, []byte("boot sector"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ path, told, probed, want, err string }{
-		{qcow, `{"format":"qcow2","format-specific":{"type":"qcow2","data":{}}}`, "", "qcow2", ""},
-		{raw, `{"format":"raw"}`, `{"format":"raw"}`, "raw", ""},
-		{raw, `{"format":"raw"}`, `{"format":"vmdk"}`, "", `is a "vmdk" disk`},
-		{qcow, `{"format":"qcow2","backing-filename":"/etc/shadow"}`, "", "", "reads a backing file, /etc/shadow"},
-		{qcow, `{"format":"qcow2","format-specific":{"type":"qcow2","data":{"data-file":"/dev/sda"}}}`, "", "", "keeps its data in another file, /dev/sda"},
-		{qcow, `{"format":"qcow2","encrypted":true}`, "", "", "is encrypted"},
+	for _, tc := range []struct{ path, told, want, err string }{
+		{qcow, `{"format":"qcow2","format-specific":{"type":"qcow2","data":{}}}`, "qcow2", ""},
+		{raw, `{"format":"raw"}`, "raw", ""},
+		{qcow, `{"format":"qcow2","backing-filename":"/etc/shadow"}`, "", "reads a backing file, /etc/shadow"},
+		{qcow, `{"format":"qcow2","format-specific":{"type":"qcow2","data":{"data-file":"/dev/sda"}}}`, "", "keeps its data in another file, /dev/sda"},
+		{qcow, `{"format":"qcow2","encrypted":true}`, "", "is encrypted"},
 	} {
-		run := func(_ context.Context, name string, args ...string) ([]byte, error) {
-			if name != "qemu-img" || args[0] != "info" {
+		run := func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			// Always told the format, and given a time to give up by.
+			if _, ok := ctx.Deadline(); name != "qemu-img" || args[0] != "info" || !slices.Contains(args, "-f") || !ok {
 				t.Fatalf("ran %s %v", name, args)
 			}
-			if slices.Contains(args, "-f") {
-				return []byte(tc.told), nil
-			}
-			return []byte(tc.probed), nil
+			return []byte(tc.told), nil
 		}
 		got, err := diskFormat(context.Background(), run, tc.path)
 		if got != tc.want && tc.err == "" || (tc.err == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.err) {
 			t.Errorf("%s: %q, %v", tc.told, got, err)
 		}
 	}
-	// What the header says is refused before qemu-img is asked anything.
+	// What the header says is refused before qemu-img is asked anything: a
+	// file that names others, as a vmdk descriptor does, is never opened by
+	// qemu at all.
+	vmdk := filepath.Join(dir, "d.vmdk")
+	if err := os.WriteFile(vmdk, []byte("# Disk DescriptorFile\nRW 8 FLAT \"/tmp/fifo\" 0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	backed := append([]byte("QFI\xfb\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00\x68"), make([]byte, 96)...)
 	if err := os.WriteFile(qcow, backed, 0o600); err != nil {
 		t.Fatal(err)
@@ -1332,6 +1335,9 @@ func TestDiskFormat(t *testing.T) {
 	never := func(context.Context, string, ...string) ([]byte, error) { t.Fatal("qemu-img was run"); return nil, nil }
 	if _, err := diskFormat(context.Background(), never, qcow); err == nil || !strings.Contains(err.Error(), "backing file") {
 		t.Errorf("backing file in the header: %v", err)
+	}
+	if _, err := diskFormat(context.Background(), never, vmdk); err == nil || !strings.Contains(err.Error(), "a vmdk disk") {
+		t.Errorf("vmdk descriptor: %v", err)
 	}
 }
 
