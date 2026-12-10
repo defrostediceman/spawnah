@@ -8,9 +8,14 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
+
+	"github.com/defrostediceman/spawnah/internal/resource"
+	"github.com/defrostediceman/spawnah/internal/unit"
+	"github.com/defrostediceman/spawnah/internal/vmspawn"
 )
 
 type prerequisite struct {
@@ -83,23 +88,71 @@ func firmware(ctx context.Context, e env) []string {
 	return strings.Fields(string(out))
 }
 
+// capabilities are the kinds of VM whose units pass different vmspawn options.
+var capabilities = []struct {
+	name string
+	vm   resource.VM
+}{
+	{"uefi vms", resource.VM{}},
+	{"bios vms", resource.VM{Firmware: "bios"}},
+	{"ephemeral vms", resource.VM{Ephemeral: true}},
+	{"data disks", resource.VM{Data: 1}},
+	{"network cards", resource.VM{Bridge: "b"}},
+	{"tpm", resource.VM{TPM: true}},
+	{"secure boot", resource.VM{SecureBoot: true}},
+	{"own secure boot keys", resource.VM{SecureBoot: true, SecureBootVars: "v"}},
+}
+
 func cmdCheck(e env) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	w := tabwriter.NewWriter(e.stdout, 0, 0, 2, ' ', 0)
 	code := exitOK
-	for _, p := range prerequisites() {
-		found, err := p.probe(ctx, e)
+	report := func(name string, required bool, found string, err error) {
 		switch {
 		case err == nil:
-			fmt.Fprintf(w, "ok\t%s\t%s\n", p.name, found)
-		case p.required:
-			fmt.Fprintf(w, "failed\t%s\t%v\n", p.name, err)
+			fmt.Fprintf(w, "ok\t%s\t%s\n", name, found)
+		case required:
+			fmt.Fprintf(w, "failed\t%s\t%v\n", name, err)
 			code = exitError
 		default:
-			fmt.Fprintf(w, "missing\t%s\t%v\n", p.name, err)
+			fmt.Fprintf(w, "missing\t%s\t%v\n", name, err)
+		}
+	}
+	for _, p := range prerequisites() {
+		found, err := p.probe(ctx, e)
+		report(p.name, p.required, found, err)
+	}
+	if f, err := vmspawn.Probe(ctx, e.run); err == nil {
+		// Only what every VM passes is required; the rest limit some VMs.
+		var every []string
+		for i, c := range capabilities {
+			opts := unit.VMSpawnOptions(&c.vm)
+			if i == 0 {
+				every = opts
+			}
+			every = slices.DeleteFunc(every, func(o string) bool { return !slices.Contains(opts, o) })
+		}
+		report("vmspawn options", true, strings.Join(every, " "), needs(f, every))
+		// Each line after the firmware's is what it adds to a default VM.
+		uefi := unit.VMSpawnOptions(&capabilities[0].vm)
+		for i, c := range capabilities {
+			base := uefi
+			if i < 2 {
+				base = every
+			}
+			opts := slices.DeleteFunc(unit.VMSpawnOptions(&c.vm), func(o string) bool { return slices.Contains(base, o) })
+			report(c.name, false, strings.Join(opts, " "), needs(f, opts))
 		}
 	}
 	_ = w.Flush()
 	return code
+}
+
+func needs(f vmspawn.Features, opts []string) error {
+	missing := f.Missing(opts)
+	if len(missing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("needs %s (systemd %d or later)", strings.Join(missing, " "), vmspawn.Needs(missing))
 }

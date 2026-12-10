@@ -13,6 +13,23 @@ no rootless mode.
 `spawnah check` reports each of these as ok or failed, and the two that only
 some VMs need (Secure Boot firmware and `swtpm`) as ok or missing.
 
+What a VM can be depends on the options this host's `systemd-vmspawn` has,
+which spawnah reads from its `--help`. `check` lists each kind of VM as ok or
+missing, with the systemd release that brings it:
+
+| VMs | Need | systemd |
+|---|---|---|
+| Any | `--keep-unit` | 258 |
+| UEFI, the default | `--efi-nvram-state` | 261 |
+| BIOS | `--firmware=bios` | 261 |
+| Ephemeral | `--ephemeral` | 260 |
+| With a data disk | `--bind-volume` | 261 |
+| With Secure Boot | `--firmware-features`, or `--efi-nvram-template` for your own keys | 261 |
+
+`--help` does not always list `--firmware`'s values; where it does not, BIOS is
+judged by the release. `plan` and `up` refuse a VM that needs an option this
+host lacks, before anything of it is made, and `up` makes the rest.
+
 The spawnah binary must be installed where systemd may execute it and only
 root can write, such as `/usr/local/bin`: its units call back into it as root.
 `up` refuses to run from anywhere else.

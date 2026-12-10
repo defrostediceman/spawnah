@@ -1352,3 +1352,32 @@ func TestFailedContainerDoesNotStopTheRest(t *testing.T) {
 		t.Errorf("the VM after it was not made: %v", f.sd.calls)
 	}
 }
+
+// A VM this host's vmspawn cannot run is refused before anything of it is
+// written, and the others are still made.
+func TestVMSpawnRefusesOnlyThatVM(t *testing.T) {
+	f := newFixture(t)
+	f.a.VMSpawn = func(v *resource.VM) error {
+		if v.Ephemeral {
+			return errors.New("this host's systemd-vmspawn has no --ephemeral")
+		}
+		return nil
+	}
+	c, err := config.Parse(spec+"\n[vm.eph]\nimage = \"quay.io/example/os:1\"\nephemeral = true\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
+	if err == nil || !strings.Contains(err.Error(), "vm.eph") || !strings.Contains(err.Error(), "--ephemeral") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.unitDir, "spawnah-lab-vm-web.service")); err != nil {
+		t.Error("vm.web was not made")
+	}
+	if _, err := os.Stat(filepath.Join(f.unitDir, "spawnah-lab-vm-eph.service")); !errors.Is(err, os.ErrNotExist) {
+		t.Error("vm.eph's unit was written")
+	}
+	if _, err := os.Stat(filepath.Join(f.root, resource.VMDir("lab", "eph"))); !errors.Is(err, os.ErrNotExist) {
+		t.Error("vm.eph's directory was made")
+	}
+}

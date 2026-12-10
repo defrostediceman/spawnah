@@ -65,7 +65,10 @@ type Applier struct {
 	// LeaveStopped keeps a refresh from starting a VM that was stopped on
 	// purpose, by down or stop: what a timer runs must not undo that.
 	LeaveStopped bool
-	Logf         func(format string, args ...any)
+	// VMSpawn, if set, reports an error unless this host's systemd-vmspawn
+	// takes every option the VM's unit would pass.
+	VMSpawn func(*resource.VM) error
+	Logf    func(format string, args ...any)
 }
 
 func (a *Applier) path(p string) string { return filepath.Join(a.Root, p) }
@@ -159,7 +162,22 @@ func verb(op plan.Op) string {
 	}[op]
 }
 
+// WritesVMUnit reports whether carrying out the action may write a VM's unit.
+func WritesVMUnit(act plan.Action) bool {
+	if act.Desired == nil || act.Desired.Kind != resource.KindVM || act.Op == plan.Delete {
+		return false
+	}
+	return act.Op != plan.Start || act.Existing == nil || !act.Existing.Active
+}
+
 func (a *Applier) one(ctx context.Context, act plan.Action) error {
+	// Refused before anything changes, so the rest go on and no unit is
+	// written that would fail at start.
+	if a.VMSpawn != nil && WritesVMUnit(act) {
+		if err := a.VMSpawn(act.Desired.VM); err != nil {
+			return err
+		}
+	}
 	switch act.Op {
 	case plan.Delete:
 		return a.remove(ctx, *act.Existing)
