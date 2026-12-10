@@ -41,8 +41,8 @@ spawnah serves DHCP on a packet socket, so a host firewall cannot block it.
   install these rules does not start. Only VMs' own taps are kept apart:
   an interface someone attaches to the bridge by hand is not.
 - With `default_route = false` on a `nat` or `routed` network, DHCP gives
-  an address and the resolvers but no router, so a guest with another card
-  keeps its default route there. The network is still on-link, and the host
+  an address but no router and no DNS servers, so a guest with another card
+  keeps its default route, and its DNS, there. The network is still on-link, and the host
   still forwards what a guest routes to it. Changing it restarts the network
   and the VMs on it.
 - A VM's `ip` reaches it by DHCP, so the guest must ask for an address in
@@ -95,8 +95,8 @@ ip       = "10.50.0.20"   # on lan, the first
 - The guest names its cards by where they sit on its bus, not by the order
   above: tell them apart by MAC address.
 - Each network with a way out gives the guest a default route, so a VM on
-  two `nat` networks has two. Make the second network `isolated` when it is
-  only for reaching other VMs.
+  two `nat` networks has two. Give the second `default_route = false` to
+  keep one.
 - Adding or taking away a card restarts the VM.
 
 For more than one of the host's bridges, a card on a bridge before one on a

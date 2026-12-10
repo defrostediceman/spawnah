@@ -169,7 +169,9 @@ func containerResource(c *config.Config, name string, ct config.Container) Resou
 	// No way out: no network with one, and no gateway on the host's.
 	spec.Isolated = (len(ct.Networks) > 0 || spec.HostLink != nil) && ct.Gateway == ""
 	for _, n := range ct.Networks {
-		if m := c.Networks[n].Mode; m != config.ModeIsolated && m != config.ModeSwitch {
+		nw := c.Networks[n]
+		noRoute := nw.DefaultRoute != nil && !*nw.DefaultRoute
+		if nw.Mode != config.ModeIsolated && nw.Mode != config.ModeSwitch && !noRoute {
 			spec.Isolated = false
 		}
 	}

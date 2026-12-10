@@ -492,16 +492,16 @@ func TestDHCPIsolatedAdvertisesNoRoute(t *testing.T) {
 	}
 }
 
-// default_route = false: an address and the resolvers, but no router.
+// default_route = false: an address, but no router and no resolvers, which
+// the guest could not reach without one.
 func TestDHCPNoDefaultRoute(t *testing.T) {
 	p, _ := testPool(t, "10.61.0.0/24")
 	s := newDHCPServer(p, true, false, t.Logf)
-	s.dns = []net.IP{net.ParseIP("10.61.0.1")}
 	offer := s.reply(request(t, dhcpv4.MessageTypeDiscover, "52:54:00:00:00:01"))
 	if offer == nil {
 		t.Fatal("no offer")
 	}
-	if len(offer.Router()) != 0 || len(offer.DNS()) != 1 || offer.YourIPAddr.IsUnspecified() {
+	if len(s.dns) != 0 || len(offer.Router()) != 0 || len(offer.DNS()) != 0 || offer.YourIPAddr.IsUnspecified() {
 		t.Errorf("router %v, dns %v, address %v", offer.Router(), offer.DNS(), offer.YourIPAddr)
 	}
 }

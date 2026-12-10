@@ -22,8 +22,8 @@ import (
 type dhcpServer struct {
 	pool *Pool
 	mask net.IPMask
-	// router and dns are advertised only on networks with a way out, and the
-	// router only where the guests' default route is wanted.
+	// router and dns are advertised only on networks with a way out where
+	// the guests' default route is wanted.
 	router bool
 	dns    []net.IP
 	logf   func(format string, args ...any)
@@ -44,7 +44,9 @@ func newDHCPServer(pool *Pool, out, route bool, logf func(string, ...any)) *dhcp
 		logf:   logf,
 		busy:   make(chan struct{}, 8),
 	}
-	if out {
+	// The host's resolvers are off-link: only a card with the default route
+	// can reach them.
+	if out && route {
 		s.dns = hostResolvers()
 	}
 	return s
