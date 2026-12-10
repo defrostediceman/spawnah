@@ -48,6 +48,14 @@ func prerequisites() []prerequisite {
 			}
 			return "", fmt.Errorf("no QEMU binary found: install qemu-kvm")
 		}},
+		// vmspawn makes each run's SSH key with it, and will not start without.
+		{"ssh-keygen", true, func(context.Context, env) (string, error) {
+			path, err := exec.LookPath("ssh-keygen")
+			if err != nil {
+				return "", fmt.Errorf("not found: install openssh-clients; systemd-vmspawn needs it to start a VM")
+			}
+			return path, nil
+		}},
 		{"uefi firmware", true, func(ctx context.Context, e env) (string, error) {
 			n := len(firmware(ctx, e))
 			if n == 0 {
