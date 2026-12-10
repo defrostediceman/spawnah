@@ -1534,6 +1534,8 @@ func TestOlderVMSpawn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	bios := vmspawn.SeaBIOS
+	t.Cleanup(func() { vmspawn.SeaBIOS = bios })
 	vmspawn.SeaBIOS = filepath.Join(t.TempDir(), "none")
 	f := newFixture(t)
 	probes := 0
@@ -1559,7 +1561,7 @@ func TestOlderVMSpawn(t *testing.T) {
 		"ok       uefi vms              variables not kept (systemd 261 keeps them)",
 		"missing  bios vms              needs --firmware=bios (systemd 261 or later), or " + vmspawn.SeaBIOS + " from seabios-bin",
 		"ok       ephemeral vms         --ephemeral",
-		"ok       data disks            --extra-drive (systemd 261 has --bind-volume)",
+		"ok       data disks            attached by spawnah (systemd 261 has --bind-volume)",
 		"missing  secure boot           needs --firmware-features (systemd 261 or later)",
 	} {
 		if !strings.Contains(f.out.String(), want) {

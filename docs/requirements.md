@@ -22,15 +22,12 @@ missing, with the systemd release that brings it:
 | Any | `--keep-unit` | 258 | Refused |
 | UEFI, the default | `--efi-nvram-state` | 261 | Run, but firmware variables are not kept from one start to the next |
 | BIOS | `--firmware=bios` | 261 | Run on SeaBIOS (`seabios-bin`), which spawnah describes to vmspawn as firmware |
-| Ephemeral | `--ephemeral` | 260 | Run with QEMU's `-snapshot`, as `--ephemeral` does itself |
-| With a data disk | `--bind-volume` | 261 | Attached with `--extra-drive` |
+| Ephemeral | `--ephemeral` | 260 | Run with QEMU's `-snapshot`, as systemd 260's `--ephemeral` does |
+| With a data disk | `--bind-volume` | 261 | Attached by spawnah through QEMU, as `--bind-volume` attaches it |
 | With Secure Boot | `--firmware-features`, or `--efi-nvram-template` for your own keys | 261 | Refused |
 
 The choice is made each time a VM starts, so a host whose systemd is upgraded
 uses the newer options at the next start, with no change to the VM's unit.
-A data disk attached with `--extra-drive` has a serial number, the volume
-file's name, and the guest's flushes do not reach the host's disk, so a host
-crash can lose what the guest had just written.
 
 `check` fails when neither UEFI nor BIOS VMs can run. `--help` does not always
 list `--firmware`'s values; where it does not, BIOS is judged by the release.

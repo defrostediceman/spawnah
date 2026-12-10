@@ -30,7 +30,10 @@ func TestVMSpawnFallback(t *testing.T) {
 	t.Setenv("SYSTEMD_VMSPAWN_QEMU_EXTRA", "-netdev tap,id=nic1")
 	argv := strings.Fields("/usr/bin/systemd-vmspawn --image=/d/disk.raw --ephemeral --secure-boot=no --efi-nvram-state=/d/efi-vars")
 	got, err := f.env.vmspawnFallback(argv)
-	if err != nil || strings.Join(got, " ") != "/usr/bin/systemd-vmspawn --image=/d/disk.raw --secure-boot=no" ||
+	if err == nil {
+		err = prepare(got)
+	}
+	if err != nil || strings.Join(got.Argv, " ") != "/usr/bin/systemd-vmspawn --image=/d/disk.raw --secure-boot=no" ||
 		os.Getenv("SYSTEMD_VMSPAWN_QEMU_EXTRA") != "-netdev tap,id=nic1 -snapshot" {
 		t.Errorf("%v: %v %q", err, got, os.Getenv("SYSTEMD_VMSPAWN_QEMU_EXTRA"))
 	}
@@ -42,7 +45,7 @@ func TestVMSpawnFallback(t *testing.T) {
 
 	// Another command, or a vmspawn that cannot be asked, is left as it is.
 	f.env.run = func(context.Context, string, ...string) ([]byte, error) { return nil, errors.New("gone") }
-	if got, err := f.env.vmspawnFallback(argv); err != nil || strings.Join(got, " ") != strings.Join(argv, " ") {
+	if got, err := f.env.vmspawnFallback(argv); err != nil || strings.Join(got.Argv, " ") != strings.Join(argv, " ") || len(got.QEMU) > 0 {
 		t.Errorf("unasked: %v %v", err, got)
 	}
 }

@@ -22,7 +22,7 @@ const BIOS = "--firmware=bios"
 // Since is the systemd release that first has each option spawnah passes.
 var Since = map[string]int{
 	"--machine": 255, "--image": 255, "--secure-boot": 255, "--load-credential": 255,
-	"--cpus": 256, "--ram": 256, "--network-tap": 256, "--extra-drive": 256, "--tpm": 256, "--firmware": 256, "--console": 256,
+	"--cpus": 256, "--ram": 256, "--network-tap": 256, "--tpm": 256, "--firmware": 256, "--console": 256,
 	"--tpm-state": 258, "--keep-unit": 258,
 	"--ephemeral":   260,
 	"--bind-volume": 261, "--efi-nvram-state": 261, "--efi-nvram-template": 261, "--firmware-features": 261, BIOS: 261,
@@ -112,7 +112,7 @@ func (f Features) Check(options []string) error {
 	if f.Version > 0 {
 		here = fmt.Sprintf("this host's systemd-vmspawn (systemd %d)", f.Version)
 	}
-	if slices.Contains(missing, BIOS) && f.Has("--firmware") {
+	if slices.Contains(missing, BIOS) && f.CanSeaBIOS() {
 		return hint.New(fmt.Sprintf("%s has no %s, and there is no %s", here, strings.Join(missing, ", "), SeaBIOS),
 			"install seabios-bin, or systemd %d or later; spawnah check lists what this host can run", Needs(missing))
 	}

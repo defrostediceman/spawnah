@@ -165,7 +165,7 @@ func needs(f vmspawn.Features, opts []string) error {
 		return nil
 	}
 	err := fmt.Errorf("needs %s (systemd %d or later)", strings.Join(missing, " "), vmspawn.Needs(missing))
-	if slices.Contains(missing, vmspawn.BIOS) && f.Has("--firmware") {
+	if slices.Contains(missing, vmspawn.BIOS) && f.CanSeaBIOS() {
 		err = fmt.Errorf("%w, or %s from seabios-bin", err, vmspawn.SeaBIOS)
 	}
 	return err

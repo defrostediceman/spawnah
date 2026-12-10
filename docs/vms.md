@@ -225,8 +225,7 @@ when the VM's disk is rebuilt for a new image, size or install option, and it is
 away with an ephemeral VM's root.
 
 - The guest sees an empty second virtio disk from early boot, `/dev/vdb` on the
-  images tested, with no serial number (before systemd 261 it has one: see
-  [requirements](requirements.md)). Formatting and mounting it is the
+  images tested, with no serial number. Formatting and mounting it is the
   image's job. A line in `/etc/fstab` that names the device and has
   `x-systemd.makefs` does both:
 

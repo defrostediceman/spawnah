@@ -5,10 +5,11 @@ package vmspawn
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
+	"runtime"
 	"strings"
 
 	"github.com/defrostediceman/spawnah/internal/hint"
@@ -21,21 +22,26 @@ var SeaBIOS = "/usr/share/seabios/bios-256k.bin"
 // FirmwareDir holds spawnah's description of SeaBIOS for such a vmspawn.
 var FirmwareDir = filepath.Join(resource.DataDir, "firmware")
 
+// SeaBIOSDescriptor is the firmware description vmspawn is given for SeaBIOS.
+func SeaBIOSDescriptor() string { return filepath.Join(FirmwareDir, "seabios.json") }
+
+// CanSeaBIOS reports whether SeaBIOS may stand in: it is x86's, though
+// seabios-bin installs on any architecture.
+func (f Features) CanSeaBIOS() bool { return f.Has("--firmware") && runtime.GOARCH == "amd64" }
+
 // Without says how a VM is run when vmspawn lacks the option, or "" if it
 // cannot be.
 func (f Features) Without(option string) string {
 	switch option {
 	case "--ephemeral":
-		// What --ephemeral itself does: QEMU's snapshot, writes kept in /var/tmp.
+		// What --ephemeral itself does before systemd 262.
 		return "QEMU's -snapshot"
 	case "--bind-volume":
-		if f.Has("--extra-drive") {
-			return "--extra-drive"
-		}
+		return "attached by spawnah"
 	case "--efi-nvram-state":
 		return "variables not kept"
 	case BIOS:
-		if f.Has("--firmware") && f.seaBIOS {
+		if f.CanSeaBIOS() && f.seaBIOS {
 			return "SeaBIOS described by spawnah"
 		}
 	}
@@ -68,19 +74,28 @@ func (f Features) Unmet(options []string) []string {
 	return out
 }
 
-// Fallback rewrites a unit's systemd-vmspawn command line for this vmspawn,
-// and gives what QEMU is to be passed besides. Units are the same on every
-// host, so a vmspawn that gains an option is used as it is at the next start.
-func (f Features) Fallback(argv []string) (out, qemu []string, err error) {
+// Plan is a unit's systemd-vmspawn command line made fit for this vmspawn.
+type Plan struct {
+	Argv []string
+	// QEMU is what to add to $SYSTEMD_VMSPAWN_QEMU_EXTRA.
+	QEMU []string
+	// SeaBIOS says WriteSeaBIOS must run before vmspawn starts.
+	SeaBIOS bool
+}
+
+// Fallback fits a unit's systemd-vmspawn command line to this vmspawn,
+// writing nothing. Units are the same on every host, so a vmspawn that gains
+// an option is used as it is at the next start.
+func (f Features) Fallback(argv []string) (Plan, error) {
 	var unmet []string
-	out = []string{argv[0]}
+	p := Plan{Argv: []string{argv[0]}}
 	for _, a := range argv[1:] {
 		name, _, _ := strings.Cut(a, "=")
 		if a == BIOS {
 			name = BIOS
 		}
 		if _, known := Since[name]; !known || f.Has(name) {
-			out = append(out, a)
+			p.Argv = append(p.Argv, a)
 			continue
 		}
 		if f.Without(name) == "" {
@@ -89,66 +104,85 @@ func (f Features) Fallback(argv []string) (out, qemu []string, err error) {
 		}
 		switch name {
 		case "--ephemeral":
-			qemu = append(qemu, "-snapshot")
+			// Fills the snapshot= of drives that leave it unset; 259 does.
+			p.QEMU = append(p.QEMU, "-snapshot")
 		case "--bind-volume":
-			// fs:VOLUME[:CONFIG][:OPTIONS], as the unit gives it.
+			// fs:VOLUME[:CONFIG][:OPTIONS], as the unit gives it. A -blockdev
+			// is not snapshotted, and keeps the guest's flushes, as
+			// --bind-volume does and --extra-drive does not.
 			volume, _, _ := strings.Cut(strings.TrimPrefix(a, "--bind-volume=fs:"), ":")
-			if volume == "" || strings.ContainsAny(volume, "/") {
-				return nil, nil, fmt.Errorf("%s: not a volume spawnah names", a)
+			if volume == "" || strings.ContainsAny(volume, "/, \t\"'\\") {
+				return Plan{}, fmt.Errorf("%s: not a volume spawnah names", a)
 			}
-			out = append(out, "--extra-drive="+filepath.Join(resource.StorageDir, volume+".volume"))
+			p.QEMU = append(p.QEMU,
+				"-blockdev", "driver=raw,file.driver=file,file.filename="+filepath.Join(resource.StorageDir, volume+".volume")+",node-name=spawnah_data",
+				"-device", "virtio-blk-pci,drive=spawnah_data")
 		case "--efi-nvram-state":
 		case BIOS:
-			path, err := writeSeaBIOS()
-			if err != nil {
-				return nil, nil, err
-			}
-			out = append(out, "--firmware="+path, "--secure-boot=no")
+			p.Argv = append(p.Argv, "--firmware="+SeaBIOSDescriptor(), "--secure-boot=no")
+			p.SeaBIOS = true
 		}
 	}
 	if len(unmet) > 0 {
-		return nil, nil, f.Check(unmet)
+		return Plan{}, f.Check(unmet)
 	}
-	// vmspawn refuses --ephemeral beside --extra-drive (systemd 260).
-	if i := slices.Index(out, "--ephemeral"); i > 0 && slices.ContainsFunc(out, func(a string) bool { return strings.HasPrefix(a, "--extra-drive=") }) {
-		out = slices.Delete(out, i, i+1)
-		qemu = append(qemu, "-snapshot")
-	}
-	return out, qemu, nil
+	return p, nil
 }
 
 // vmspawn before --firmware=bios takes only UEFI descriptors, so SeaBIOS is
 // described as split flash, with an empty store it never uses.
 const seaBIOSVars = 128 << 10
 
-func writeSeaBIOS() (string, error) {
+// WriteSeaBIOS writes the descriptor Fallback names, where it differs.
+func WriteSeaBIOS() error {
 	if _, err := os.Stat(SeaBIOS); err != nil {
-		return "", hint.New(fmt.Sprintf("a BIOS VM needs %s on a systemd-vmspawn without --firmware=bios", SeaBIOS),
+		return hint.New(fmt.Sprintf("a BIOS VM needs %s on a systemd-vmspawn without --firmware=bios", SeaBIOS),
 			"install seabios-bin, or systemd 261 or later")
 	}
 	if err := os.MkdirAll(FirmwareDir, 0o755); err != nil { //nolint:gosec // read by systemd-vmspawn
-		return "", err
+		return err
 	}
 	vars := filepath.Join(FirmwareDir, "seabios-vars.raw")
-	descriptor := filepath.Join(FirmwareDir, "seabios.json")
 	if err := writeIfChanged(vars, make([]byte, seaBIOSVars)); err != nil {
-		return "", err
+		return err
 	}
-	doc := fmt.Sprintf(`{
-  "description": "SeaBIOS, for spawnah's BIOS VMs",
-  "interface-types": ["uefi"],
-  "mapping": {
-    "device": "flash",
-    "mode": "split",
-    "executable": {"filename": %q, "format": "raw"},
-    "nvram-template": {"filename": %q, "format": "raw"}
-  },
-  "targets": [{"architecture": "x86_64", "machines": ["pc-q35-*"]}],
-  "features": [],
-  "tags": []
-}
-`, SeaBIOS, vars)
-	return descriptor, writeIfChanged(descriptor, []byte(doc))
+	type file struct {
+		Filename string `json:"filename"`
+		Format   string `json:"format"`
+	}
+	type target struct {
+		Architecture string   `json:"architecture"`
+		Machines     []string `json:"machines"`
+	}
+	doc, err := json.MarshalIndent(struct {
+		Description    string   `json:"description"`
+		InterfaceTypes []string `json:"interface-types"`
+		Mapping        struct {
+			Device        string `json:"device"`
+			Mode          string `json:"mode"`
+			Executable    file   `json:"executable"`
+			NVRAMTemplate file   `json:"nvram-template"`
+		} `json:"mapping"`
+		Targets  []target `json:"targets"`
+		Features []string `json:"features"`
+		Tags     []string `json:"tags"`
+	}{
+		Description:    "SeaBIOS, for spawnah's BIOS VMs",
+		InterfaceTypes: []string{"uefi"},
+		Mapping: struct {
+			Device        string `json:"device"`
+			Mode          string `json:"mode"`
+			Executable    file   `json:"executable"`
+			NVRAMTemplate file   `json:"nvram-template"`
+		}{"flash", "split", file{SeaBIOS, "raw"}, file{vars, "raw"}},
+		Targets:  []target{{"x86_64", []string{"pc-q35-*"}}},
+		Features: []string{},
+		Tags:     []string{},
+	}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeIfChanged(SeaBIOSDescriptor(), append(doc, '\n'))
 }
 
 func writeIfChanged(path string, data []byte) error {
