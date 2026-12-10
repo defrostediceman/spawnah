@@ -117,7 +117,7 @@ host with QEMU 10.2 (Fedora 44's) and a Xeon Gold 5416S (Sapphire Rapids): the
 Secure Boot firmware, which runs in SMM, spun a virtual CPU at 100% for one to
 several minutes before its first `BdsDxe` line, with either TPM interface, at
 every start. Secure Boot or a TPM alone started in about a second there. QEMU
-10.2 is the suspect, but not proven to be the cause: a start with QEMU 11.2
+10.2 is the suspect, but not proven to be the cause: a start with QEMU 11.2-rc1
 there took 2 seconds, though it differed in other ways too, and a Core 3 N355
 host with QEMU 10.2 did not stall. With `log_console = true` the firmware's
 `BdsDxe` lines are in the VM's journal, so a VM held there shows none for
