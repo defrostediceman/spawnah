@@ -222,7 +222,7 @@ var allowed = map[string][]string{
 	"network":      {"*"},
 	"network.*":    {"mode", "subnet", "isolate_guests", "default_route"},
 	"vm":           {"*"},
-	"vm.*":         {"image", "disk_import", "cpus", "memory", "disk", "networks", "autostart", "restart", "labels", "depends_on", "mac", "ip", "cards", "log_console", "tpm", "secure_boot", "firmware", "ephemeral", "max_uptime", "healthy_status", "data", "install", "inject"},
+	"vm.*":         {"image", "disk_import", "cpus", "memory", "disk", "networks", "autostart", "restart", "labels", "depends_on", "mac", "ip", "cards", "log_console", "agent_channel", "tpm", "secure_boot", "firmware", "ephemeral", "max_uptime", "healthy_status", "data", "install", "inject"},
 	"vm.*.cards[]": {"network", "mac", "ip"},
 	"vm.*.install": {"filesystem", "bootloader", "composefs", "kernel_args"},
 	"vm.*.inject":  {"hostname", "root_ssh_keys", "console_autologin", "reboot_on_panic"},

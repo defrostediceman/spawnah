@@ -188,6 +188,14 @@ func vmService(r resource.Resource, o Options) string {
 		}
 		attaches = append(attaches, []string{o.Bin, "internal", "tap-attach", "--tap", n.Tap, "--bridge", to, "--timeout", "30s"})
 	}
+	if v.AgentChannel {
+		// QEMU listens, and takes one program at a time: AttachChannel
+		// keeps it to one.
+		extra = append(extra,
+			"-chardev", "socket,id=spawnah-agent,path="+AgentSocket(v.Machine)+",server=on,wait=off",
+			"-device", "virtio-serial-pci,id=spawnah-serial,addr="+agentSlot,
+			"-device", "virtserialport,bus=spawnah-serial.0,chardev=spawnah-agent,name="+AgentPort)
+	}
 	if len(extra) > 0 {
 		mac += "Environment=\"SYSTEMD_VMSPAWN_QEMU_EXTRA=" + strings.Join(extra, " ") + "\"\n"
 	}
@@ -307,6 +315,20 @@ func nicNetworks(nics []resource.NIC) []string {
 
 // TapName is the host's interface for a VM's first card.
 func TapName(machine string) string { return "vt-" + machine }
+
+// AgentPort is the name the guest knows the agent channel by, as
+// /dev/virtio-ports/io.spawnah.agent.
+const AgentPort = "io.spawnah.agent"
+
+// agentSlot is the agent channel's PCI address: free under every
+// systemd-vmspawn, below the cards.
+const agentSlot = "0x0b"
+
+// AgentSocket is where QEMU listens for the program that talks to the
+// guest's agent, in the VM's runtime directory, root's alone.
+func AgentSocket(machine string) string {
+	return filepath.Join(filepath.Dir(console.SocketPath(machine)), "agent")
+}
 
 // cardSlot is the first PCI device number of the cards: above where
 // systemd-vmspawn's own devices go, and below its root ports at 0x10.
