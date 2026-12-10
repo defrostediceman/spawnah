@@ -256,20 +256,34 @@ rpm-check dir=dist:
     #!/usr/bin/env bash
     set -euo pipefail
     d=$(realpath "{{ dir }}")
+    # tmpfiles is not run: the image has no systemd
     podman run --rm -v "$d:/rpms:ro,z" {{ fedora_image }} bash -euo pipefail -c '
         shopt -s failglob
-        for r in /rpms/spawnah-*.rpm; do
-            if rpm -qlp "$r" | grep -v "^/usr/"; then echo "$r: files outside /usr" >&2; exit 1; fi
-            for need in $(rpm -qp --requires "$r" | grep -v "^rpmlib(" | sort -u); do
-                arch=$(rpm -qp --qf "%{ARCH}" "$r")
-                [[ -n "$(dnf -q repoquery --forcearch="$arch" --arch="$arch,noarch" --whatprovides "$need" 2>/dev/null)" ]] \
-                    || { echo "$r: nothing in Fedora provides $need" >&2; exit 1; }
+        # a mirror that fails is said as such, not as a missing package
+        for arch in x86_64 aarch64; do
+            for try in 1 2 3; do
+                dnf -q makecache --forcearch="$arch" && break
+                (( try < 3 )) || { echo "dnf could not fetch Fedora metadata for $arch" >&2; exit 1; }
+                sleep 10
             done
+        done
+        for r in /rpms/spawnah-*.rpm; do
+            files=$(rpm -qlp "$r")
+            needs=$(rpm -qp --requires --recommends "$r")
+            arch=$(rpm -qp --qf "%{ARCH}" "$r")
+            if grep -v "^/usr/" <<<"$files"; then echo "$r: files outside /usr" >&2; exit 1; fi
+            firmware=edk2-ovmf
+            [[ "$arch" == x86_64 ]] || firmware=edk2-aarch64
+            grep -qx "$firmware" <<<"$needs" || { echo "$r: needs $firmware" >&2; exit 1; }
+            while IFS= read -r need; do
+                [[ -z "$need" || "$need" == rpmlib\(* ]] && continue
+                [[ -n "$(dnf -q -C repoquery --forcearch="$arch" --arch="$arch,noarch" --whatprovides "$need")" ]] \
+                    || { echo "$r: nothing in Fedora provides $need" >&2; exit 1; }
+            done <<<"$needs"
         done
         rpm -i --nodeps /rpms/spawnah-*.x86_64.rpm
         spawnah version
         test -x /usr/bin/spawnah -a -f /usr/lib/tmpfiles.d/spawnah.conf
-        systemd-tmpfiles --create spawnah.conf 2>/dev/null || true
         echo "rpm-check: $(ls /rpms/spawnah-*.rpm | wc -l) rpms"'
 
 [group('ci')]
