@@ -262,8 +262,8 @@ func guestRules(r guardRule) [][]expr.Any {
 // apartRule drops every frame from one guest tap to another.
 func apartRule(bridge string) []expr.Any {
 	drop := []expr.Any{&expr.Verdict{Kind: expr.VerdictDrop}}
-	// vmspawn names every VM's tap "vt-" and the machine's name, and
-	// spawnah a VM's further cards' taps "vt-" and a sum.
+	// A VM's first card's tap is "vt-" and the machine's name, and its
+	// further cards' taps "vt-" and a sum.
 	tap := func(key expr.MetaKey) []expr.Any {
 		return []expr.Any{
 			&expr.Meta{Key: key, Register: 1},

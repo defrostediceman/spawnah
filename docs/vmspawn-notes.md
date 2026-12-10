@@ -39,8 +39,9 @@ Checked by hand on Fedora 45, systemd 262.1, bootc 1.17.1, with `quay.io/fedora/
 
 ## Several network cards
 
-- vmspawn makes one tap for `--network-tap`. `SYSTEMD_VMSPAWN_QEMU_EXTRA` is split like a shell command line and added to QEMU's: `-netdev tap,id=N,ifname=TAP,script=no,downscript=no -device virtio-net-pci,netdev=N,mac=MAC` gives a further card whose tap QEMU makes, down and with no master, and removes when it exits. A fedora-bootc 45 guest brings each card up with DHCP; it names the extra cards `enp0sN` and vmspawn's `enp2s0`.
-- Cards asked for that way go on the machine's root PCI bus. With vmspawn's own devices (one disk, its network card, no extra drives) there was room for 25 more, 26 cards in all; the 26th extra one made QEMU exit at start, and vmspawn says only that the QMP connection dropped, not why.
+- `SYSTEMD_VMSPAWN_QEMU_EXTRA` is split like a shell command line and added to QEMU's: `-netdev tap,id=N,ifname=TAP,script=no,downscript=no -device virtio-net-pci,netdev=N,mac=MAC,addr=0xS.F` gives a card whose tap QEMU makes, down and with no master, and removes when it exits. spawnah makes every card so, vmspawn's `--network-tap` none; without it vmspawn passes `-nic none`.
+- vmspawn's own devices: on systemd 261 and later, virtio devices at 0x01 to 0x03 and root ports packed from 0x10, everything else hot-plugged behind those; before 261, each placed by QEMU at the lowest free device, six of them at most for what spawnah passes. Cards at 0x0c to 0x0e clear both. A fedora-bootc 45 guest names them `enp0s12f0` and on, on systemd 259 and 262 alike.
+- Before spawnah placed them, a guest named the extra cards `enp0sN` and vmspawn's `enp2s0`, and a machine took 26 cards on its root bus, the 26th making QEMU exit at start with vmspawn saying only that the QMP connection dropped.
 
 ## Secure Boot
 

@@ -271,8 +271,8 @@ func Parse(data, baseDir string) (*Config, error) {
 		if strings.HasSuffix(name, "-") {
 			errs = append(errs, fmt.Errorf(`vm.%s: name must not end with "-"`, name))
 		}
-		// vmspawn names the tap "vt-<project>-<vm>" and shortens it
-		// unpredictably past 15 characters.
+		// The first card's tap is "vt-<project>-<vm>", which an interface
+		// name's 15 characters must hold.
 		if n := len(c.Project) + 1 + len(name); v.connected() && n > maxMachineLen {
 			errs = append(errs, fmt.Errorf("vm.%s: project and VM name together are %d characters; a VM with a network card allows %d",
 				name, n-1, maxMachineLen-1))
@@ -807,11 +807,10 @@ func checkCredentialName(name string) error {
 	return nil
 }
 
-// maxNetworks leaves room among the 26 PCI slots vmspawn's machine has.
+// maxNetworks and maxCards: the cards fill PCI devices 0x0c to 0x0e, eight
+// to a device, below vmspawn's own at 0x10.
 const maxNetworks = 16
 
-// maxCards leaves the slots past it for disks: 26 cards in all was measured
-// with vmspawn's own devices and nothing else.
 const maxCards = 20
 
 // Card is one of a VM's network cards: on one of the spec's networks, or on

@@ -120,9 +120,9 @@ ip      = "10.50.0.20"
   to 20, 16 of them on networks.
 - Each card has a fixed PCI address, whatever the systemd version: the
   first at `00:0c.0`, then `.1` and on, eight to a device, then `00:0d.0`
-  and `00:0e.0`. With systemd's usual names a guest calls a VM's only card
-  `enp0s12`, and several `enp0s12f0`, `enp0s12f1` and on. Matching by MAC
-  still holds if the image names them another way. A VM with cards made
+  and `00:0e.0`. With systemd's usual names a guest calls them `enp0s12f0`,
+  `enp0s12f1` and on, a card keeping its name as others are added after it.
+  Matching by MAC still holds if the image names them another way. A VM with cards made
   before spawnah placed them is restarted once by the next `up`, and its
   cards' names change then.
 - `mac` and, on a network, `ip` are that card's. A card with no `mac` has
