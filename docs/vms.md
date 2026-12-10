@@ -329,5 +329,6 @@ disk_import = "sha256:3f2a…"
   With the uplink in no zone as well, guests had no way out at all on one
   host (Fedora 44), and between two bridges in no zone firewalld rejected
   what one spawnah network sent to another (Fedora 45). Put the uplink and
-  the bridges in a zone that forwards, such as
-  `firewall-cmd --permanent --zone=public --add-interface=sp-…`.
+  each bridge (`sp-` and ten hex digits, as `spawnah inspect NETWORK` shows)
+  in a zone that forwards, then `firewall-cmd --reload`:
+  `firewall-cmd --permanent --zone=public --add-interface=eth0 --add-interface=sp-3fa9c1d0e2`.
