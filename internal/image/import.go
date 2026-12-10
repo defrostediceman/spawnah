@@ -151,7 +151,9 @@ func ImportFile(cacheDir string, in *os.File, info os.FileInfo, src, wantDigest 
 	}
 	tmp := out.Name()
 	defer func() { _ = os.Remove(tmp) }()
-	sum, n, err := copyHashed(out, in)
+	// No further than the size checked: a file that grows is refused below,
+	// not copied whole.
+	sum, n, err := copyHashed(out, io.LimitReader(in, info.Size()+1))
 	if err == nil {
 		err = out.Sync()
 	}

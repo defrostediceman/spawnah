@@ -122,8 +122,9 @@ func specInvalid(err error) *varlink.Error {
 type apiServer struct {
 	e   env
 	pol *iapi.Policy
-	// uid and gid are the caller's.
+	// uid, gid and groups are the caller's.
 	uid, gid uint32
+	groups   []int
 	// denied says why a caller with no policy is refused.
 	denied string
 }
@@ -201,33 +202,34 @@ func internalAPI(e env, fs *flag.FlagSet, args []string) error {
 	if !ok {
 		return errors.New("standard input is not a unix socket")
 	}
-	uid, gid, err := peer(uc)
+	uid, gid, groups, err := peer(uc)
 	if err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 	defer stop()
 	s := e.apiServerFor(uid)
-	s.gid = gid
+	s.gid, s.groups = gid, groups
 	return e.apiService(s).Serve(ctx, uc)
 }
 
-func peer(c *net.UnixConn) (uid, gid uint32, err error) {
+func peer(c *net.UnixConn) (uid, gid uint32, groups []int, err error) {
 	raw, err := c.SyscallConn()
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 	var cred *unix.Ucred
-	var cerr error
+	var cerr, gerr error
 	if err := raw.Control(func(fd uintptr) {
 		cred, cerr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED) //nolint:gosec // a descriptor fits an int
+		groups, gerr = peerGroups(fd)
 	}); err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
-	if cerr != nil {
-		return 0, 0, cerr
+	if err := errors.Join(cerr, gerr); err != nil {
+		return 0, 0, nil, err
 	}
-	return cred.Uid, cred.Gid, nil
+	return cred.Uid, cred.Gid, groups, nil
 }
 
 func (e env) apiServerFor(uid uint32) *apiServer {
@@ -427,8 +429,17 @@ func (u *apiUsage) add(r resource.Resource) {
 // are, would take more than the policy allows.
 func (s *apiServer) ceilings(ctx context.Context, project string, desired []resource.Resource) error {
 	var u apiUsage
+	// A VM's disk is as large as its import, if that is larger.
+	counted := func(r resource.Resource) resource.Resource {
+		if r.VM != nil && r.VM.DiskImport != "" {
+			v := *r.VM
+			v.Disk = max(v.Disk, s.importSize(ctx, v.DiskImport))
+			r.VM = &v
+		}
+		return r
+	}
 	for _, r := range desired {
-		u.add(r)
+		u.add(counted(r))
 	}
 	_, records, err := s.apiProjects()
 	if err != nil {
@@ -448,7 +459,7 @@ func (s *apiServer) ceilings(ctx context.Context, project string, desired []reso
 				r.VM = &resource.VM{}
 				_ = json.Unmarshal([]byte(x.Spec), r.VM)
 			}
-			u.add(r)
+			u.add(counted(r))
 		}
 	}
 	c := s.pol.Ceilings

@@ -5,14 +5,17 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
-	"os/user"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/defrostediceman/spawnah/internal/hint"
 	"github.com/defrostediceman/spawnah/internal/image"
@@ -47,7 +50,7 @@ func importRefused(err error) *varlink.Error {
 // openAsCaller opens name beneath dir with the caller's own uid, gid and
 // groups, so the kernel says whether the caller may read it. The thread that
 // did so is never used again.
-func openAsCaller(uid, gid uint32, dir, name string) (*os.File, os.FileInfo, error) {
+func openAsCaller(uid, gid uint32, groups []int, dir, name string) (*os.File, os.FileInfo, error) {
 	type opened struct {
 		f    *os.File
 		info os.FileInfo
@@ -56,15 +59,6 @@ func openAsCaller(uid, gid uint32, dir, name string) (*os.File, os.FileInfo, err
 	done := make(chan opened, 1)
 	go func() {
 		runtime.LockOSThread()
-		var groups []int
-		if u, err := user.LookupId(strconv.FormatUint(uint64(uid), 10)); err == nil {
-			ids, _ := u.GroupIds()
-			for _, id := range ids {
-				if g, err := strconv.Atoi(id); err == nil {
-					groups = append(groups, g)
-				}
-			}
-		}
 		var o opened
 		o.err = asUserGroups(int(uid), int(gid), groups, func() error {
 			var err error
@@ -102,7 +96,7 @@ func (s *apiServer) importDisk(ctx context.Context, c *varlink.Call) (any, error
 		}
 		size = *p.ExpectedSize
 	}
-	in, info, err := openAsCaller(s.uid, s.gid, s.pol.ImportDir, p.Name)
+	in, info, err := openAsCaller(s.uid, s.gid, s.groups, s.pol.ImportDir, p.Name)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		return nil, apiError("NotFound", map[string]string{"id": p.Name})
@@ -122,8 +116,21 @@ func (s *apiServer) importDisk(ctx context.Context, c *varlink.Call) (any, error
 		if err := checkFormat(ctx, s.e.run, path, format); err != nil {
 			return errors.New(strings.ReplaceAll(err.Error(), path, p.Name))
 		}
+		// What the guest gets is the disk's virtual size, which a qcow2's
+		// own size says nothing of.
+		virtual, err := virtualSize(ctx, s.e.run, path, format)
+		if err != nil {
+			return err
+		}
+		if limit := uint64(s.pol.Ceilings.Disk); virtual > limit {
+			return apiError("CeilingExceeded", map[string]any{"resource": "disk", "limit": min(limit, math.MaxInt64), "requested": min(virtual, math.MaxInt64)})
+		}
 		return nil
 	})
+	var verr *varlink.Error
+	if errors.As(err, &verr) {
+		return nil, verr
+	}
 	if err != nil {
 		return nil, importRefused(err)
 	}
@@ -135,6 +142,66 @@ func (s *apiServer) importDisk(ctx context.Context, c *varlink.Call) (any, error
 		return nil, err
 	}
 	return map[string]any{"digest": got.Digest, "size": got.Size, "format": got.Format}, nil
+}
+
+// virtualSize is the size of the disk a guest sees in the file.
+func virtualSize(ctx context.Context, run image.Runner, path, format string) (uint64, error) {
+	if format == "raw" {
+		st, err := os.Stat(path)
+		if err != nil {
+			return 0, err
+		}
+		return uint64(st.Size()), nil //nolint:gosec // a size is not negative
+	}
+	ctx, cancel := context.WithTimeout(ctx, qemuInfoTimeout)
+	defer cancel()
+	out, err := run(ctx, "qemu-img", "info", "--output=json", "-f", format, path)
+	if err != nil {
+		return 0, err
+	}
+	var i struct {
+		Size uint64 `json:"virtual-size"`
+	}
+	if err := json.Unmarshal(out, &i); err != nil {
+		return 0, fmt.Errorf("qemu-img info: %w", err)
+	}
+	return i.Size, nil
+}
+
+// importSize is the virtual size of an import in the store, 0 if it is not
+// there to be read.
+func (s *apiServer) importSize(ctx context.Context, digest string) uint64 {
+	got, err := image.Find(s.e.cacheDir, digest)
+	if err != nil {
+		return 0
+	}
+	n, err := virtualSize(ctx, s.e.run, got.Path, got.Format)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// peerGroups is the caller's supplementary groups, as its process has them.
+func peerGroups(fd uintptr) ([]int, error) {
+	buf := make([]uint32, 256)
+	for {
+		n := uint32(len(buf) * 4) //nolint:gosec // small
+		_, _, errno := unix.Syscall6(unix.SYS_GETSOCKOPT, fd, unix.SOL_SOCKET, unix.SO_PEERGROUPS,
+			uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&n)), 0)
+		if errno == unix.ERANGE {
+			buf = make([]uint32, n/4+1)
+			continue
+		}
+		if errno != 0 {
+			return nil, errno
+		}
+		out := make([]int, 0, n/4)
+		for _, g := range buf[:n/4] {
+			out = append(out, int(g))
+		}
+		return out, nil
+	}
 }
 
 // checkImport refuses a disk_import this client did not import.
