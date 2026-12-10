@@ -1,6 +1,8 @@
 # spawnah's local API. A caller plans and applies a whole project spec, and
 # runs the commands spawnah has, within the namespaces its policy allows.
 # A namespace is the caller's own opaque name; spawnah derives the project.
+# A string that can be empty means none when "".
+# Every method can also return PolicyDenied.
 interface io.spawnah.Project
 
 type Kind (vm, container, network)
@@ -8,7 +10,8 @@ type Kind (vm, container, network)
 # What plan or apply does to a resource, as `spawnah plan --json` says it.
 type Op (create, update, replace, refresh, delete, start)
 
-# One planned change. changes say why, in words.
+# One planned change. changes say why, in words; always sent, [] when there
+# are none (`plan --json` leaves an empty list out).
 type Action (
   id: string,
   kind: Kind,
@@ -19,7 +22,7 @@ type Action (
 )
 
 # One network card, in the guest's order. bridge is the host bridge its tap
-# is on: the network's own, or host_bridge.
+# is on: the network's own, or host_bridge. ip is the reserved address.
 type Card (
   network: string,
   host_bridge: string,
@@ -30,7 +33,8 @@ type Card (
 )
 
 # A VM, container or network, as `spawnah inspect` shows it, less host paths.
-# spec is what it was last made from.
+# restarts is null when systemd has no count. spec is the spec it was last
+# made from, as submitted through the API, so it holds no host paths.
 type Resource (
   id: string,
   kind: Kind,
@@ -58,22 +62,29 @@ type ResourceError (
   hint: string
 )
 
-# A resource's unit changed state. time is RFC 3339.
+# A resource's state, or "removed". revision is the host's after it. time is
+# RFC 3339.
 type Event (
   id: string,
   kind: Kind,
   name: string,
   state: string,
+  revision: string,
   time: string
 )
 
+# capabilities: switch, cards, disk_import, ephemeral, console.
+# org.varlink.service.GetInfo gives the product and version.
 method GetInfo() -> (
-  version: string,
+  api_version: int,
   capabilities: []string
 )
 
-# What Apply would do, with the host's revision now. spec has the keys of
-# spawnah's TOML spec, as JSON, for this namespace alone.
+# What Apply would do, with the host's revision now: "" for a namespace with
+# nothing in it. expected_revision is checked when given. spec has the keys
+# of spawnah's TOML spec, as JSON, for this namespace alone.
+# unchecked_images counts images whose digest could not be looked up.
+# Errors: RevisionConflict, InvalidSpec, CeilingExceeded.
 method Plan(
   namespace: string,
   spec: object,
@@ -84,8 +95,11 @@ method Plan(
   unchecked_images: int
 )
 
-# Makes the namespace's project match spec. The revision describes the host
-# afterwards, also when complete is false; retry with it.
+# Makes the namespace's project match spec. The first Apply passes "", after
+# a Plan or List. actions are those planned; errors those that failed. The
+# revision describes the host afterwards, also when complete is false; retry
+# with it.
+# Errors: RevisionConflict, InvalidSpec, CeilingExceeded, DataLossRefused.
 method Apply(
   namespace: string,
   spec: object,
@@ -99,6 +113,7 @@ method Apply(
 )
 
 # complete is false when not every resource was made from the same spec.
+# Unpaged: the policy's ceilings bound its size.
 method List(namespace: string) -> (
   resources: []Resource,
   revision: string,
@@ -106,37 +121,55 @@ method List(namespace: string) -> (
 )
 
 # id is vm.NAME, container.NAME or network.NAME.
+# Errors: NotFound.
 method Get(namespace: string, id: string) -> (resource: Resource)
 
+# names are VMs and containers. An empty list is InvalidSpec, never all.
+# Errors: InvalidSpec, NotFound.
 method Start(namespace: string, names: []string) -> (errors: []ResourceError)
 
+# As Start.
 method Stop(namespace: string, names: []string) -> (errors: []ResourceError)
 
+# As Start.
 method Restart(namespace: string, names: []string) -> (errors: []ResourceError)
 
-# A new disk from the VM's image or import, with fresh firmware variables and
-# TPM state.
+# One VM: a new disk from its image or import, with fresh firmware variables
+# and TPM state. All or nothing.
+# Errors: NotFound, DataLossRefused.
 method Reset(namespace: string, name: string, allow_data_loss: bool) -> ()
 
-# Removes every resource of the namespace, disks included.
-method Destroy(namespace: string, allow_data_loss: bool) -> ()
+# Removes every resource of the namespace, disks included. complete is false
+# when errors names some that remain.
+# Errors: DataLossRefused.
+method Destroy(namespace: string, allow_data_loss: bool) -> (
+  errors: []ResourceError,
+  complete: bool
+)
 
-# Call with more: one reply per event until the caller hangs up.
+# Call with more: first one event per resource with its state now, then one
+# per change until the caller hangs up.
 method Watch(namespace: string) -> (event: Event)
 
 # Call with upgrade: after the reply the connection carries the VM's serial
-# console as raw bytes.
-method AttachConsole(namespace: string, name: string) -> ()
+# console as raw bytes, starting with up to 64 KiB of its recent output.
+# Several callers may attach at once; read_only (default false) sends nothing
+# typed to the guest.
+# Errors: NotFound.
+method AttachConsole(namespace: string, name: string, read_only: ?bool) -> ()
 
 # Copies name, beneath the caller's import directory, into the disk store.
-# A VM then names it with disk_import = digest.
+# format is raw or qcow2. A VM then names it with disk_import = digest.
+# Importing a stored digest again gives the same answer.
+# Errors: NotFound, ImportRefused, CeilingExceeded.
 method ImportDisk(
   name: string,
   expected_digest: ?string,
   expected_size: ?int
 ) -> (
   digest: string,
-  size: int
+  size: int,
+  format: string
 )
 
 error RevisionConflict (current: string)
@@ -145,11 +178,14 @@ error PolicyDenied (reason: string)
 
 error NotFound (id: string)
 
-error InvalidSpec (message: string, hint: string)
+# id is the resource it is about, where there is one.
+error InvalidSpec (message: string, hint: string, id: ?string)
 
+# limit and requested are bytes for memory and disk, and counts otherwise.
 error CeilingExceeded (resource: string, limit: int, requested: int)
 
-# Apply, Reset or Destroy would lose data and allow_data_loss was false.
+# Apply, Reset or Destroy would lose the data of ids, and allow_data_loss was
+# false.
 error DataLossRefused (ids: []string)
 
 error ImportRefused (message: string, hint: string)

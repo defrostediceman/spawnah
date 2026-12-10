@@ -60,13 +60,17 @@ func TestAPIMatchesCLI(t *testing.T) {
 		}
 	}
 
+	// An update, so that plan --json shows changes, which it leaves out when
+	// empty.
 	f := newFixture(t)
+	f.install()
+	f.writeSpec(strings.Replace(spec, `memory = "4G"`, `memory = "8G"`, 1))
 	f.out.Reset()
 	run(f.env, []string{"plan", "--json", "-f", f.specPath})
 	var planned struct {
 		Actions []map[string]any `json:"actions"`
 	}
-	if err := json.Unmarshal(f.out.Bytes(), &planned); err != nil || len(planned.Actions) == 0 {
+	if err := json.Unmarshal(f.out.Bytes(), &planned); err != nil || len(planned.Actions) != 1 {
 		t.Fatalf("plan --json: %v\n%s", err, f.out)
 	}
 	action := names(in.Types["Action"])
@@ -76,7 +80,7 @@ func TestAPIMatchesCLI(t *testing.T) {
 		}
 	}
 	for _, k := range action {
-		if _, ok := planned.Actions[0][k]; !ok && k != "changes" {
+		if _, ok := planned.Actions[0][k]; !ok {
 			t.Errorf("Action.%s is not in plan's output", k)
 		}
 	}
