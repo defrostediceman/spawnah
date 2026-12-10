@@ -69,7 +69,7 @@ func TestInspect(t *testing.T) {
 		t.Fatal(err)
 	}
 	if code, out := inspect("--format", "{{.id}} {{.root}} {{.spec.image}}", "app", "vm.lan", "network.lan"); code != exitOK ||
-		out != "container.app /cache/images/trees/t1/rootfs <no value>\nvm.lan  <no value>\nnetwork.lan  <no value>\n" {
+		out != "container.app "+f.env.dataRoot+"/cache/images/trees/t1/rootfs <no value>\nvm.lan  <no value>\nnetwork.lan  <no value>\n" {
 		t.Errorf("by ID and gone from the spec: code %d\n%q", code, out)
 	}
 

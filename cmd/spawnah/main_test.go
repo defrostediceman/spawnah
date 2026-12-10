@@ -89,7 +89,7 @@ func newFixture(t *testing.T) *fixture {
 		t: t, dir: dir, specPath: filepath.Join(dir, "spawnah.toml"), out: out,
 		env: env{
 			stdin: strings.NewReader(""), stdout: out, stderr: out,
-			unitDir: filepath.Join(dir, "system"), systemd: &fakeState{}, bin: "/usr/local/bin/spawnah",
+			unitDir: filepath.Join(dir, "system"), dataRoot: filepath.Join(dir, "root"), systemd: &fakeState{}, bin: "/usr/local/bin/spawnah",
 		},
 	}
 	if err := os.MkdirAll(f.env.unitDir, 0o755); err != nil {
