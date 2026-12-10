@@ -134,6 +134,14 @@ func (s *apiServer) importDisk(ctx context.Context, c *varlink.Call) (any, error
 	if err != nil {
 		return nil, importRefused(err)
 	}
+	// One stored already was checked against its importer's ceiling.
+	virtual, err := virtualSize(ctx, s.e.run, got.Path, got.Format)
+	if err != nil {
+		return nil, err
+	}
+	if limit := uint64(s.pol.Ceilings.Disk); virtual > limit {
+		return nil, apiError("CeilingExceeded", map[string]any{"resource": "disk", "limit": min(limit, math.MaxInt64), "requested": min(virtual, math.MaxInt64)})
+	}
 	mark := s.importMark(got.Digest)
 	if err := os.MkdirAll(filepath.Dir(mark), 0o700); err != nil {
 		return nil, err
@@ -168,18 +176,14 @@ func virtualSize(ctx context.Context, run image.Runner, path, format string) (ui
 	return i.Size, nil
 }
 
-// importSize is the virtual size of an import in the store, 0 if it is not
-// there to be read.
-func (s *apiServer) importSize(ctx context.Context, digest string) uint64 {
+// importSize is the virtual size of an import in the store, 0 if it is
+// gone.
+func (s *apiServer) importSize(ctx context.Context, digest string) (uint64, error) {
 	got, err := image.Find(s.e.cacheDir, digest)
 	if err != nil {
-		return 0
+		return 0, nil
 	}
-	n, err := virtualSize(ctx, s.e.run, got.Path, got.Format)
-	if err != nil {
-		return 0
-	}
-	return n
+	return virtualSize(ctx, s.e.run, got.Path, got.Format)
 }
 
 // peerGroups is the caller's supplementary groups, as its process has them.
@@ -188,7 +192,7 @@ func peerGroups(fd uintptr) ([]int, error) {
 	for {
 		n := uint32(len(buf) * 4) //nolint:gosec // small
 		_, _, errno := unix.Syscall6(unix.SYS_GETSOCKOPT, fd, unix.SOL_SOCKET, unix.SO_PEERGROUPS,
-			uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&n)), 0)
+			uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&n)), 0) //nolint:gosec // getsockopt writes into the buffer and length it is given
 		if errno == unix.ERANGE {
 			buf = make([]uint32, n/4+1)
 			continue
