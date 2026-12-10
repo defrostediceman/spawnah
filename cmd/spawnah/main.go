@@ -13,6 +13,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/signal"
@@ -88,7 +89,9 @@ Commands:
             "spawnah images prune" removes those no VM was made from,
             "spawnah images rm DISK..." the ones named; podman's
             "image ls", "image rm", "rmi" and "image prune -a" do the same
-  check     Check that this host has what spawnah needs
+  import    Take a raw or qcow2 disk file in, by its sha256, for a VM's
+            disk_import: spawnah import [--digest sha256:HEX] [--size BYTES] FILE
+  check    Check that this host has what spawnah needs
   update    Download the latest release with gh, verify its provenance and
             Sigstore signature, and replace this binary
   version   Print the version
@@ -221,6 +224,8 @@ func run(e env, args []string) int {
 		return cmdUpdate(e, args[1:])
 	case "images":
 		return cmdImages(e, args[1:])
+	case "import":
+		return cmdImport(e, args[1:])
 	case "image", "rmi":
 		images, err := podmanImages(args)
 		if err != nil {
@@ -766,7 +771,8 @@ func (e env) applier(cfg *config.Config) *apply.Applier {
 			t, err := builder.Tree(ctx, name, mustPull)
 			return t, t.Root(e.cacheDir), err
 		},
-		TreeDir: filepath.Join(e.cacheDir, image.TreeDir),
+		TreeDir:  filepath.Join(e.cacheDir, image.TreeDir),
+		CacheDir: e.cacheDir,
 		Convert: func(ctx context.Context, src, dst string) error {
 			format, err := diskFormat(ctx, e.run, src)
 			if err != nil {
@@ -811,6 +817,9 @@ func cmdPlan(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 	if err != nil {
 		return exitError, err
 	}
+	if err := e.imports(cfg); err != nil {
+		return exitError, err
+	}
 	desired, unchecked := e.resolved(ctx, cfg, resource.KindVM, resource.KindContainer)
 	e.builtHere(cfg, existing)
 	actions, held, err := e.diff(cfg, desired, existing)
@@ -827,6 +836,25 @@ func cmdPlan(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 		return exitChanges, nil
 	}
 	return exitOK, nil
+}
+
+// imports refuses a spec whose VMs name a disk that has not been imported.
+// Only root can see the store.
+func (e env) imports(cfg *config.Config) error {
+	for _, name := range slices.Sorted(maps.Keys(cfg.VMs)) {
+		d := cfg.VMs[name].DiskImport
+		if d == "" {
+			continue
+		}
+		if !e.root {
+			fmt.Fprintf(e.stderr, "note: vm.%s: whether %s has been imported is for root to see; run it with sudo\n", name, d)
+			continue
+		}
+		if _, err := image.Find(e.cacheDir, d); err != nil {
+			return fmt.Errorf("vm.%s: %w", name, err)
+		}
+	}
+	return nil
 }
 
 // builtHere fills in the digest of a local image a unit has none recorded for,
@@ -1028,6 +1056,9 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error) {
 	existing, err := discover(ctx, e, cfg.Project)
 	if err != nil {
+		return exitError, err
+	}
+	if err := e.imports(cfg); err != nil {
 		return exitError, err
 	}
 	desired, unchecked := e.resolved(ctx, cfg, resource.KindVM, resource.KindContainer)

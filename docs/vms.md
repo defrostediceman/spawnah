@@ -279,6 +279,31 @@ disk      = "40G"
 - The copy needs room for the whole disk, holes kept as holes, and
   `qemu-img`, which comes with QEMU.
 
+### Imported disks
+
+`spawnah import FILE` takes a raw or qcow2 file into spawnah's own store
+and prints its digest. A VM names it with `disk_import` in place of
+`disk_from`, so the spec holds no path:
+
+```console
+$ sudo spawnah import legacy.qcow2
+sha256:3f2a…  2.1G
+```
+
+```toml
+[vm.legacy]
+disk_import = "sha256:3f2a…"
+```
+
+- The file is checked as `disk_from` checks one, but on the copy, so it
+  cannot change between the check and its use. A link or anything but a
+  regular file is refused. `--digest` and `--size` refuse a file that is not
+  what was expected.
+- Importing a file that is already there changes nothing.
+- `plan` and `up` refuse a `disk_import` that has not been imported.
+- `spawnah images` lists imports, and `images prune` and `images rm` remove
+  them, never one a VM names.
+
 ## Guest images
 
 - Match the guest's network card by MAC address or type, not by name. The name

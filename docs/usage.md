@@ -16,6 +16,7 @@ spawnah down    -f lab.toml           # stop everything, keep disks
 spawnah destroy -f lab.toml           # remove everything, disks included
 spawnah check                         # does this host have what spawnah needs?
 spawnah images                        # cached disks; also images prune and images rm
+spawnah import  FILE                  # a disk file, kept by its digest for disk_import
 ```
 
 `plan` exits 0 when the host matches the spec, 2 when it does not and 1 on

@@ -63,6 +63,9 @@ type Network struct {
 
 type VM struct {
 	Image string `toml:"image"`
+	// DiskImport is the digest of a disk file `spawnah import` took in, the
+	// same as DiskFrom without a path.
+	DiskImport string `toml:"disk_import"`
 	// DiskFrom is a disk file, raw or qcow2, that the VM's disk is a copy of,
 	// in place of an image: for a VM moved from elsewhere.
 	DiskFrom string   `toml:"disk_from"`
@@ -467,6 +470,15 @@ func overlaps(nets map[string]Network) []error {
 func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 	var errs []error
 	switch {
+	case v.DiskImport != "" && (v.Image != "" || v.DiskFrom != ""):
+		errs = append(errs, errors.New("disk_import: a VM's disk is made from one of image, disk_from and disk_import"))
+	case v.DiskImport != "":
+		if !importRe.MatchString(v.DiskImport) {
+			errs = append(errs, fmt.Errorf("disk_import %q: want sha256: and 64 lower-case hex digits, as spawnah import prints", v.DiskImport))
+		}
+		if in := v.Install; in.Filesystem != "" || in.Bootloader != "" || in.Composefs || len(in.KernelArgs) > 0 {
+			errs = append(errs, errors.New("install: is how an image is put on a disk, and a VM with disk_import has no image"))
+		}
 	case v.Image != "" && v.DiskFrom != "":
 		errs = append(errs, errors.New("disk_from: a VM's disk is made from an image or from a disk file, not both"))
 	case v.DiskFrom != "":
@@ -479,8 +491,8 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 			errs = append(errs, errors.New("install: is how an image is put on a disk, and a VM with disk_from has no image"))
 		}
 	}
-	if v.Image == "" && v.DiskFrom == "" {
-		errs = append(errs, errors.New("image is required, or disk_from"))
+	if v.Image == "" && v.DiskFrom == "" && v.DiskImport == "" {
+		errs = append(errs, errors.New("image is required, or disk_from or disk_import"))
 	} else if v.Image == "" {
 	} else if strings.ContainsAny(v.Image, " \t\n") {
 		errs = append(errs, fmt.Errorf("image %q: contains whitespace", v.Image))
@@ -1114,6 +1126,8 @@ func resolveDiskFrom(entry, baseDir string) (string, error) {
 	}
 	return path, nil
 }
+
+var importRe = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 // maxVars is more than any firmware's variables take: OVMF's are 528 KiB.
 const maxVars = 64 << 20

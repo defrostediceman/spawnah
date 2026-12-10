@@ -636,9 +636,9 @@ func TestImages(t *testing.T) {
 	file(fourth+".raw", "disk")
 	for args, want := range map[string]string{
 		"rm":                   "needs the disks or unpacked images to remove",
-		"rm dddd":              "2 cached disks or unpacked images have names starting dddd",
-		"rm eeee":              "no cached disk or unpacked image is named eeee",
-		"rm dd":                "no cached disk or unpacked image is named dd",
+		"rm dddd":              "2 cached disks, unpacked images or imports have names starting dddd",
+		"rm eeee":              "no cached disk, unpacked image or import is named eeee",
+		"rm dd":                "no cached disk, unpacked image or import is named dd",
 		"rm dddd0 " + usedName: "is a disk VMs were copied from: lab/web",
 	} {
 		if code, out := images(strings.Fields(args)...); code != exitError || !strings.Contains(out, want) {
@@ -1414,7 +1414,7 @@ func TestPodmanImages(t *testing.T) {
 		t.Errorf("image prune -a: code %d\n%s", code, f.out)
 	}
 	f.out.Reset()
-	if code := run(f.env, []string{"rmi", "abcd"}); code != exitError || !strings.Contains(f.out.String(), "no cached disk or unpacked image is named abcd") {
+	if code := run(f.env, []string{"rmi", "abcd"}); code != exitError || !strings.Contains(f.out.String(), "no cached disk, unpacked image or import is named abcd") {
 		t.Errorf("rmi: code %d\n%s", code, f.out)
 	}
 }

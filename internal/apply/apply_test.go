@@ -1235,6 +1235,38 @@ func TestDiskFromAFile(t *testing.T) {
 	}
 }
 
+// An imported disk is copied as a file named in disk_from is, and one not
+// imported stops the VM being made before anything is done.
+func TestDiskImport(t *testing.T) {
+	f := newFixture(t)
+	digest := "sha256:" + strings.Repeat("ab", 32)
+	spec := strings.Replace(spec, `image = "quay.io/example/os:1"`, `disk_import = "`+digest+`"`, 1)
+	c, err := config.Parse(spec, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), nil)); err == nil || !strings.Contains(err.Error(), "has been imported") {
+		t.Fatalf("not imported: %v", err)
+	}
+	if len(f.sd.calls) != 0 || len(f.converts) != 0 {
+		t.Fatalf("something was done: %v, %v", f.sd.calls, f.converts)
+	}
+	stored := filepath.Join(f.root, image.ImportDir, strings.TrimPrefix(digest, "sha256:"))
+	if err := os.MkdirAll(filepath.Dir(stored), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stored, []byte("qcow2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.converge(spec)
+	if f.builds != 0 || len(f.converts) != 1 || f.converts[0] != stored {
+		t.Fatalf("builds %d, converts %v", f.builds, f.converts)
+	}
+	if info, err := os.Stat(f.vmFile("disk.raw")); err != nil || info.Size() != 10<<30 {
+		t.Errorf("disk: %v, %v", info, err)
+	}
+}
+
 func TestContainer(t *testing.T) {
 	f := newFixture(t)
 	ct := "project = \"lab\"\n[container.mqtt]\nimage = \"example.com/mqtt:1\"\n"
