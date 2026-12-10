@@ -5,7 +5,7 @@ in the pinned golang image (`just go <cmd>`), so every machine and CI build
 with the same Go.
 
 ```bash
-just ci                  # what every PR must pass: lint, gosec, govulncheck, tests, race, reproducible binaries & RPMs
+just ci                  # what every PR must pass: lint, gosec, govulncheck, tests, race, RPMs installed in a clean Fedora, reproducible binaries & RPMs
 just test-e2e            # needs sudo: a real bridge, firewall table and DHCP exchange on this host
 just install             # build and install to /usr/local/bin (or `just install <dir>`)
 just --list

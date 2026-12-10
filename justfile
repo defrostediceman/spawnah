@@ -8,6 +8,7 @@ _pin := 'v=$(sed -nE "s/^FROM[[:space:]]+(\S+)[[:space:]]+AS[[:space:]]+$2[[:spa
 go_image := shell(_pin, root / "tools/Containerfile", "go")
 commitlint_image := shell(_pin, root / "tools/Containerfile", "commitlint")
 cosign_image := shell(_pin, root / "tools/Containerfile", "cosign")
+fedora_image := shell(_pin, root / "tools/Containerfile", "fedora")
 go_volume := "spawnah-go"
 tool := "go tool -modfile=tools/go.mod"
 nfpm := "go tool -modfile=tools/nfpm/go.mod nfpm"
@@ -141,7 +142,7 @@ clean:
     rm -rf {{ dist }}
 
 [group('ci')]
-ci: check build static-check rpm reproducible
+ci: check build static-check rpm rpm-check reproducible
 
 [group('ci')]
 check: mod fmt-check vet lint licence-check vuln test test-race
@@ -232,6 +233,7 @@ rpm dir=dist:
         v=0.0.0-dev
     fi
     epoch=$(git log -1 --format=%ct 2>/dev/null || echo 0)
+    rm -f "$dir"/spawnah-*.rpm
     for arch in amd64 arm64; do
         case $arch in
             amd64) rpmarch=x86_64 firmware=edk2-ovmf recommends="swtpm-tools, seabios-bin" ;;
@@ -246,6 +248,29 @@ rpm dir=dist:
         rm "$conf"
     done
     ls "$dir"/*.rpm
+
+# Each RPM's files under /usr only, its needs all in Fedora, and the x86_64
+# one installed in a clean Fedora
+[group('ci')]
+rpm-check dir=dist:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    d=$(realpath "{{ dir }}")
+    podman run --rm -v "$d:/rpms:ro,z" {{ fedora_image }} bash -euo pipefail -c '
+        shopt -s failglob
+        for r in /rpms/spawnah-*.rpm; do
+            if rpm -qlp "$r" | grep -v "^/usr/"; then echo "$r: files outside /usr" >&2; exit 1; fi
+            for need in $(rpm -qp --requires "$r" | grep -v "^rpmlib(" | sort -u); do
+                arch=$(rpm -qp --qf "%{ARCH}" "$r")
+                [[ -n "$(dnf -q repoquery --forcearch="$arch" --arch="$arch,noarch" --whatprovides "$need" 2>/dev/null)" ]] \
+                    || { echo "$r: nothing in Fedora provides $need" >&2; exit 1; }
+            done
+        done
+        rpm -i --nodeps /rpms/spawnah-*.x86_64.rpm
+        spawnah version
+        test -x /usr/bin/spawnah -a -f /usr/lib/tmpfiles.d/spawnah.conf
+        systemd-tmpfiles --create spawnah.conf 2>/dev/null || true
+        echo "rpm-check: $(ls /rpms/spawnah-*.rpm | wc -l) rpms"'
 
 [group('ci')]
 static-check dir=dist:
