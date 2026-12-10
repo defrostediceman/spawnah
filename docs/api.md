@@ -44,7 +44,7 @@ disk     = "2T"               # disks and data disks
 networks = 32
 
 [capture]                     # leave it out to allow no capture
-max_seconds = 600             # each capture, at most
+max_seconds = 600             # each capture, at most; up to a day
 max_bytes   = "1G"
 at_once     = 2               # captures running together; 1 if not given
 ```
@@ -165,9 +165,14 @@ start: give it a pipe that stays open, or a terminal.
 - Only a client whose policy has a `[capture]` table may capture, only its
   own namespaces' networks, and only while the network is up.
 - It ends at `max_seconds` or `max_bytes`, whichever comes first, or when the
-  caller closes the connection. Each defaults to the policy's, and asking
-  for more is `CeilingExceeded`. `max_bytes` counts the pcap's headers too;
-  the stream never ends partway through a frame.
+  network goes down or restarts. Each limit defaults to the policy's, and
+  asking for more is `CeilingExceeded`. `max_bytes` counts the pcap's headers
+  too.
+- It also ends when the caller closes the connection, or only the side it
+  sends on: keep that open, though there is nothing to send.
+- A limit never ends the stream partway through a frame. A caller that reads
+  nothing for 30 seconds is cut off wherever it is, so a capture may last
+  that much past `max_seconds`.
 - `snaplen`, 1 to 262144 and 262144 if not given, is the most kept of each
   frame. Frames longer than that keep their length on the wire.
 - Frames are dropped, not queued, while the caller reads too slowly: a
@@ -177,7 +182,8 @@ start: give it a pipe that stays open, or a terminal.
   between guests. The kernel undoes that when the capture ends, however its
   process ends.
 - `at_once` captures may run together for a client; another is
-  `CeilingExceeded` with the resource `captures`.
+  `CeilingExceeded` with the resource `captures`, as is one more than the 16
+  that may run on the host.
 - A capture holds one of the 8 connections a user may have.
 
 ## Example
