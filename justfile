@@ -427,9 +427,12 @@ release-sign tag dir provenance:
     tag=$1 dir=$(realpath "$2")
     just release-check-tag "$tag"
     cp -- "$3" "$dir/spawnah-$tag-provenance.sigstore.json"
-    run=(podman run --rm --userns=keep-id --user "$(id -u):$(id -g)" -v "$dir:/release:z" -w /release)
+    # a home of its own: keyless cosign caches its trust root there, & it is else the working directory
+    run=(podman run --rm --userns=keep-id --user "$(id -u):$(id -g)" --tmpfs /home:mode=1777 -e HOME=/home -v "$dir:/release:z" -w /release)
     if [[ "${RELEASE_DRY_RUN:-}" == 1 ]]; then
         key=$(mktemp -d); trap 'rm -rf "$key"' EXIT
+        # what keyless signing fetches & caches, which a key does not need
+        "${run[@]}" {{ cosign_image }} initialize
         run+=(--network=none -e COSIGN_PASSWORD= -v "$key:/key:z")
         "${run[@]}" {{ cosign_image }} generate-key-pair --output-key-prefix /key/cosign >/dev/null
         sign=(--key /key/cosign.key --use-signing-config=false --tlog-upload=false)
