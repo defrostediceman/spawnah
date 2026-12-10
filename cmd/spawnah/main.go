@@ -96,6 +96,9 @@ Commands:
   api       Turn on or off the local Varlink API, for programs that are
             not root: spawnah api enable|disable
   check     Check that this host has what spawnah needs
+  completion
+            Print a shell's completion script: spawnah completion
+            bash|zsh|fish
   update    Download the latest release with gh, verify its provenance and
             Sigstore signature, and replace this binary
   version   Print the version
@@ -244,6 +247,8 @@ func run(e env, args []string) int {
 		return cmdImport(e, args[1:])
 	case "api":
 		return cmdAPI(e, args[1:])
+	case "completion":
+		return cmdCompletion(e, args[1:])
 	case "image", "rmi":
 		images, err := podmanImages(args)
 		if err != nil {

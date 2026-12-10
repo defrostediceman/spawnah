@@ -68,8 +68,10 @@ It asks for `sudo` only when putting the verified binary in place.
 Each release also has RPMs, for `dnf install` or a system extension, in
 `SHA256SUMS` and signed with Cosign as the binaries are (not with a GPG key,
 so `rpm -K` cannot check them). They hold `/usr/bin/spawnah`, a
-`tmpfiles.d` file for spawnah's directories and firewalld's `spawnah` zone,
-all under `/usr`, and run nothing at install beyond `systemd-tmpfiles`.
+`tmpfiles.d` file for spawnah's directories, firewalld's `spawnah` zone,
+completion for bash, zsh and fish, and the manual page, all under `/usr`,
+and run nothing at install beyond `systemd-tmpfiles`. Elsewhere,
+`spawnah completion bash|zsh|fish` prints a shell's completion script.
 
 To update an installed copy with the same checks:
 

@@ -1,0 +1,67 @@
+#compdef spawnah
+# zsh completion for spawnah; made by: spawnah completion zsh
+
+_spawnah() {
+  local -a commands
+  commands=(
+    'plan:show what would change'
+    'up:make this host match the spec'
+    'refresh:new disks for ephemeral VMs whose image has moved'
+    'down:stop everything, keeping disks'
+    'destroy:remove everything, disks included'
+    'start:start the VMs and containers named'
+    'stop:stop the VMs and containers named'
+    'restart:restart the VMs and containers named'
+    'status:the spec'\''s resources, their state and addresses'
+    'ps:the VMs and containers that are up, or one'\''s processes'
+    'top:the processes running in a VM or container'
+    'cp:copy between the host and a running container'
+    'inspect:all spawnah knows of what is named, as JSON'
+    'stats:processor, memory and disk use'
+    'exec:run a command, or a shell, in a VM or container'
+    'logs:what a container'\''s program, or a VM, has printed'
+    'images:the cached disks, unpacked images and imports'
+    'image:podman'\''s image ls, rm and prune -a'
+    'rmi:remove cached disks, unpacked images or imports'
+    'import:take a disk file in, for a VM'\''s disk_import'
+    'api:turn the local Varlink API on or off'
+    'check:check that this host has what spawnah needs'
+    'update:download, verify and install the latest release'
+    'completion:print a shell'\''s completion script'
+    'version:print the version'
+    'help:list the commands'
+  )
+  if (( CURRENT == 2 )); then
+    _describe command commands
+    return
+  fi
+  local cmd=$words[2]
+  shift words
+  (( CURRENT-- ))
+  case $cmd in
+    plan) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '--json[print JSON, for a program to read]' '*--replace[build the VM'\''s disk again, losing what is on it]:vm:' ;;
+    up) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '*--replace[build the VM'\''s disk again, losing what is on it]:vm:' '-y[do not ask before destroying data]' ;;
+    refresh) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '-y[do not ask before destroying data]' ;;
+    down) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' ;;
+    destroy) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '-y[do not ask before destroying data]' ;;
+    start) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' ;;
+    stop) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' ;;
+    restart) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' ;;
+    status) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '--json[print JSON, for a program to read]' ;;
+    ps) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '--json[print JSON, for a program to read]' ;;
+    top) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '--json[print JSON, for a program to read]' ;;
+    cp) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*:file:_files' ;;
+    inspect) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '--format[print each through this Go template]:template:' ;;
+    stats) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '--json[print JSON, for a program to read]' '--no-stream[show the figures once]' ;;
+    exec) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '-u[who to run as in a container]:user:' '-i[pipes, even on a terminal]' '-t[a terminal, even when this is not one]' '--console[attach to a VM'\''s console]' '--escape[the key that detaches from the console, as ^A]:key:' ;;
+    logs) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '--follow[go on printing what comes]' '-F[the same as --follow]' '-n[only the last this many lines, or all]:lines:' '--tail[the same as -n]:lines:' '--since[only what came since this time]:time:' '-t[show when each line came]' '--timestamps[the same as -t]' ;;
+    images) _arguments '1:command:(prune rm)' '*:name:' ;;
+    image) _arguments '1:command:(ls rm prune)' '*:name:' ;;
+    import) _arguments '--digest[the file'\''s sha256, which must match]:sha256\:hex:' '--size[the file'\''s size, which must match]:bytes:' '--json[print JSON]' '*:file:_files' ;;
+    api) _arguments '1:command:(enable disable)' '*:name:' ;;
+    update) _arguments '--tag[install this release instead of the latest]:tag:' ;;
+    completion) _arguments '1:command:(bash zsh fish)' '*:name:' ;;
+  esac
+}
+
+_spawnah "$@"
