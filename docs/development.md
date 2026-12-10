@@ -76,5 +76,6 @@ Actions OIDC issuer; neither accepts a caller-supplied repository or signer.
 | `internal/console` | A VM's console, held on a socket while it runs as a service |
 | `internal/vmctl` | Clean power-off through `systemd-vmspawn`'s control socket |
 | `internal/hint` | The "what to do about it" line of an error |
+| `internal/api` | Checks the local API's interface, `api/io.spawnah.Project.varlink` |
 | `docs/vmspawn-notes.md` | `systemd-vmspawn` behaviour, as measured |
 | `docs/roadmap.md` | Scope, what is planned and what was turned down |

@@ -1,0 +1,155 @@
+# spawnah's local API. A caller plans and applies a whole project spec, and
+# runs the commands spawnah has, within the namespaces its policy allows.
+# A namespace is the caller's own opaque name; spawnah derives the project.
+interface io.spawnah.Project
+
+type Kind (vm, container, network)
+
+# What plan or apply does to a resource, as `spawnah plan --json` says it.
+type Op (create, update, replace, refresh, delete, start)
+
+# One planned change. changes say why, in words.
+type Action (
+  id: string,
+  kind: Kind,
+  name: string,
+  op: Op,
+  changes: []string,
+  loses_data: bool
+)
+
+# One network card, in the guest's order. bridge is the host bridge its tap
+# is on: the network's own, or host_bridge.
+type Card (
+  network: string,
+  host_bridge: string,
+  bridge: string,
+  tap: string,
+  mac: string,
+  ip: string
+)
+
+# A VM, container or network, as `spawnah inspect` shows it, less host paths.
+# spec is what it was last made from.
+type Resource (
+  id: string,
+  kind: Kind,
+  name: string,
+  unit: string,
+  machine: string,
+  state: string,
+  restarts: ?int,
+  address: string,
+  mac: string,
+  subnet: string,
+  bridge: string,
+  notes: []string,
+  starts_at_boot: bool,
+  edited: bool,
+  image_digest: string,
+  cards: []Card,
+  spec: object
+)
+
+# A resource that could not be done. The others still were.
+type ResourceError (
+  id: string,
+  message: string,
+  hint: string
+)
+
+# A resource's unit changed state. time is RFC 3339.
+type Event (
+  id: string,
+  kind: Kind,
+  name: string,
+  state: string,
+  time: string
+)
+
+method GetInfo() -> (
+  version: string,
+  capabilities: []string
+)
+
+# What Apply would do, with the host's revision now. spec has the keys of
+# spawnah's TOML spec, as JSON, for this namespace alone.
+method Plan(
+  namespace: string,
+  spec: object,
+  expected_revision: ?string
+) -> (
+  actions: []Action,
+  revision: string,
+  unchecked_images: int
+)
+
+# Makes the namespace's project match spec. The revision describes the host
+# afterwards, also when complete is false; retry with it.
+method Apply(
+  namespace: string,
+  spec: object,
+  expected_revision: string,
+  allow_data_loss: bool
+) -> (
+  actions: []Action,
+  errors: []ResourceError,
+  revision: string,
+  complete: bool
+)
+
+# complete is false when not every resource was made from the same spec.
+method List(namespace: string) -> (
+  resources: []Resource,
+  revision: string,
+  complete: bool
+)
+
+# id is vm.NAME, container.NAME or network.NAME.
+method Get(namespace: string, id: string) -> (resource: Resource)
+
+method Start(namespace: string, names: []string) -> (errors: []ResourceError)
+
+method Stop(namespace: string, names: []string) -> (errors: []ResourceError)
+
+method Restart(namespace: string, names: []string) -> (errors: []ResourceError)
+
+# A new disk from the VM's image or import, with fresh firmware variables and
+# TPM state.
+method Reset(namespace: string, name: string, allow_data_loss: bool) -> ()
+
+# Removes every resource of the namespace, disks included.
+method Destroy(namespace: string, allow_data_loss: bool) -> ()
+
+# Call with more: one reply per event until the caller hangs up.
+method Watch(namespace: string) -> (event: Event)
+
+# Call with upgrade: after the reply the connection carries the VM's serial
+# console as raw bytes.
+method AttachConsole(namespace: string, name: string) -> ()
+
+# Copies name, beneath the caller's import directory, into the disk store.
+# A VM then names it with disk_import = digest.
+method ImportDisk(
+  name: string,
+  expected_digest: ?string,
+  expected_size: ?int
+) -> (
+  digest: string,
+  size: int
+)
+
+error RevisionConflict (current: string)
+
+error PolicyDenied (reason: string)
+
+error NotFound (id: string)
+
+error InvalidSpec (message: string, hint: string)
+
+error CeilingExceeded (resource: string, limit: int, requested: int)
+
+# Apply, Reset or Destroy would lose data and allow_data_loss was false.
+error DataLossRefused (ids: []string)
+
+error ImportRefused (message: string, hint: string)
