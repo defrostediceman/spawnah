@@ -7,18 +7,24 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/defrostediceman/spawnah/api"
 	iapi "github.com/defrostediceman/spawnah/internal/api"
+	"github.com/defrostediceman/spawnah/internal/capture"
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/resource"
 	"github.com/defrostediceman/spawnah/internal/unit"
@@ -35,6 +41,10 @@ cpus = 8
 memory = "8G"
 disk = "100G"
 networks = 2
+
+[capture]
+max_seconds = 60
+max_bytes = "1M"
 `
 
 type rw struct {
@@ -638,4 +648,140 @@ func (l *lockedWriter) Write(b []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.w.Write(b)
+}
+
+// fakeCapture gives frames of 60 bytes, until closed.
+type fakeCapture struct {
+	frames atomic.Int64
+	closed atomic.Bool
+}
+
+func (f *fakeCapture) Read(buf []byte) (int, int, time.Time, error) {
+	time.Sleep(time.Millisecond)
+	if f.closed.Load() {
+		return 0, 0, time.Time{}, errors.New("closed")
+	}
+	f.frames.Add(1)
+	copy(buf, "frame between guests")
+	return 60, 60, time.Now(), nil
+}
+func (f *fakeCapture) Drops() uint64 { return 0 }
+func (f *fakeCapture) Close() error  { f.closed.Store(true); return nil }
+
+func TestAPICaptureNetwork(t *testing.T) {
+	f := apiFixture(t)
+	f.env.lockDir = filepath.Join(f.dir, "locks")
+	f.applied("lb0", "lab-a", apiSpec)
+	var opened []string
+	var src *fakeCapture
+	f.env.openCapture = func(bridge string) (capture.Source, error) {
+		opened = append(opened, bridge)
+		src = &fakeCapture{}
+		return src, nil
+	}
+	upgradeCall := func(params map[string]any) (string, error) {
+		call, _ := json.Marshal(map[string]any{"method": "io.spawnah.Project.CaptureNetwork", "parameters": params, "upgrade": true})
+		in, w := io.Pipe()
+		var out bytes.Buffer
+		var mu sync.Mutex
+		done := make(chan error, 1)
+		go func() {
+			done <- f.env.apiService(f.env.apiServerFor(1000)).Serve(context.Background(), struct {
+				io.Reader
+				io.Writer
+			}{in, &lockedWriter{mu: &mu, w: &out}})
+		}()
+		_, _ = w.Write(append(call, 0))
+		// After an error the server waits for another call: hang up.
+		for i := 0; i < 500; i++ {
+			mu.Lock()
+			got := out.String()
+			mu.Unlock()
+			if reply, _, ok := strings.Cut(got, "\x00"); ok {
+				if strings.Contains(reply, `"error"`) {
+					_ = w.Close()
+				}
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		err := <-done
+		_ = w.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		return out.String(), err
+	}
+
+	// Until max_bytes: the reply, then pcap.
+	out, err := upgradeCall(map[string]any{"namespace": "lab-a", "network": "seg", "max_bytes": 24 + 3*(16+60), "snaplen": 60})
+	reply, pcap, _ := strings.Cut(out, "\x00")
+	if err != nil || reply != `{"parameters":{}}` || len(pcap) != 24+3*(16+60) || !strings.Contains(pcap, "frame between guests") {
+		t.Fatalf("%v %q, %d bytes of pcap", err, reply, len(pcap))
+	}
+	if len(opened) != 1 || opened[0] != resource.BridgeName("lb0", "seg") || !src.closed.Load() {
+		t.Errorf("opened %v, closed %v", opened, src.closed.Load())
+	}
+
+	for _, c := range []struct {
+		params map[string]any
+		want   string
+	}{
+		{map[string]any{"namespace": "lab-a", "network": "nope"}, "NotFound"},
+		{map[string]any{"namespace": "lab-b", "network": "seg"}, "NotFound"},
+		{map[string]any{"namespace": "other", "network": "seg"}, "PolicyDenied"},
+		{map[string]any{"namespace": "lab-a", "network": "seg", "max_seconds": 61}, "CeilingExceeded"},
+		{map[string]any{"namespace": "lab-a", "network": "seg", "max_bytes": 2 << 20}, "CeilingExceeded"},
+		{map[string]any{"namespace": "lab-a", "network": "seg", "max_bytes": 10}, "org.varlink.service.InvalidParameter"},
+		{map[string]any{"namespace": "lab-a", "network": "seg", "snaplen": 0}, "org.varlink.service.InvalidParameter"},
+	} {
+		out, _ := upgradeCall(c.params)
+		var r map[string]any
+		reply, _, _ := strings.Cut(out, "\x00")
+		if err := json.Unmarshal([]byte(reply), &r); err != nil || (errorOf(r) != c.want && r["error"] != c.want) {
+			t.Errorf("%v: %q", c.params, out)
+		}
+	}
+	if r := f.call(1000, "CaptureNetwork", map[string]any{"namespace": "lab-a", "network": "seg"}); r["error"] != "org.varlink.service.InvalidParameter" {
+		t.Errorf("without upgrade: %v", r)
+	}
+
+	// A network that is not up.
+	f.env.systemd.(*fakeState).stopped = map[string]bool{resource.UnitName("lb0", resource.KindNetwork, "seg"): true}
+	if out, _ := upgradeCall(map[string]any{"namespace": "lab-a", "network": "seg"}); !strings.Contains(out, "InvalidSpec") || !strings.Contains(out, "not up") {
+		t.Errorf("down: %q", out)
+	}
+	f.env.systemd.(*fakeState).stopped = nil
+
+	// One capture at a time, by default: a second waits for none.
+	release, err := (&apiServer{e: f.env, pol: &iapi.Policy{Name: "lab"}}).captureSlot(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := upgradeCall(map[string]any{"namespace": "lab-a", "network": "seg"}); !strings.Contains(out, "CeilingExceeded") || !strings.Contains(out, `"captures"`) {
+		t.Errorf("second capture: %q", out)
+	}
+	release()
+
+	// A policy without [capture] allows none.
+	if err := os.WriteFile(filepath.Join(f.env.policyDir, "lab.toml"), []byte(strings.Split(testPolicy, "[capture]")[0]), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, _ := upgradeCall(map[string]any{"namespace": "lab-a", "network": "seg"}); !strings.Contains(out, "PolicyDenied") {
+		t.Errorf("no [capture]: %q", out)
+	}
+}
+
+// The IDL and the server have the same methods.
+func TestAPIMethodsMatchIDL(t *testing.T) {
+	f := apiFixture(t)
+	var idl []string
+	for _, m := range regexp.MustCompile(`(?m)^method (\w+)`).FindAllStringSubmatch(api.IDL, -1) {
+		idl = append(idl, m[1])
+	}
+	served := slices.Collect(maps.Keys(f.env.apiService(f.env.apiServerFor(1000)).Methods))
+	slices.Sort(idl)
+	slices.Sort(served)
+	if !slices.Equal(idl, served) {
+		t.Errorf("IDL %v\nserved %v", idl, served)
+	}
 }
