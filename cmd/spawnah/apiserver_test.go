@@ -640,6 +640,89 @@ func TestAPIAttachConsole(t *testing.T) {
 	}
 }
 
+func TestAPIAttachChannel(t *testing.T) {
+	f := apiFixture(t)
+	f.applied("lb0", "lab-a", strings.Replace(apiSpec, `"cpus": 2`, `"agent_channel": true, "cpus": 2`, 1))
+	f.applied("lb1", "lab-b", apiSpec) // no channel
+	f.env.consoleDir = t.TempDir()
+	// attach calls AttachChannel and waits for its reply: send is the
+	// caller's side, out what it has been sent.
+	attach := func(namespace, name string) (send *io.PipeWriter, out func() string, done chan error) {
+		t.Helper()
+		in, w := io.Pipe()
+		var mu sync.Mutex
+		var b bytes.Buffer
+		out = func() string { mu.Lock(); defer mu.Unlock(); return b.String() }
+		done = make(chan error, 1)
+		go func() {
+			done <- f.env.apiService(f.env.apiServerFor(1000)).Serve(context.Background(), struct {
+				io.Reader
+				io.Writer
+			}{in, &lockedWriter{mu: &mu, w: &b}})
+		}()
+		call, _ := json.Marshal(map[string]any{"method": "io.spawnah.Project.AttachChannel", "parameters": map[string]any{"namespace": namespace, "name": name}, "upgrade": true})
+		_, _ = w.Write(append(call, 0))
+		for i := 0; !strings.Contains(out(), "\x00") && i < 500; i++ {
+			time.Sleep(10 * time.Millisecond)
+		}
+		return w, out, done
+	}
+	refused := func(namespace, name string, want ...string) {
+		t.Helper()
+		w, out, done := attach(namespace, name)
+		_ = w.Close()
+		<-done
+		for _, s := range want {
+			if !strings.Contains(out(), s) {
+				t.Errorf("%s %s: %q, want %q", namespace, name, out(), s)
+			}
+		}
+	}
+
+	refused("lab-a", "r1", "InvalidSpec", "not running")
+	refused("lab-a", "nope", "NotFound")
+	refused("lab-c", "r1", "NotFound")
+	refused("other", "r1", "PolicyDenied")
+	refused("lab-b", "r1", "InvalidSpec", "no agent channel")
+	if r := f.call(1000, "AttachChannel", map[string]any{"namespace": "lab-a", "name": "r1"}); r["error"] != "org.varlink.service.InvalidParameter" {
+		t.Errorf("without upgrade: %v", r)
+	}
+
+	l, err := net.Listen("unix", filepath.Join(f.env.consoleDir, "lb0-r1.agent"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	guest := make(chan net.Conn)
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			guest <- c
+		}
+	}()
+	// Twice: a caller that has gone leaves the channel to the next.
+	for range 2 {
+		w, out, done := attach("lab-a", "r1")
+		c := <-guest
+		refused("lab-a", "r1", "ChannelBusy", "vm.r1")
+		_, _ = c.Write([]byte("from the guest"))
+		for i := 0; !strings.Contains(out(), "from the guest") && i < 500; i++ {
+			time.Sleep(10 * time.Millisecond)
+		}
+		_, _ = w.Write([]byte("to the guest"))
+		_ = w.Close()
+		if err := <-done; err != nil || out() != "{\"parameters\":{}}\x00from the guest" {
+			t.Fatalf("%v %q", err, out())
+		}
+		if got, _ := io.ReadAll(c); string(got) != "to the guest" {
+			t.Errorf("the guest got %q", got)
+		}
+	}
+}
+
 type lockedWriter struct {
 	mu *sync.Mutex
 	w  io.Writer

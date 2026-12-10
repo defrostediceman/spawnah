@@ -64,6 +64,32 @@ only one runs at a time. Its errors come with its output on standard output,
 Ctrl-C reaches it, and someone attached to the console sees it run. `-i`,
 `-t` and `-u` with no command need SSH.
 
+## A channel to an agent in the guest
+
+`agent_channel = true` on a VM gives the guest a port for a program of yours
+to talk to a program on the host, with no network and no vsock:
+
+- The guest has it as `/dev/virtio-ports/io.spawnah.agent`, a character
+  device that root reads and writes. A Linux guest needs the
+  `virtio_console` driver, which distributions have.
+- On the host, a client of the [local API](api.md#the-agent-channel) reaches
+  it with `AttachChannel`, one caller at a time.
+
+It carries bytes and nothing else: spawnah neither reads them nor ships an
+agent. Three things a protocol over it must allow for:
+
+- **Nobody there.** While no caller is attached, a read in the guest returns
+  end of file at once, not an error. An agent waits and reads again; one that
+  exits is best restarted by its unit, with `StartLimitIntervalSec=0` so that
+  systemd does not give up on it.
+- **Lost bytes.** What either side sends before the other has the port open
+  may be dropped. Begin with a greeting that is repeated until answered.
+- **No sessions.** A new caller gets the same stream, where the last one left
+  it, perhaps partway through a message. Frame messages so that either end
+  can find the next one's start.
+
+Turning it on or off restarts the VM.
+
 ## Panics, watchdog & CPU
 
 A guest whose kernel panics normally halts, and the VM then stays running and

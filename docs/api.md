@@ -142,8 +142,24 @@ into the disk store, and returns its digest, size and format for
   `systemd-vmspawn`'s own, which name the VM's disk on the host.
 - A console ends when either side closes, so a caller that only reads must
   still keep its side open.
-- A `Watch` or console lasts as long as the caller keeps it, within the 8
+- A `Watch`, console or agent channel lasts as long as the caller keeps it, within the 8
   connections a user may hold and the 64 all users share.
+
+## The agent channel
+
+`AttachChannel(namespace, name)`, called with `upgrade`, makes the connection
+a channel to a program in the guest once it has its reply: raw bytes to and
+from `/dev/virtio-ports/io.spawnah.agent` there. [What the guest
+sees](vms.md#a-channel-to-an-agent-in-the-guest) says what a protocol over it
+must allow for.
+
+- The VM needs `agent_channel = true` in its spec, applied; otherwise, or if
+  it is not running, it is `InvalidSpec`.
+- One caller has a VM's channel at a time; another gets `ChannelBusy`.
+- The reply says that the VM is running, not that anything in the guest has
+  the port open.
+- The channel ends when either side closes it, or when the VM stops. A caller
+  that only reads must still keep its side open.
 
 ## Capturing a network
 

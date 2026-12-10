@@ -152,8 +152,8 @@ func (s *apiServer) attachConsole(ctx context.Context, c *varlink.Call) (any, er
 	return map[string]any{}, nil
 }
 
-// afterAttach carries the console, or the agent channel, both ways once the caller has its reply,
-// until either end closes.
+// afterAttach carries the console, or the agent channel, both ways once the
+// caller has its reply, until either end closes.
 func (s *apiServer) afterAttach(_ context.Context, c *varlink.Call) error {
 	conn := s.console
 	defer conn.Close()
