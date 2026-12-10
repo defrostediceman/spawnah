@@ -18,18 +18,25 @@ them) and the actions the workflows use.
 A release is made from a signed annotated tag `vMAJOR.MINOR.PATCH`, with an
 optional SemVer prerelease part such as `v0.1.0-rc.1`, on a commit that is on
 `main`. The signing key must be registered with GitHub so that GitHub marks the
-tag verified:
+tag verified.
+
+The Release PR workflow (release-please) keeps a PR titled
+`chore(release): vX.Y.Z` open. It picks the version from the conventional
+commits since the last release (`fix` a patch, `feat` a minor; before 1.0 a `!`
+or `BREAKING CHANGE` is a minor too) and adds their entries to `CHANGELOG.md`.
+Its checks are started by that workflow, since a PR pushed by a workflow starts
+none itself. Merging it tags nothing; the maintainer then signs and pushes the
+tag of the merged release commit:
 
 ```bash
-git tag -s v0.1.0 -m v0.1.0
-git push origin v0.1.0
+just release-tag
 ```
 
-The workflow checks the tag and its signature, runs `just ci` and the end to
-end test, and runs Commitlint over every commit since the previous release.
-Conventional `fix` commits call for a patch release, `feat` for a minor release,
-and a `!` or `BREAKING CHANGE` for a major release. The chosen tag remains an
-explicit maintainer decision. Both binaries are stamped with that SemVer tag
+which is `git tag -s vX.Y.Z -m vX.Y.Z <release commit>` and a push. A tag made
+by hand, such as a prerelease, works too. The Release workflow checks the tag
+and its signature, runs `just ci` and the end to end test, and runs Commitlint
+over every commit since the previous release; once it has published, it marks
+the release PR tagged, which lets the next one open. Both binaries are stamped with that SemVer tag
 and commit SHA. The workflow publishes the binaries, an RPM for each
 (`spawnah-VERSION-1.x86_64.rpm` and `.aarch64.rpm`, VERSION being the tag
 without its `v`), `SHA256SUMS`, a GitHub
