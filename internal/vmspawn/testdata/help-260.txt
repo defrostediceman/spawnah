@@ -1,0 +1,86 @@
+Spawn a command or OS in a virtual machine.
+
+  -h --help                Show this help
+     --version             Print version string
+  -q --quiet               Do not show status information
+     --no-pager            Do not pipe output into a pager
+     --no-ask-password     Do not prompt for password
+     --user                Interact with user manager
+     --system              Interact with system manager
+
+Image:
+  -D --directory=PATH      Root directory for the VM
+  -x --ephemeral           Run VM with snapshot of the disk or directory
+  -i --image=FILE|DEVICE   Root file system disk image or device for the VM
+     --image-format=FORMAT Specify disk image format (raw, qcow2; default: raw)
+
+Host Configuration:
+     --cpus=CPUS           Configure number of CPUs in guest
+     --ram=BYTES           Configure guest's RAM size
+     --kvm=BOOL            Enable use of KVM
+     --vsock=BOOL          Override autodetection of VSOCK support
+     --vsock-cid=CID       Specify the CID to use for the guest's VSOCK support
+     --tpm=BOOL            Enable use of a virtual TPM
+     --tpm-state=off|auto|PATH
+                           Where to store TPM state
+     --linux=PATH          Specify the linux kernel for direct kernel boot
+     --initrd=PATH         Specify the initrd for direct kernel boot
+  -n --network-tap         Create a TAP device for networking
+     --network-user-mode   Use user mode networking
+     --secure-boot=BOOL    Enable searching for firmware supporting SecureBoot
+     --firmware=PATH|list  Select firmware definition file (or list available)
+     --discard-disk=BOOL   Control processing of discard requests
+  -G --grow-image=BYTES    Grow image file to specified size in bytes
+
+Execution:
+  -s --smbios11=STRING     Pass an arbitrary SMBIOS Type #11 string to the VM
+     --notify-ready=BOOL   Wait for ready notification from the VM
+
+System Identity:
+  -M --machine=NAME        Set the machine name for the VM
+     --uuid=UUID           Set a specific machine UUID for the VM
+
+Properties:
+  -S --slice=SLICE         Place the VM in the specified slice
+     --property=NAME=VALUE Set scope unit property
+     --register=BOOLEAN    Register VM as machine
+     --keep-unit           Do not register a scope for the machine, reuse
+                           the service unit vmspawn is running in
+
+User Namespacing:
+     --private-users=UIDBASE[:NUIDS]
+                           Configure the UID/GID range to map into the
+                           virtiofsd namespace
+
+Mounts:
+     --bind=SOURCE[:TARGET]
+                           Mount a file or directory from the host into the VM
+     --bind-ro=SOURCE[:TARGET]
+                           Mount a file or directory, but read-only
+     --extra-drive=[FORMAT:]PATH
+                           Adds an additional disk to the virtual machine
+                           (FORMAT: raw, qcow2; default: raw)
+     --bind-user=NAME       Bind user from host to virtual machine
+     --bind-user-shell=BOOL|PATH
+                            Configure the shell to use for --bind-user= users
+     --bind-user-group=GROUP
+                            Add an auxiliary group to --bind-user= users
+
+Integration:
+     --forward-journal=FILE|DIR
+                           Forward the VM's journal to the host
+     --pass-ssh-key=BOOL   Create an SSH key to access the VM
+     --ssh-key-type=TYPE   Choose what type of SSH key to pass
+
+Input/Output:
+     --console=MODE        Console mode (interactive, native, gui)
+     --background=COLOR    Set ANSI color for background
+
+Credentials:
+     --set-credential=ID:VALUE
+                           Pass a credential with literal value to the VM
+     --load-credential=ID:PATH
+                           Load credential for the VM from file or AF_UNIX
+                           stream socket.
+
+See the  for details.

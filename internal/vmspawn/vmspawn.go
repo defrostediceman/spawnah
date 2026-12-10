@@ -20,8 +20,8 @@ const BIOS = "--firmware=bios"
 
 // Since is the systemd release that first has each option spawnah passes.
 var Since = map[string]int{
-	"--machine": 255, "--image": 255, "--cpus": 255, "--ram": 255, "--secure-boot": 255, "--load-credential": 255,
-	"--network-tap": 256, "--tpm": 256, "--firmware": 256, "--console": 256,
+	"--machine": 255, "--image": 255, "--secure-boot": 255, "--load-credential": 255,
+	"--cpus": 256, "--ram": 256, "--network-tap": 256, "--tpm": 256, "--firmware": 256, "--console": 256,
 	"--tpm-state": 258, "--keep-unit": 258,
 	"--ephemeral":   260,
 	"--bind-volume": 261, "--efi-nvram-state": 261, "--efi-nvram-template": 261, "--firmware-features": 261, BIOS: 261,
@@ -34,7 +34,8 @@ type Features struct {
 	options map[string]bool
 }
 
-var optionRe = regexp.MustCompile(`(?m)^\s+(?:-\S\s+)?(--[a-z0-9][a-z0-9-]*)(=\S*)?`)
+// Only at an option's own indent: a wrapped description may begin with one.
+var optionRe = regexp.MustCompile(`(?m)^ {1,6}(?:-\S\s+)?(--[a-z0-9][a-z0-9-]*)(=\S*)?`)
 
 // Parse reads the first line of --version and the whole of --help.
 func Parse(version, help string) Features {

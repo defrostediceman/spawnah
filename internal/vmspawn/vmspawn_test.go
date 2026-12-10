@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/defrostediceman/spawnah/internal/hint"
@@ -32,20 +33,17 @@ func TestParse(t *testing.T) {
 		}
 	}
 
-	f = Parse("systemd 259 (259.3)", help(t, "help-older.txt"))
+	// 260's help is in the older, hand-written form.
+	f = Parse("systemd 260 (260.1)", help(t, "help-260.txt"))
 	var missing []string
 	for o := range Since {
 		if !f.Has(o) {
 			missing = append(missing, o)
 		}
 	}
-	for _, o := range []string{"--ephemeral", "--bind-volume", "--efi-nvram-state", "--efi-nvram-template", "--firmware-features", BIOS} {
-		if f.Has(o) {
-			t.Errorf("older has %s", o)
-		}
-	}
-	if len(missing) != 6 {
-		t.Errorf("missing %v", missing)
+	slices.Sort(missing)
+	if want := []string{"--bind-volume", "--efi-nvram-state", "--efi-nvram-template", "--firmware-features", BIOS}; !slices.Equal(missing, want) {
+		t.Errorf("260 lacks %v, want %v", missing, want)
 	}
 
 	// --firmware with no values listed: bios is judged by the version.
@@ -54,15 +52,23 @@ func TestParse(t *testing.T) {
 			t.Errorf("%q: bios %v", version, got)
 		}
 	}
+
+	// An option named in a wrapped description is not one vmspawn has.
+	f = Parse("systemd 259", "  -i --image=FILE     Root image\n"+
+		"     --bind=PATH       Mount a path, or with\n"+
+		"                       --ephemeral a snapshot\n")
+	if !f.Has("--image") || !f.Has("--bind") || f.Has("--ephemeral") {
+		t.Errorf("wrapped: %v", f.options)
+	}
 }
 
 func TestCheck(t *testing.T) {
-	f := Parse("systemd 259 (259.3)", help(t, "help-older.txt"))
-	if err := f.Check([]string{"--image", "--keep-unit", "--tpm-state"}); err != nil {
+	f := Parse("systemd 260 (260.1)", help(t, "help-260.txt"))
+	if err := f.Check([]string{"--image", "--keep-unit", "--tpm-state", "--ephemeral"}); err != nil {
 		t.Error(err)
 	}
-	err := f.Check([]string{"--image", "--ephemeral", "--bind-volume", "--ephemeral"})
-	if err == nil || err.Error() != "this host's systemd-vmspawn (systemd 259) has no --ephemeral, --bind-volume" ||
+	err := f.Check([]string{"--image", "--efi-nvram-state", "--bind-volume", "--efi-nvram-state"})
+	if err == nil || err.Error() != "this host's systemd-vmspawn (systemd 260) has no --efi-nvram-state, --bind-volume" ||
 		hint.Of(err) != "these need systemd 261 or later; spawnah check lists what this host can run" {
 		t.Errorf("%v / %s", err, hint.Of(err))
 	}

@@ -136,14 +136,24 @@ func cmdCheck(e env) int {
 		report("vmspawn options", true, strings.Join(every, " "), needs(f, every))
 		// Each line after the firmware's is what it adds to a default VM.
 		uefi := unit.VMSpawnOptions(&capabilities[0].vm)
+		firmware := 0
 		for i, c := range capabilities {
 			base := uefi
 			if i < 2 {
 				base = every
 			}
 			opts := slices.DeleteFunc(unit.VMSpawnOptions(&c.vm), func(o string) bool { return slices.Contains(base, o) })
-			report(c.name, false, strings.Join(opts, " "), needs(f, opts))
+			err := needs(f, opts)
+			if i < 2 && err == nil {
+				firmware++
+			}
+			report(c.name, false, strings.Join(opts, " "), err)
 		}
+		if firmware == 0 {
+			report("vm firmware", true, "", fmt.Errorf("neither uefi nor bios vms can run here"))
+		}
+	} else {
+		report("vmspawn options", true, "", err)
 	}
 	_ = w.Flush()
 	return code

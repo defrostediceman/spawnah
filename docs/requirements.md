@@ -26,9 +26,10 @@ missing, with the systemd release that brings it:
 | With a data disk | `--bind-volume` | 261 |
 | With Secure Boot | `--firmware-features`, or `--efi-nvram-template` for your own keys | 261 |
 
-`--help` does not always list `--firmware`'s values; where it does not, BIOS is
-judged by the release. `plan` and `up` refuse a VM that needs an option this
-host lacks, before anything of it is made, and `up` makes the rest.
+`check` fails when neither UEFI nor BIOS VMs can run. `--help` does not always
+list `--firmware`'s values; where it does not, BIOS is judged by the release.
+`plan` and `up` name a VM that needs an option this host lacks before anything
+is changed, and `up` makes the rest.
 
 The spawnah binary must be installed where systemd may execute it and only
 root can write, such as `/usr/local/bin`: its units call back into it as root.
