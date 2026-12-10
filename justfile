@@ -388,22 +388,76 @@ release-commitlint commit:
 release-sign tag dir provenance:
     #!/usr/bin/env bash
     set -euo pipefail
-    # CI only: keyless, with the workflow's OIDC token
+    # CI: keyless, with the workflow's OIDC token. RELEASE_DRY_RUN=1: a throwaway key, offline
     tag=$1 dir=$(realpath "$2")
     just release-check-tag "$tag"
     cp -- "$3" "$dir/spawnah-$tag-provenance.sigstore.json"
-    identity="https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$tag"
-    cosign() {
-        podman run --rm --userns=keep-id --user "$(id -u):$(id -g)" -e ACTIONS_ID_TOKEN_REQUEST_URL -e ACTIONS_ID_TOKEN_REQUEST_TOKEN \
-            -v "$dir:/release:z" -w /release {{ cosign_image }} "$@"
-    }
+    run=(podman run --rm --userns=keep-id --user "$(id -u):$(id -g)" -v "$dir:/release:z" -w /release)
+    if [[ "${RELEASE_DRY_RUN:-}" == 1 ]]; then
+        key=$(mktemp -d); trap 'rm -rf "$key"' EXIT
+        run+=(--network=none -e COSIGN_PASSWORD= -v "$key:/key:z")
+        "${run[@]}" {{ cosign_image }} generate-key-pair --output-key-prefix /key/cosign >/dev/null 2>&1
+        sign=(--key /key/cosign.key --use-signing-config=false --tlog-upload=false)
+        verify=(--key /key/cosign.pub --insecure-ignore-tlog=true)
+    else
+        run+=(-e ACTIONS_ID_TOKEN_REQUEST_URL -e ACTIONS_ID_TOKEN_REQUEST_TOKEN)
+        sign=()
+        verify=(--certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$tag"
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com)
+    fi
     cd "$dir"
     shopt -s failglob
     for f in spawnah-linux-amd64 spawnah-linux-arm64 spawnah-*.rpm SHA256SUMS; do
-        cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
-        cosign verify-blob --bundle "$f.sigstore.json" --certificate-identity "$identity" \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$f"
+        "${run[@]}" {{ cosign_image }} sign-blob --yes "${sign[@]}" --bundle "$f.sigstore.json" "$f"
+        "${run[@]}" {{ cosign_image }} verify-blob --bundle "$f.sigstore.json" "${verify[@]}" "$f"
     done
+    just release-files "$tag" "$dir"
+
+# Fails unless DIR holds exactly the files a release publishes, their sums matching
+[group('release')]
+[positional-arguments]
+release-files tag dir:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tag=$1
+    just release-check-tag "$tag"
+    cd "$2"
+    shopt -s nullglob
+    fail() { echo "${2:-$PWD}: $1" >&2; exit 1; }
+    amd=(spawnah-*-1.x86_64.rpm) arm=(spawnah-*-1.aarch64.rpm)
+    (( ${#amd[@]} == 1 && ${#arm[@]} == 1 )) || fail "want one x86_64 and one aarch64 rpm"
+    assets=(spawnah-linux-amd64 spawnah-linux-arm64 "${amd[0]}" "${arm[0]}")
+    want=("${assets[@]}" SHA256SUMS spawnah-"$tag"-provenance.sigstore.json)
+    for f in "${assets[@]}" SHA256SUMS; do want+=("$f.sigstore.json"); done
+    got=$(ls -A | LC_ALL=C sort) want=$(printf '%s\n' "${want[@]}" | LC_ALL=C sort)
+    [[ "$got" == "$want" ]] || fail "files differ from a release's:"$'\n'"$(diff <(echo "$want") <(echo "$got") || true)"
+    [[ "$(awk '{print $2}' SHA256SUMS | LC_ALL=C sort)" == "$(printf '%s\n' "${assets[@]}" | LC_ALL=C sort)" ]] \
+        || fail "does not list exactly the binaries & rpms" SHA256SUMS
+    sha256sum --quiet -c SHA256SUMS
+    echo "release-files: ${#want[@]} files"
+
+# Packs DIR into a scratch image REF
+[group('release')]
+[positional-arguments]
+release-image dir ref:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+    printf 'FROM scratch\nCOPY . /release/\n' > "$work/Containerfile"
+    label=()
+    [[ -z "${GITHUB_REPOSITORY:-}" ]] || label=(--label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY")
+    podman build -q -f "$work/Containerfile" "${label[@]}" -t "$2" "$1" >/dev/null
+
+# Copies the files of a release-image REF into DIR, which must not exist
+[group('release')]
+[positional-arguments]
+release-unpack ref dir:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [[ ! -e "$2" ]] || { echo "$2 exists" >&2; exit 1; }
+    c=$(podman create -q "$1" /none); trap 'podman rm -f "$c" >/dev/null 2>&1 || true' EXIT
+    mkdir -p "$2"
+    podman cp "$c:/release/." "$2"
 
 # Hands the release files to the publish job, as a scratch image on GHCR
 [group('release')]
@@ -415,8 +469,7 @@ release-stash tag dir:
     just release-check-tag "$tag"
     ref="ghcr.io/${GITHUB_REPOSITORY,,}-release:$tag"
     work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
-    printf 'FROM scratch\nCOPY . /release/\n' > "$work/Containerfile"
-    podman build -q -f "$work/Containerfile" --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" -t "$ref" "$dir" >/dev/null
+    just release-image "$dir" "$ref"
     podman login -u "$GITHUB_ACTOR" --password-stdin ghcr.io <<<"$GH_TOKEN"
     podman push -q --digestfile "$work/digest" "$ref"
     echo "ref=${ref%:*}@$(cat "$work/digest")" | tee -a "${GITHUB_OUTPUT:-/dev/null}"
@@ -432,16 +485,34 @@ release-publish tag ref:
     [[ "$ref" =~ ^ghcr\.io/${GITHUB_REPOSITORY,,}-release@sha256:[0-9a-f]{64}$ ]] || { echo "::error::unexpected ref $ref" >&2; exit 1; }
     now=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
     [[ "$now" == "$GITHUB_SHA" ]] || { echo "::error::$tag now names $now, not the $GITHUB_SHA that was built" >&2; exit 1; }
-    dir=$(mktemp -d); trap 'rm -rf "$dir"; podman rm -f release >/dev/null 2>&1 || true' EXIT
+    work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+    dir=$work/release
     podman login -u "$GITHUB_ACTOR" --password-stdin ghcr.io <<<"$GH_TOKEN"
-    podman create -q --name release "$ref" /none >/dev/null
-    podman cp release:/release/. "$dir"
+    just release-unpack "$ref" "$dir"
+    just release-files "$tag" "$dir"
     cd "$dir"
-    sha256sum -c SHA256SUMS
+    shopt -s failglob
     pre=()
     [[ "$tag" != *-* ]] || pre=(--prerelease)
     gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$tag" --generate-notes "${pre[@]}" \
         spawnah-linux-amd64 spawnah-linux-arm64 spawnah-*.rpm SHA256SUMS ./*.sigstore.json
+
+# The release, signed with a throwaway key & published nowhere: what CI runs on each PR
+[group('release')]
+release-dry-run:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tag=v0.0.0-dryrun
+    mkdir -p "{{ dist }}"
+    work=$(mktemp -d "{{ dist }}/release-dry-run.XXXXXX") image=localhost/spawnah-release-dry-run:$$
+    trap 'rm -rf "$work"; podman rmi -f "$image" >/dev/null 2>&1 || true' EXIT
+    just release-assets "$tag" "$work/assets"
+    echo '{}' > "$work/provenance.json"
+    RELEASE_DRY_RUN=1 just release-sign "$tag" "$work/assets" "$work/provenance.json"
+    just release-image "$work/assets" "$image"
+    just release-unpack "$image" "$work/unpacked"
+    just release-files "$tag" "$work/unpacked"
+    echo "release-dry-run: built, signed, packed & unpacked as a release would be"
 
 [group('ci')]
 runner-podman:

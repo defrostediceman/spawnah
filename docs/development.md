@@ -39,6 +39,11 @@ job that builds may sign, and it hands the files to the one that publishes as
 the image `ghcr.io/defrostediceman/spawnah-release:TAG`. `just release-assets TAG DIR` builds the
 same files locally, into a directory that is new or empty.
 
+Each PR runs `just release-dry-run`: the release's own recipes build, sign,
+pack and unpack the files, and `just release-files` checks the result holds
+exactly the files a release publishes. Only the signer differs: a throwaway key,
+offline, so nothing reaches Sigstore's public log, GHCR or GitHub's releases.
+
 The completion scripts and the manual page the RPMs install, under
 `packaging/`, are made from the commands' table in
 `cmd/spawnah/completion.go` and the usage text. A test fails when they are
