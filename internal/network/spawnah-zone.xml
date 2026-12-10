@@ -7,5 +7,6 @@
   </rule>
   <protocol value="icmp"/>
   <service name="dhcp"/>
+  <service name="dns"/>
   <service name="ssh"/>
 </zone>

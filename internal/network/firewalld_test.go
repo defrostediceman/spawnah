@@ -13,14 +13,15 @@ import (
 )
 
 func TestBindZone(t *testing.T) {
-	cmd, bound, files, own := firewalldCmd, firewalldBound, zoneFiles, zoneOwn
-	t.Cleanup(func() { firewalldCmd, firewalldBound, zoneFiles, zoneOwn = cmd, bound, files, own })
+	cmd, bound, files, own, settle := firewalldCmd, firewalldBound, zoneFiles, zoneOwn, zoneSettle
+	t.Cleanup(func() { firewalldCmd, firewalldBound, zoneFiles, zoneOwn, zoneSettle = cmd, bound, files, own, settle })
+	zoneSettle = 0
 	dir := t.TempDir()
 	zoneFiles = []string{filepath.Join(dir, "usr.xml"), filepath.Join(dir, "etc.xml")}
 	zoneOwn = zoneFiles[1]
 
 	running, known, in := true, true, map[string]string{}
-	zoneKnown := false
+	zoneKnown, otherReload := false, false
 	var calls []string
 	firewalldBound = func(bridge string) (bool, bool, bool) { return running, in[bridge] != "", known }
 	firewalldCmd = func(args ...string) (string, error) {
@@ -33,6 +34,8 @@ func TestBindZone(t *testing.T) {
 		case strings.HasPrefix(args[0], "--get-zone-of-interface="):
 			return in[strings.TrimPrefix(args[0], "--get-zone-of-interface=")], nil
 		case !zoneKnown:
+			// Another network's reload lands while this one waits.
+			zoneKnown = otherReload
 			return "Error: INVALID_ZONE: spawnah", errors.New("exit status 112")
 		case strings.HasPrefix(args[1], "--change-interface="):
 			in[strings.TrimPrefix(args[1], "--change-interface=")] = "spawnah"
@@ -60,6 +63,14 @@ func TestBindZone(t *testing.T) {
 		t.Errorf("without firewalld: %v", calls)
 	}
 	running = true
+
+	// A zone another network wrote, and is having read, is waited for.
+	zoneKnown, calls = false, nil
+	otherReload = true
+	if err := bindZone("sp-f", new(bool)); err != nil || in["sp-f"] != "spawnah" || slices.Contains(calls, "--reload") {
+		t.Errorf("written by another: %v %v", err, calls)
+	}
+	otherReload = false
 
 	// firewalld is reloaded once at most, however often the zone is unknown.
 	zoneKnown, calls = false, nil

@@ -326,12 +326,12 @@ disk_import = "sha256:3f2a…"
 - A `nat` or `routed` network's traffic is forwarded by the host, through
   any firewall it has as well as spawnah's rules. Where firewalld runs with
   its nftables backend, each such network puts its bridge in firewalld's
-  zone `spawnah` while it runs, and again within a second if firewalld
-  forgets it. A bridge an admin has put in another zone is left there.
+  zone `spawnah` while it runs, and again, usually within a second or two,
+  if firewalld forgets it. A bridge an admin has put in another zone is left there.
   - The zone, like libvirt's, lets on whatever the guests send, so they
     reach the outside, other interfaces of the host's and the guests of
     `routed` networks; spawnah's own rules then apply. To the host itself
-    they may only ping, ask DHCP and use SSH.
+    they may only ping, ask DHCP and DNS, and use SSH.
   - What may reach a `routed` network's guests from outside stays
     firewalld's to allow.
   - Without a package that installed the zone, spawnah writes it to
