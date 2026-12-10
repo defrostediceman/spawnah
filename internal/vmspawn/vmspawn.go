@@ -34,6 +34,9 @@ type Features struct {
 	Version int
 	options map[string]bool
 	seaBIOS bool
+	// enrolled is a firmware description with vendor keys enrolled, for a
+	// vmspawn without --firmware-features.
+	enrolled string
 }
 
 // Only at an option's own indent: a wrapped description may begin with one.
@@ -75,6 +78,11 @@ func Probe(ctx context.Context, run func(ctx context.Context, name string, args 
 	}
 	_, err = os.Stat(SeaBIOS)
 	f.seaBIOS = err == nil
+	if !f.Has("--firmware-features") && f.Has("--firmware") {
+		if list, err := run(ctx, "systemd-vmspawn", "--firmware=list"); err == nil {
+			f.enrolled = findEnrolled(list)
+		}
+	}
 	return f, nil
 }
 

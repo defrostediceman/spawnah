@@ -25,7 +25,8 @@ missing, with the systemd release that brings it:
 | BIOS | `--firmware=bios` | 261 | Run on SeaBIOS (`seabios-bin`), which spawnah describes to vmspawn as firmware |
 | Ephemeral | `--ephemeral` | 260 | Run with QEMU's `-snapshot`, as systemd 260's `--ephemeral` does |
 | With a data disk | `--bind-volume` | 261 | Attached by spawnah through QEMU, as `--bind-volume` attaches it |
-| With Secure Boot | `--firmware-features`, or `--efi-nvram-template` for your own keys | 261 | Refused |
+| With Secure Boot | `--firmware-features` | 261 | Run on the first firmware the host describes with vendor keys enrolled, from fresh variables at every start |
+| With Secure Boot and your own keys | `--efi-nvram-template` | 261 | Refused |
 
 The choice is made each time a VM starts, so a host whose systemd is upgraded
 uses the newer options at the next start, with no change to the VM's unit.

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/defrostediceman/spawnah/internal/hint"
@@ -40,6 +41,10 @@ func (f Features) Without(option string) string {
 		return "attached by spawnah"
 	case "--efi-nvram-state":
 		return "variables not kept"
+	case "--firmware-features":
+		if f.enrolled != "" {
+			return "vendor keys from " + filepath.Base(f.enrolled)
+		}
 	case BIOS:
 		if f.CanSeaBIOS() && f.seaBIOS {
 			return "SeaBIOS described by spawnah"
@@ -118,6 +123,13 @@ func (f Features) Fallback(argv []string) (Plan, error) {
 				"-blockdev", "driver=raw,file.driver=file,file.filename="+filepath.Join(resource.StorageDir, volume+".volume")+",node-name=spawnah_data",
 				"-device", "virtio-blk-pci,drive=spawnah_data")
 		case "--efi-nvram-state":
+		case "--firmware-features":
+			// Given a description, vmspawn copies its enrolled variables
+			// afresh at each start, and turns on SMM.
+			if a != "--firmware-features=enrolled-keys" {
+				return Plan{}, fmt.Errorf("%s: only enrolled-keys is done without --firmware-features", a)
+			}
+			p.Argv = append(p.Argv, "--firmware="+f.enrolled)
 		case BIOS:
 			p.Argv = append(p.Argv, "--firmware="+SeaBIOSDescriptor(), "--secure-boot=no")
 			p.SeaBIOS = true
@@ -183,6 +195,46 @@ func WriteSeaBIOS() error {
 		return err
 	}
 	return writeIfChanged(SeaBIOSDescriptor(), append(doc, '\n'))
+}
+
+// findEnrolled is the first of the firmware descriptions listed, one path to a
+// line, that boots this architecture with Secure Boot and vendor keys from a
+// template of variables vmspawn can copy.
+func findEnrolled(list []byte) string {
+	arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
+	for _, path := range strings.Fields(string(list)) {
+		raw, err := os.ReadFile(path) //nolint:gosec // a firmware description vmspawn lists
+		if err != nil {
+			continue
+		}
+		var d struct {
+			Types   []string `json:"interface-types"`
+			Mapping struct {
+				Device   string `json:"device"`
+				Mode     string `json:"mode"`
+				Template struct {
+					Filename string `json:"filename"`
+				} `json:"nvram-template"`
+			} `json:"mapping"`
+			Targets []struct {
+				Architecture string `json:"architecture"`
+			} `json:"targets"`
+			Features []string `json:"features"`
+		}
+		if json.Unmarshal(raw, &d) != nil {
+			continue
+		}
+		ours := false
+		for _, t := range d.Targets {
+			ours = ours || t.Architecture == arch
+		}
+		m := d.Mapping
+		if ours && slices.Contains(d.Types, "uefi") && m.Device == "flash" && (m.Mode == "" || m.Mode == "split") &&
+			m.Template.Filename != "" && slices.Contains(d.Features, "secure-boot") && slices.Contains(d.Features, "enrolled-keys") {
+			return path
+		}
+	}
+	return ""
 }
 
 func writeIfChanged(path string, data []byte) error {
