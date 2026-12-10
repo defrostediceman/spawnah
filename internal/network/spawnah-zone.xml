@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<zone target="ACCEPT">
+  <short>spawnah</short>
+  <description>The bridges of spawnah's nat and routed networks, which spawnah puts here while they run. Their guests' traffic is let through: spawnah's own rules say what it may reach.</description>
+  <forward/>
+</zone>

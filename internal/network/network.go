@@ -101,6 +101,12 @@ func Run(ctx context.Context, c Config) error {
 	if err := applyFirewall(c.Bridge, c.Subnet, c.Mode, c.IsolateGuests); err != nil {
 		return err
 	}
+	zone := func() {
+		if c.Mode != Isolated {
+			bindZone(c.Bridge, c.Logf)
+		}
+	}
+	zone()
 	g := &guard{bridge: c.Bridge, pool: pool, guests: c.Guests, apart: c.IsolateGuests, logf: c.Logf}
 	g.refresh()
 	g.sync(true)
@@ -126,7 +132,7 @@ func Run(ctx context.Context, c Config) error {
 	watch, watched := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(watched)
-		keepFirewall(watch, c.Bridge, c.Subnet, c.Mode, c.IsolateGuests, c.Logf, func() { g.refresh(); g.sync(true) })
+		keepFirewall(watch, c.Bridge, c.Subnet, c.Mode, c.IsolateGuests, c.Logf, func() { g.refresh(); g.sync(true); zone() })
 	}()
 	stopWatch := func() { close(watch); <-watched }
 
@@ -172,7 +178,7 @@ func runSwitch(ctx context.Context, c Config) error {
 
 // Down removes a network's firewall rules and bridge.
 func Down(bridge string) error {
-	return errors.Join(removeFirewall(bridge), removeGuard(bridge), deleteBridge(bridge), releaseForwarding(bridge))
+	return errors.Join(unbindZone(bridge), removeFirewall(bridge), removeGuard(bridge), deleteBridge(bridge), releaseForwarding(bridge))
 }
 
 func notifyReady() error {
