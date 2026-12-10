@@ -316,11 +316,35 @@ func TestAPIEnable(t *testing.T) {
 	if err != nil || !strings.Contains(string(data), "ExecStart=/usr/local/bin/spawnah internal api") {
 		t.Errorf("%v\n%s", err, data)
 	}
+	unitText, err := os.ReadFile(filepath.Join(f.env.unitDir, "spawnah-api.socket"))
+	if err != nil || !strings.Contains(string(unitText), "RemoveOnStop=yes") {
+		t.Errorf("socket unit: %v\n%s", err, unitText)
+	}
+	// What systemd leaves behind without RemoveOnStop.
+	l, err := net.Listen("unix", filepath.Join(apiRunDir, apiInterface))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.(*net.UnixListener).SetUnlinkOnClose(false)
+	_ = l.Close()
 	if code := run(f.env, []string{"api", "disable"}); code != exitOK {
 		t.Fatalf("disable: %s", f.out)
 	}
 	if _, err := os.Stat(filepath.Join(f.env.unitDir, "spawnah-api.socket")); !os.IsNotExist(err) {
 		t.Errorf("socket unit left: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(apiRunDir, apiInterface)); !os.IsNotExist(err) {
+		t.Errorf("socket left: %v", err)
+	}
+	// Anything else at that path is not disable's to remove.
+	if err := os.WriteFile(filepath.Join(apiRunDir, apiInterface), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := run(f.env, []string{"api", "disable"}); code != exitOK {
+		t.Fatalf("disable again: %s", f.out)
+	}
+	if _, err := os.Lstat(filepath.Join(apiRunDir, apiInterface)); err != nil {
+		t.Errorf("a file that is not a socket was removed: %v", err)
 	}
 }
 
