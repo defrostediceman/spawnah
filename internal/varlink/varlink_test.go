@@ -172,3 +172,14 @@ func TestFinalAndIdle(t *testing.T) {
 		t.Error("an idle caller was kept")
 	}
 }
+
+func TestOnewayUpgrade(t *testing.T) {
+	s := &Service{
+		Interface: "io.example.Test",
+		Methods:   map[string]Method{"Attach": func(context.Context, *Call) (any, error) { t.Error("called"); return nil, nil }},
+		After:     map[string]func(context.Context, *Call) error{"io.example.Test.Attach": func(context.Context, *Call) error { return nil }},
+	}
+	if _, err := serve(t, s, `{"method":"io.example.Test.Attach","upgrade":true,"oneway":true}`); err != nil {
+		t.Error(err)
+	}
+}

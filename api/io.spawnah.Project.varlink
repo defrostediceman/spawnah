@@ -155,7 +155,7 @@ method Watch(namespace: string) -> (event: Event)
 # console as raw bytes, starting with up to 64 KiB of its recent output.
 # Several callers may attach at once; read_only (default false) sends nothing
 # typed to the guest.
-# Errors: NotFound.
+# Errors: NotFound, and InvalidSpec for a VM that is not running.
 method AttachConsole(namespace: string, name: string, read_only: ?bool) -> ()
 
 # Copies name, beneath the caller's import directory, into the disk store.

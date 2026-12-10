@@ -124,12 +124,16 @@ into the disk store, and returns its digest, size and format for
 ## Watch and the console
 
 - `Watch`, called with `more`, sends each resource's state now, then each
-  change, until the caller hangs up. It looks every 2 seconds. A resource
-  that goes has the state `removed`.
+  change of its state or its spec, until the caller hangs up. It looks
+  every 2 seconds. A resource that goes has the state `removed`; a
+  namespace with nothing in it sends nothing until something is made.
 - `AttachConsole`, called with `upgrade`, makes the connection the VM's
   serial console once it has its reply: raw bytes, starting with up to
   64 KiB of what the VM last printed. Several callers may attach; with
-  `read_only`, what a caller sends is not passed on.
+  `read_only`, what a caller sends is not passed on. The first lines are
+  `systemd-vmspawn`'s own, which name the VM's disk on the host.
+- A `Watch` or console lasts as long as the caller keeps it, within the 8
+  connections a user may hold.
 
 ## Example
 

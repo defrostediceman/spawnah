@@ -270,6 +270,9 @@ func (s *Service) dispatch(ctx context.Context, c *Call) (any, error) {
 	if !ok {
 		return nil, &Error{Name: "org.varlink.service.MethodNotFound", Parameters: map[string]string{"method": c.Method}}
 	}
+	if c.Upgrade && c.Oneway {
+		return nil, InvalidParameter("oneway")
+	}
 	if c.Upgrade && s.After[c.Method] == nil {
 		return nil, &Error{Name: "org.varlink.service.InvalidParameter", Parameters: map[string]string{"parameter": "upgrade"}}
 	}
