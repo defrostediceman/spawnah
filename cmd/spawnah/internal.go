@@ -125,7 +125,7 @@ func internalNetd(e env, fs *flag.FlagSet, args []string) error {
 	defer stop()
 	return network.Run(ctx, network.Config{
 		Bridge:    *bridge,
-		Owner:     resource.BridgeOwner(*project, *name),
+		Owner:     owner(*project, *name),
 		Subnet:    prefix,
 		Mode:      modes[*mode],
 		LeaseFile: *leases,
@@ -796,4 +796,14 @@ func changeDisk(next string) error {
 	}
 	_, err := image.TakeNext(dir)
 	return err
+}
+
+// owner is the label of a network's bridge; "" for a unit written before
+// switch networks were told their names, which takes only a bridge with no
+// label.
+func owner(project, network string) string {
+	if project == "" || network == "" {
+		return ""
+	}
+	return resource.BridgeOwner(project, network)
 }

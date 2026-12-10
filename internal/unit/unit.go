@@ -105,7 +105,9 @@ WantedBy=multi-user.target
 func netdArgs(r resource.Resource, o Options) []string {
 	n := r.Network
 	if n.Mode == config.ModeSwitch {
-		return []string{o.Bin, "internal", "netd", "--bridge", n.Bridge, "--mode", n.Mode}
+		// The project and network name the bridge's owner.
+		return []string{o.Bin, "internal", "netd", "--bridge", n.Bridge, "--mode", n.Mode,
+			"--project", r.Project, "--network", r.Name}
 	}
 	args := []string{o.Bin, "internal", "netd", "--bridge", n.Bridge, "--subnet", n.Subnet.String(), "--mode", n.Mode,
 		"--leases", resource.LeaseFile(r.Project, r.Name),

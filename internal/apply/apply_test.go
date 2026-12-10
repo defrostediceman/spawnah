@@ -1447,7 +1447,7 @@ mode = "switch"
 		t.Fatal(err)
 	}
 	err = f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
-	if err == nil || !strings.Contains(err.Error(), "project other's network victim") {
+	if err == nil || !strings.Contains(err.Error(), "another network's on this host") || strings.Contains(err.Error(), "victim") {
 		t.Fatalf("clash: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(f.unitDir, resource.UnitName("lab", resource.KindNetwork, "clash"))); !errors.Is(err, os.ErrNotExist) {
@@ -1456,5 +1456,43 @@ mode = "switch"
 	// The same network again is no clash with itself.
 	if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing())[1:]); err != nil {
 		t.Errorf("fine: %v", err)
+	}
+
+	// A clashing unit already on the host, from before the check: an update
+	// or a start of it is refused as well.
+	bridgeName = old
+	c, err = config.Parse(`project = "lab"
+[network.clash]
+subnet = "10.61.0.0/24"
+[network.fine]
+mode = "switch"
+`, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing())); err != nil {
+		t.Fatal(err)
+	}
+	bridgeName = func(project, network string) string {
+		if network == "victim" || network == "clash" {
+			return "sp-same"
+		}
+		return old(project, network)
+	}
+	c, err = config.Parse(`project = "lab"
+[network.clash]
+subnet = "10.62.0.0/24"
+[network.fine]
+mode = "switch"
+`, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	actions := plan.Diff(resource.FromConfig(c), f.existing())
+	if len(actions) != 1 || actions[0].Op != plan.Update {
+		t.Fatalf("actions %v", actions)
+	}
+	if err := f.a.Apply(context.Background(), actions); err == nil || !strings.Contains(err.Error(), "another network's on this host") {
+		t.Errorf("update of a clashing network: %v", err)
 	}
 }

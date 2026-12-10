@@ -51,7 +51,8 @@ spawnah serves DHCP on a packet socket, so a host firewall cannot block it.
   would be another project's network's is not made, and one whose bridge
   is labelled another's does not start: a clash of the hash would otherwise
   join the two. A bridge an older spawnah made, with no label, is labelled
-  at its network's next start.
+  at its network's next start; `up` restarts each `switch` network once for
+  it, and the VMs on it.
 - A VM's `ip` reaches it by DHCP, so the guest must ask for an address in
   the usual way. Giving a running VM an `ip` restarts it.
 - Choose an `ip` nothing is using. A VM that already leased it from the pool

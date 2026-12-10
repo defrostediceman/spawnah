@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/defrostediceman/spawnah/internal/hint"
@@ -39,6 +40,12 @@ func bridgeMAC(name string) net.HardwareAddr {
 // labelled owner's, and one labelled another's is refused: its name clashes.
 // A bridge with no label, made by an older spawnah, is taken.
 func ensureBridge(name, owner string, addr netip.Prefix) error {
+	// Two daemons that start together must not both find it unlabelled.
+	unlock, err := lockBridge(name)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	link, err := netlink.LinkByName(name)
 	switch {
 	case isNotFound(err):
@@ -60,6 +67,9 @@ func ensureBridge(name, owner string, addr netip.Prefix) error {
 	if owner != "" && link.Attrs().Alias != owner {
 		if err := netlink.LinkSetAlias(link, owner); err != nil {
 			return fmt.Errorf("labelling bridge %s: %w", name, err)
+		}
+		if got, err := BridgeOwner(name); err != nil || got != owner {
+			return fmt.Errorf("bridge %s is labelled %q, not %s: %v", name, got, owner, err)
 		}
 	}
 
@@ -139,6 +149,24 @@ func subnetFree(bridge string, subnet netip.Prefix) error {
 			"give the network a subnet nothing else on this host uses")
 	}
 	return nil
+}
+
+// bridgeLockDir holds a lock for each bridge being made or labelled.
+var bridgeLockDir = "/run/spawnah"
+
+func lockBridge(name string) (func(), error) {
+	if err := os.MkdirAll(bridgeLockDir, 0o755); err != nil { //nolint:gosec // as the console sockets' directory
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(bridgeLockDir, ".bridge-"+name+".lock"), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // a bridge name spawnah made
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil { //nolint:gosec // a descriptor fits an int
+		_ = f.Close()
+		return nil, err
+	}
+	return func() { _ = f.Close() }, nil
 }
 
 // BridgeOwner is the label of the bridge named: "" for none, or a bridge

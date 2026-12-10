@@ -122,7 +122,7 @@ networks = ["seg"]
 	rs, o := resource.FromConfig(c), opts(t)
 	seg := rs[0]
 	got := render(seg, o).Content
-	wantAll(t, "switch", got, "ExecStart=/usr/local/bin/spawnah internal netd --bridge "+seg.Network.Bridge+" --mode switch\n")
+	wantAll(t, "switch", got, "ExecStart=/usr/local/bin/spawnah internal netd --bridge "+seg.Network.Bridge+" --mode switch --project "+seg.Project+" --network "+seg.Name+"\n")
 	if strings.Contains(got, "--subnet") || strings.Contains(got, "--leases") {
 		t.Errorf("switch unit:\n%s", got)
 	}
