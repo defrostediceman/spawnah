@@ -52,7 +52,7 @@ func prerequisites() []prerequisite {
 		{"ssh-keygen", true, func(context.Context, env) (string, error) {
 			path, err := exec.LookPath("ssh-keygen")
 			if err != nil {
-				return "", fmt.Errorf("not found: install openssh-clients; systemd-vmspawn needs it to start a VM")
+				return "", fmt.Errorf("not found: install openssh-clients (Debian: openssh-client); systemd-vmspawn needs it to start a VM")
 			}
 			return path, nil
 		}},
