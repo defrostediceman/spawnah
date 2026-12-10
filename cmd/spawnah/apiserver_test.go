@@ -320,6 +320,10 @@ func TestAPIEnable(t *testing.T) {
 	if err != nil || !strings.Contains(string(unitText), "RemoveOnStop=yes") {
 		t.Errorf("socket unit: %v\n%s", err, unitText)
 	}
+	sd := f.env.systemd.(*fakeState)
+	if !slices.Contains(sd.calls, "restart spawnah-api.socket") {
+		t.Errorf("enable did not restart the socket: %v", sd.calls)
+	}
 	// What systemd leaves behind without RemoveOnStop.
 	l, err := net.Listen("unix", filepath.Join(apiRunDir, apiInterface))
 	if err != nil {
@@ -327,6 +331,17 @@ func TestAPIEnable(t *testing.T) {
 	}
 	l.(*net.UnixListener).SetUnlinkOnClose(false)
 	_ = l.Close()
+	// A socket unit that does not stop keeps its path, and its unit files.
+	if code := run(f.env, []string{"api", "disable"}); code != exitError || !strings.Contains(f.out.String(), "did not stop") {
+		t.Errorf("disable with the socket still active: %d\n%s", code, f.out)
+	}
+	if _, err := os.Lstat(filepath.Join(apiRunDir, apiInterface)); err != nil {
+		t.Errorf("the socket of an active unit was removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.env.unitDir, "spawnah-api.socket")); err != nil {
+		t.Errorf("unit removed though it did not stop: %v", err)
+	}
+	sd.stopped = map[string]bool{"spawnah-api.socket": true}
 	if code := run(f.env, []string{"api", "disable"}); code != exitOK {
 		t.Fatalf("disable: %s", f.out)
 	}
@@ -336,12 +351,31 @@ func TestAPIEnable(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(apiRunDir, apiInterface)); !os.IsNotExist(err) {
 		t.Errorf("socket left: %v", err)
 	}
-	// Anything else at that path is not disable's to remove.
-	if err := os.WriteFile(filepath.Join(apiRunDir, apiInterface), nil, 0o600); err != nil {
+	// Anything else at that path, a link to a socket included, is not
+	// disable's to remove.
+	target := filepath.Join(f.dir, "s")
+	l, err = net.Listen("unix", target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if err := os.Symlink(target, filepath.Join(apiRunDir, apiInterface)); err != nil {
 		t.Fatal(err)
 	}
 	if code := run(f.env, []string{"api", "disable"}); code != exitOK {
 		t.Fatalf("disable again: %s", f.out)
+	}
+	if _, err := os.Lstat(filepath.Join(apiRunDir, apiInterface)); err != nil {
+		t.Errorf("a link was removed: %v", err)
+	}
+	if err := os.Remove(filepath.Join(apiRunDir, apiInterface)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(apiRunDir, apiInterface), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := run(f.env, []string{"api", "disable"}); code != exitOK {
+		t.Fatalf("disable a third time: %s", f.out)
 	}
 	if _, err := os.Lstat(filepath.Join(apiRunDir, apiInterface)); err != nil {
 		t.Errorf("a file that is not a socket was removed: %v", err)
