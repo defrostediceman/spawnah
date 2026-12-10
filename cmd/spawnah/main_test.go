@@ -635,7 +635,7 @@ func TestImages(t *testing.T) {
 	file(third+".raw", "disk")
 	file(fourth+".raw", "disk")
 	for args, want := range map[string]string{
-		"rm":                   "needs the disks or unpacked images to remove",
+		"rm":                   "needs the disks, unpacked images or imports to remove",
 		"rm dddd":              "2 cached disks, unpacked images or imports have names starting dddd",
 		"rm eeee":              "no cached disk, unpacked image or import is named eeee",
 		"rm dd":                "no cached disk, unpacked image or import is named dd",
@@ -1292,23 +1292,46 @@ func TestLabelSelector(t *testing.T) {
 }
 
 func TestDiskFormat(t *testing.T) {
-	for _, tc := range []struct{ info, want, err string }{
-		{`{"format":"qcow2","format-specific":{"type":"qcow2","data":{}}}`, "qcow2", ""},
-		{`{"format":"raw"}`, "raw", ""},
-		{`{"format":"vmdk"}`, "", `is a "vmdk" disk`},
-		{`{"format":"qcow2","backing-filename":"/etc/shadow"}`, "", "reads a backing file, /etc/shadow"},
-		{`{"format":"qcow2","format-specific":{"type":"qcow2","data":{"data-file":"/dev/sda"}}}`, "", "keeps its data in another file, /dev/sda"},
+	dir := t.TempDir()
+	qcow := filepath.Join(dir, "d.qcow2")
+	header := append([]byte("QFI\xfb\x00\x00\x00\x03"), make([]byte, 96)...)
+	if err := os.WriteFile(qcow, header, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	raw := filepath.Join(dir, "d.raw")
+	if err := os.WriteFile(raw, []byte("boot sector"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ path, told, probed, want, err string }{
+		{qcow, `{"format":"qcow2","format-specific":{"type":"qcow2","data":{}}}`, "", "qcow2", ""},
+		{raw, `{"format":"raw"}`, `{"format":"raw"}`, "raw", ""},
+		{raw, `{"format":"raw"}`, `{"format":"vmdk"}`, "", `is a "vmdk" disk`},
+		{qcow, `{"format":"qcow2","backing-filename":"/etc/shadow"}`, "", "", "reads a backing file, /etc/shadow"},
+		{qcow, `{"format":"qcow2","format-specific":{"type":"qcow2","data":{"data-file":"/dev/sda"}}}`, "", "", "keeps its data in another file, /dev/sda"},
+		{qcow, `{"format":"qcow2","encrypted":true}`, "", "", "is encrypted"},
 	} {
 		run := func(_ context.Context, name string, args ...string) ([]byte, error) {
 			if name != "qemu-img" || args[0] != "info" {
 				t.Fatalf("ran %s %v", name, args)
 			}
-			return []byte(tc.info), nil
+			if slices.Contains(args, "-f") {
+				return []byte(tc.told), nil
+			}
+			return []byte(tc.probed), nil
 		}
-		got, err := diskFormat(context.Background(), run, "/d.qcow2")
-		if got != tc.want || (tc.err == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.err) {
-			t.Errorf("%s: %q, %v", tc.info, got, err)
+		got, err := diskFormat(context.Background(), run, tc.path)
+		if got != tc.want && tc.err == "" || (tc.err == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.err) {
+			t.Errorf("%s: %q, %v", tc.told, got, err)
 		}
+	}
+	// What the header says is refused before qemu-img is asked anything.
+	backed := append([]byte("QFI\xfb\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00\x68"), make([]byte, 96)...)
+	if err := os.WriteFile(qcow, backed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	never := func(context.Context, string, ...string) ([]byte, error) { t.Fatal("qemu-img was run"); return nil, nil }
+	if _, err := diskFormat(context.Background(), never, qcow); err == nil || !strings.Contains(err.Error(), "backing file") {
+		t.Errorf("backing file in the header: %v", err)
 	}
 }
 

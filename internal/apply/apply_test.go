@@ -87,7 +87,7 @@ func newFixture(t *testing.T) *fixture {
 			f.mustPull = mustPull
 			return base, nil
 		},
-		Convert: func(_ context.Context, src, dst string) error {
+		Convert: func(_ context.Context, src, _, dst string) error {
 			f.converts = append(f.converts, src)
 			return os.WriteFile(dst, []byte("copied disk"), 0o644)
 		},
@@ -1251,7 +1251,7 @@ func TestDiskImport(t *testing.T) {
 	if len(f.sd.calls) != 0 || len(f.converts) != 0 {
 		t.Fatalf("something was done: %v, %v", f.sd.calls, f.converts)
 	}
-	stored := filepath.Join(f.root, image.ImportDir, strings.TrimPrefix(digest, "sha256:"))
+	stored := filepath.Join(f.root, image.ImportDir, strings.TrimPrefix(digest, "sha256:")+".qcow2")
 	if err := os.MkdirAll(filepath.Dir(stored), 0o700); err != nil {
 		t.Fatal(err)
 	}

@@ -295,14 +295,18 @@ sha256:3f2a…  2.1G
 disk_import = "sha256:3f2a…"
 ```
 
-- The file is checked as `disk_from` checks one, but on the copy, so it
-  cannot change between the check and its use. A link or anything but a
-  regular file is refused. `--digest` and `--size` refuse a file that is not
-  what was expected.
+- The path may pass through no symbolic link, and must name a regular file
+  with no other hard link; nothing else is opened. `--digest` and `--size`
+  refuse a file that is not what was expected.
+- Its format, raw or qcow2, is read from its header when it is taken in and
+  kept with it; the copy is checked, so the file cannot change between the
+  check and its use. A qcow2 that reads another file or is encrypted is
+  refused.
 - Importing a file that is already there changes nothing.
-- `plan` and `up` refuse a `disk_import` that has not been imported.
-- `spawnah images` lists imports, and `images prune` and `images rm` remove
-  them, never one a VM names.
+- `plan` and `up` refuse a VM they would make from an import that is not
+  there.
+- `spawnah images` lists imports. `images prune` leaves them, since they
+  cannot be made again; `images rm` removes one, never while a VM names it.
 
 ## Guest images
 
