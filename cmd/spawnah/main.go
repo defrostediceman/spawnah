@@ -1258,23 +1258,33 @@ func (e env) statusRows(ctx context.Context, cfg *config.Config) []statusRow {
 			if st == "active" {
 				row.Address = leasedAddress(r.Project, nic.Network, nic.MAC)
 			}
-		case st == "active" && r.VM.Network != "" && cfg.Networks[r.VM.Network].Mode == config.ModeSwitch:
-			row.MAC = installed[r.Name]
-		case st == "active" && r.VM.Network != "":
-			row.MAC = installed[r.Name]
-			row.Address = leasedAddress(r.Project, r.VM.Network, installed[r.Name])
-			row.awaited = row.Address == ""
-		case r.VM.HostBridge != "":
-			row.MAC = r.VM.MAC
-			// The first card on one of the spec's networks is the one with an
-			// address spawnah knows.
-			if i := slices.IndexFunc(r.VM.NICs, func(n resource.NIC) bool { return n.Network != "" }); i >= 0 {
-				nic := r.VM.NICs[i]
-				row.MAC = nic.MAC
+		default:
+			// The first card on a network of the spec's that gives out
+			// addresses is the one with an address spawnah knows; a switch
+			// gives none to wait for.
+			type card struct{ network, mac string }
+			var cards []card
+			if r.VM.Network != "" && st == "active" {
+				cards = append(cards, card{r.VM.Network, installed[r.Name]})
+			}
+			for _, n := range r.VM.NICs {
+				if n.Network != "" {
+					cards = append(cards, card{n.Network, n.MAC})
+				}
+			}
+			if r.VM.HostBridge != "" {
+				row.MAC = r.VM.MAC
+			}
+			i := slices.IndexFunc(cards, func(c card) bool { return cfg.Networks[c.network].Mode != config.ModeSwitch })
+			switch {
+			case i >= 0:
+				row.MAC = cards[i].mac
 				if st == "active" {
-					row.Address = leasedAddress(r.Project, nic.Network, nic.MAC)
+					row.Address = leasedAddress(r.Project, cards[i].network, cards[i].mac)
 					row.awaited = row.Address == ""
 				}
+			case len(cards) > 0:
+				row.MAC = cards[0].mac
 			}
 		}
 		rows = append(rows, row)

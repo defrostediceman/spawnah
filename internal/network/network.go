@@ -145,6 +145,11 @@ func runSwitch(ctx context.Context, c Config) error {
 	if err := ensureBridge(c.Bridge, netip.Prefix{}); err != nil {
 		return err
 	}
+	// What a network of another mode left, on a bridge adopted after it
+	// exited without taking it down.
+	if err := errors.Join(removeGuard(c.Bridge), releaseForwarding(c.Bridge)); err != nil {
+		return err
+	}
 	if err := applyFirewall(c.Bridge, netip.Prefix{}, Switch, false); err != nil {
 		return err
 	}

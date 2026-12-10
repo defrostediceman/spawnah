@@ -297,6 +297,59 @@ func TestE2EFirewallRulesRoundTrip(t *testing.T) {
 	}
 }
 
+// A bridge adopted from a network of another mode, left up by a daemon that
+// exited without taking it down, loses what that mode set.
+func TestE2EModeChangeOnAnAdoptedBridge(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Fatal("needs root")
+	}
+	const b = "sp-e2emode"
+	_ = Down(b)
+	t.Cleanup(func() { _ = Down(b) })
+	arp := func() string {
+		v, _ := os.ReadFile("/proc/sys/net/ipv4/conf/" + b + "/arp_ignore")
+		return string(v)
+	}
+	if err := ensureBridge(b, netip.Prefix{}); err != nil || arp() != "8\n" {
+		t.Fatalf("switch: %v, arp_ignore %q", err, arp())
+	}
+	if err := ensureBridge(b, netip.MustParsePrefix("10.213.78.1/24")); err != nil || arp() != "0\n" {
+		t.Fatalf("nat after a switch: %v, arp_ignore %q", err, arp())
+	}
+	if err := applyGuard(b, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, Config{Bridge: b, Mode: Switch}) }()
+	deadline := time.Now().Add(10 * time.Second)
+	for !hasTable(t, tableName(b)) && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	c, err := nftables.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables, err := c.ListTablesOfFamily(nftables.TableFamilyBridge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tb := range tables {
+		if tb.Name == tableName(b) {
+			t.Error("the guard of the network before is still there")
+		}
+	}
+	if link, err := netlink.LinkByName(b); err != nil {
+		t.Fatal(err)
+	} else if addrs, _ := netlink.AddrList(link, netlink.FAMILY_V4); len(addrs) != 0 {
+		t.Errorf("addresses left: %v", addrs)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Error(err)
+	}
+}
+
 // Two switches at once, each a bridge with no address of the host's and its
 // rules, gone again at the stop.
 func TestE2ESwitch(t *testing.T) {
