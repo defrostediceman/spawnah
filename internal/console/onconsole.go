@@ -66,12 +66,8 @@ func RunOnConsole(ctx context.Context, socket, command string, out io.Writer, be
 	defer conn.Close()
 	r := newReader(conn)
 
-	shown, err := r.settle(ctx)
-	if err != nil {
+	if err := r.prompt(ctx); err != nil {
 		return 0, err
-	}
-	if !AtRootPrompt(shown) {
-		return 0, ErrNoPrompt
 	}
 
 	nonce := make([]byte, 16)
@@ -84,12 +80,14 @@ func RunOnConsole(ctx context.Context, socket, command string, out io.Writer, be
 	if err := write(conn, ready); err != nil {
 		return 0, err
 	}
-	if _, err := r.until(ctx, []byte("SPAWNAH-READY-"+id+"\r\n"), time.Now().Add(begin), nil); err != nil {
+	rest, err := r.until(ctx, []byte("SPAWNAH-READY-"+id+"\r\n"), time.Now().Add(begin), nil)
+	if err != nil {
 		if ctx.Err() != nil {
 			return 0, ctx.Err()
 		}
 		return 0, ErrNoPrompt
 	}
+	r.unread(rest)
 
 	script := base64.StdEncoding.EncodeToString([]byte(command))
 	// ^C reaches the command, which ends; the shell around it only notes it,
@@ -132,9 +130,11 @@ func RunOnConsole(ctx context.Context, socket, command string, out io.Writer, be
 		return 0, err
 	}
 
-	if _, err := r.until(context.Background(), []byte("SPAWNAH-OUT-"+id+"\r\n"), time.Time{}, nil, until(time.Now().Add(begin))); err != nil {
+	rest, err = r.until(context.Background(), []byte("SPAWNAH-OUT-"+id+"\r\n"), time.Time{}, nil, until(time.Now().Add(begin)))
+	if err != nil {
 		return interrupted(fmt.Errorf("the command was typed at the console, but did not start: %w", err))
 	}
+	r.unread(rest)
 	tail, err := r.until(context.Background(), []byte("\r\nSPAWNAH-END-"+id+" "), time.Time{}, func(b []byte) error {
 		_, err := out.Write(crlf(b))
 		return err
@@ -203,6 +203,18 @@ func (r *reader) nudge() {
 	}
 }
 
+// unread puts back what came after a marker in the same read, for the next
+// until to see first.
+func (r *reader) unread(b []byte) {
+	if len(b) == 0 {
+		return
+	}
+	r.mu.Lock()
+	r.buf = append(append([]byte(nil), b...), r.buf...)
+	r.mu.Unlock()
+	r.nudge()
+}
+
 func (r *reader) take() ([]byte, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -259,6 +271,32 @@ func (r *reader) settle(ctx context.Context) ([]byte, error) {
 			}
 		} else if err != nil {
 			return nil, err
+		}
+	}
+}
+
+// prompt waits for the console to settle at a root prompt. A shell may finish
+// a command and print its prompt a moment later, so quiet without a prompt is
+// waited out, up to settleMax.
+func (r *reader) prompt(ctx context.Context) error {
+	var shown []byte
+	end := time.Now().Add(settleMax)
+	for {
+		b, err := r.settle(ctx)
+		if err != nil {
+			return err
+		}
+		shown = append(shown, b...)
+		if len(shown) > shownMax {
+			shown = append(shown[:0], shown[len(shown)-shownMax:]...)
+		}
+		if AtRootPrompt(shown) {
+			return nil
+		}
+		if err := r.wait(ctx, end); errors.Is(err, os.ErrDeadlineExceeded) {
+			return ErrNoPrompt
+		} else if err != nil {
+			return err
 		}
 	}
 }
