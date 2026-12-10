@@ -114,7 +114,8 @@ func firewalldZones(ctx context.Context, e env) (string, error) {
 	var none []string
 	for _, x := range nets {
 		var n resource.Network
-		if json.Unmarshal([]byte(x.Spec), &n) != nil || (n.Mode != config.ModeNAT && n.Mode != config.ModeRouted) {
+		if json.Unmarshal([]byte(x.Spec), &n) != nil || (n.Mode != config.ModeNAT && n.Mode != config.ModeRouted) ||
+			e.systemd.State(ctx, x.UnitName()) != "active" {
 			continue
 		}
 		out, err := e.run(ctx, "firewall-cmd", "--get-zone-of-interface="+n.Bridge)
@@ -141,7 +142,7 @@ func firewalldZones(ctx context.Context, e env) (string, error) {
 			strings.Join(none, ", "), network.FirewalldZone)}
 	}
 	if len(zones) == 0 {
-		return "no nat or routed network here", nil
+		return "no nat or routed network running", nil
 	}
 	var parts []string
 	for _, z := range slices.Sorted(maps.Keys(zones)) {

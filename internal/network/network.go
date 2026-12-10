@@ -101,12 +101,7 @@ func Run(ctx context.Context, c Config) error {
 	if err := applyFirewall(c.Bridge, c.Subnet, c.Mode, c.IsolateGuests); err != nil {
 		return err
 	}
-	zone := func() {
-		if c.Mode != Isolated {
-			bindZone(c.Bridge, c.Logf)
-		}
-	}
-	zone()
+
 	g := &guard{bridge: c.Bridge, pool: pool, guests: c.Guests, apart: c.IsolateGuests, logf: c.Logf}
 	g.refresh()
 	g.sync(true)
@@ -132,9 +127,16 @@ func Run(ctx context.Context, c Config) error {
 	watch, watched := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(watched)
-		keepFirewall(watch, c.Bridge, c.Subnet, c.Mode, c.IsolateGuests, c.Logf, func() { g.refresh(); g.sync(true); zone() })
+		keepFirewall(watch, c.Bridge, c.Subnet, c.Mode, c.IsolateGuests, c.Logf, func() { g.refresh(); g.sync(true) })
 	}()
-	stopWatch := func() { close(watch); <-watched }
+	zoned := make(chan struct{})
+	go func() {
+		defer close(zoned)
+		if c.Mode != Isolated {
+			keepZone(watch, c.Bridge, c.Logf)
+		}
+	}()
+	stopWatch := func() { close(watch); <-watched; <-zoned }
 
 	select {
 	case <-ctx.Done():

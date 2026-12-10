@@ -1666,6 +1666,11 @@ func TestFirewalldZones(t *testing.T) {
 	if _, err := check(); !errors.As(err, new(warning)) || !strings.Contains(err.Error(), out+" in no zone") {
 		t.Errorf("in none: %v", err)
 	}
+	// One that is not running has no bridge to be in a zone.
+	f.env.systemd.(*fakeState).stopped = map[string]bool{"spawnah-lab-net-out.service": true}
+	if got, err := check(); err != nil || got != lan+" in trusted" {
+		t.Errorf("stopped: %q %v", got, err)
+	}
 	denied = true
 	if _, err := check(); !errors.As(err, new(warning)) || !strings.Contains(err.Error(), "could not ask firewalld (Authorization failed.); run check as root") {
 		t.Errorf("denied: %v", err)

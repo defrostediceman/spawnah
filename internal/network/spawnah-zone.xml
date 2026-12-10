@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <zone target="ACCEPT">
   <short>spawnah</short>
-  <description>The bridges of spawnah's nat and routed networks, which spawnah puts here while they run. Their guests' traffic is let through: spawnah's own rules say what it may reach.</description>
-  <forward/>
+  <description>The bridges of spawnah's nat and routed networks, which spawnah puts here while they run. What their guests send on is let through, as in libvirt's zone: spawnah's own rules say what it may reach. What they send to the host is rejected, but for the services below.</description>
+  <rule priority="32767">
+    <reject/>
+  </rule>
+  <protocol value="icmp"/>
+  <service name="dhcp"/>
+  <service name="ssh"/>
 </zone>
