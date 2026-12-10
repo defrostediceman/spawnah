@@ -819,8 +819,9 @@ func cmdPlan(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 	}
 	e.noteUnrecorded(desired, existing)
 	e.render(actions, unchecked, held)
-	if err := e.refuseUnrunnable(ctx, actions); err != nil {
-		return exitError, err
+	if n := len(actions) - len(e.unrunnable(e.vmspawnCheck(ctx, actions), actions)); n > 0 {
+		return exitError, hint.New(fmt.Sprintf("%d VM(s) need what this host's systemd-vmspawn lacks", n),
+			"up leaves them out and makes the rest")
 	}
 	if len(actions) > 0 {
 		return exitChanges, nil
@@ -1003,7 +1004,7 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 		}
 		plan.Render(e.stdout, actions)
 		fmt.Fprintln(e.stdout)
-		if err := e.applyLocked(ctx, cfg, actions); err != nil {
+		if err := e.applyLocked(ctx, cfg, actions, e.vmspawnCheck(ctx, actions)); err != nil {
 			return exitError, err
 		}
 		e.dropSuperseded(superseded(actions))
@@ -1052,11 +1053,13 @@ func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error
 			return exitError, err
 		}
 	}
-	if !confirm(e, actions, yes) {
+	// Said before the question, and not asked about: up refuses them.
+	check := e.vmspawnCheck(ctx, actions)
+	if !confirm(e, e.unrunnable(check, actions), yes) {
 		return exitError, errNotConfirmed
 	}
 	fmt.Fprintln(e.stdout)
-	if err := e.applyLocked(ctx, cfg, actions); err != nil {
+	if err := e.applyLocked(ctx, cfg, actions, check); err != nil {
 		return exitError, err
 	}
 	e.dropSuperseded(superseded(actions))
@@ -1430,7 +1433,7 @@ func lockProject(dir, project string) (unlock func(), err error) {
 
 // applyLocked applies a plan while holding the disk cache shared, so that
 // nothing prunes a disk between its being asked for and being recorded.
-func (e env) applyLocked(ctx context.Context, cfg *config.Config, actions []plan.Action) error {
+func (e env) applyLocked(ctx context.Context, cfg *config.Config, actions []plan.Action, check func(*resource.VM) error) error {
 	if e.cacheDir != "" {
 		unlock, err := image.Lock(e.cacheDir, false)
 		if err != nil {
@@ -1439,44 +1442,42 @@ func (e env) applyLocked(ctx context.Context, cfg *config.Config, actions []plan
 		defer unlock()
 	}
 	a := e.applier(cfg)
-	a.VMSpawn = e.vmspawnCheck(ctx)
+	a.VMSpawn = check
 	return a.Apply(ctx, actions)
 }
 
 // vmspawnCheck reports what a VM's unit would pass that this host's
-// systemd-vmspawn lacks; nil if vmspawn could not be asked, which check says.
-func (e env) vmspawnCheck(ctx context.Context) func(*resource.VM) error {
-	if e.run == nil {
+// systemd-vmspawn lacks. It is nil when no action writes a VM's unit, or
+// vmspawn could not be asked.
+func (e env) vmspawnCheck(ctx context.Context, actions []plan.Action) func(*resource.VM) error {
+	if e.run == nil || !slices.ContainsFunc(actions, apply.WritesVMUnit) {
 		return nil
 	}
 	f, err := vmspawn.Probe(ctx, e.run)
 	if err != nil {
+		fmt.Fprintln(e.stderr, "note: could not read systemd-vmspawn's options; VMs were not checked")
 		return nil
 	}
 	return func(v *resource.VM) error { return f.Check(unit.VMSpawnOptions(v)) }
 }
 
-// refuseUnrunnable names each VM in the plan that this host cannot run.
-func (e env) refuseUnrunnable(ctx context.Context, actions []plan.Action) error {
-	check := e.vmspawnCheck(ctx)
+// unrunnable names each VM in the plan that this host cannot run, and returns
+// the plan without them.
+func (e env) unrunnable(check func(*resource.VM) error, actions []plan.Action) []plan.Action {
 	if check == nil {
-		return nil
+		return actions
 	}
-	n := 0
+	var rest []plan.Action
 	for _, act := range actions {
-		if !apply.WritesVMUnit(act) {
-			continue
+		if apply.WritesVMUnit(act) {
+			if err := check(act.Desired.VM); err != nil {
+				fmt.Fprintf(e.stderr, "%s: %v\nhint: %s\n", act.ID(), err, hint.Of(err))
+				continue
+			}
 		}
-		if err := check(act.Desired.VM); err != nil {
-			n++
-			fmt.Fprintf(e.stderr, "%s: %v\nhint: %s\n", act.ID(), err, hint.Of(err))
-		}
+		rest = append(rest, act)
 	}
-	if n == 0 {
-		return nil
-	}
-	return hint.New(fmt.Sprintf("%d VM(s) need what this host's systemd-vmspawn lacks", n),
-		"up leaves them out and makes the rest")
+	return rest
 }
 
 func (e env) authFile(cfg *config.Config) string {

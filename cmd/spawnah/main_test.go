@@ -1508,28 +1508,35 @@ func TestSweepAuthFiles(t *testing.T) {
 // On a host whose vmspawn lacks an option, check says which VMs cannot run
 // and plan refuses those.
 func TestOlderVMSpawn(t *testing.T) {
-	help, err := os.ReadFile("../../internal/vmspawn/testdata/help-older.txt")
+	help, err := os.ReadFile("../../internal/vmspawn/testdata/help-260.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
 	f := newFixture(t)
+	probes := 0
 	f.env.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
 		switch {
 		case name == "systemd-vmspawn" && args[0] == "--version":
-			return []byte("systemd 259 (259.3)\n"), nil
+			return []byte("systemd 260 (260.1)\n"), nil
 		case name == "systemd-vmspawn" && args[0] == "--help":
+			probes++
 			return help, nil
 		case name == "systemd-vmspawn":
 			return []byte("/usr/share/qemu/firmware/50-edk2-ovmf-nosb.json\n"), nil
 		}
 		return nil, errors.New("not found")
 	}
-	cmdCheck(f.env)
+	// Neither firmware can run on 260, so check fails.
+	if code := cmdCheck(f.env); code != exitError {
+		t.Errorf("check: code %d", code)
+	}
 	for _, want := range []string{
 		"ok       vmspawn options       --machine --image",
 		"missing  uefi vms              needs --efi-nvram-state (systemd 261 or later)",
-		"missing  ephemeral vms         needs --ephemeral (systemd 260 or later)",
-		"ok       tpm                   --tpm-state",
+		"missing  bios vms              needs --firmware=bios (systemd 261 or later)",
+		"ok       ephemeral vms         --ephemeral",
+		"missing  data disks            needs --bind-volume (systemd 261 or later)",
+		"failed   vm firmware           neither uefi nor bios vms can run here",
 	} {
 		if !strings.Contains(f.out.String(), want) {
 			t.Errorf("missing %q in:\n%s", want, f.out)
@@ -1539,8 +1546,28 @@ func TestOlderVMSpawn(t *testing.T) {
 	f.out.Reset()
 	code := run(f.env, []string{"plan", "-f", f.specPath})
 	if out := f.out.String(); code != exitError ||
-		!strings.Contains(out, "vm.web: this host's systemd-vmspawn (systemd 259) has no --efi-nvram-state\nhint: these need systemd 261 or later") ||
+		!strings.Contains(out, "vm.web: this host's systemd-vmspawn (systemd 260) has no --efi-nvram-state\nhint: these need systemd 261 or later") ||
 		!strings.Contains(out, "1 VM(s) need what this host's systemd-vmspawn lacks") {
 		t.Errorf("plan: code %d\n%s", code, out)
+	}
+
+	// up names a refused VM before any question, and does not ask about it.
+	f.env.root = true
+	f.install()
+	f.writeSpec(spec + "disk = \"40G\"\n")
+	f.out.Reset()
+	probes = 0
+	code = run(f.env, []string{"up", "-f", f.specPath})
+	if out := f.out.String(); code != exitError || probes != 1 || strings.Contains(out, "Type \"yes\"") ||
+		!strings.Contains(out, "vm.web: this host's systemd-vmspawn (systemd 260) has no --efi-nvram-state") {
+		t.Errorf("up: code %d, %d probes\n%s", code, probes, out)
+	}
+
+	// Nothing that writes a VM's unit: vmspawn is not asked.
+	f.writeSpec(spec)
+	probes = 0
+	f.out.Reset()
+	if code := run(f.env, []string{"plan", "-f", f.specPath}); code != exitOK || probes != 0 {
+		t.Errorf("no-op plan: code %d, %d probes\n%s", code, probes, f.out)
 	}
 }
