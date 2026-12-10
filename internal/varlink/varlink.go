@@ -81,6 +81,25 @@ func (c *Call) Send(params any) error {
 	return c.conn.write(reply{Parameters: params, Continues: true})
 }
 
+// ErrHangUp is what a method returns to end the connection without a reply:
+// the caller has gone.
+var ErrHangUp = errors.New("the caller hung up")
+
+// HangUp is closed once the caller hangs up, or sends anything more, while a
+// method called with more is sending its replies. The connection is then
+// done with.
+func (c *Call) HangUp() <-chan struct{} {
+	done := make(chan struct{})
+	if d, ok := c.conn.rw.(interface{ SetReadDeadline(time.Time) error }); ok {
+		_ = d.SetReadDeadline(time.Time{})
+	}
+	go func() {
+		_, _ = c.conn.r.ReadByte()
+		close(done)
+	}()
+	return done
+}
+
 // Upgraded is the connection itself, for a method called with upgrade to use
 // once it has replied: what was read past the call is read from it first.
 func (c *Call) Upgraded() io.ReadWriter {
@@ -119,6 +138,7 @@ type reply struct {
 type conn struct {
 	r    *bufio.Reader
 	w    io.Writer
+	rw   io.ReadWriter
 	idle time.Duration
 }
 
@@ -164,7 +184,7 @@ func (c *conn) read() ([]byte, error) {
 // Serve answers calls on rw, one after another, until the caller hangs up or
 // a call is upgraded.
 func (s *Service) Serve(ctx context.Context, rw io.ReadWriter) error {
-	c := &conn{r: bufio.NewReader(rw), w: rw, idle: min(s.Idle, time.Minute)}
+	c := &conn{r: bufio.NewReader(rw), w: rw, rw: rw, idle: min(s.Idle, time.Minute)}
 	deadline, _ := rw.(interface{ SetReadDeadline(time.Time) error })
 	end := time.Now().Add(s.Lifetime)
 	for {
@@ -189,6 +209,9 @@ func (s *Service) Serve(ctx context.Context, rw io.ReadWriter) error {
 			return fmt.Errorf("not a Varlink call: %q", truncate(msg))
 		}
 		params, err := s.dispatch(ctx, call)
+		if errors.Is(err, ErrHangUp) {
+			return nil
+		}
 		if call.Oneway {
 			continue
 		}

@@ -1,10 +1,9 @@
 # Local API
 
-**Partly built:** all but `Watch` and `AttachConsole`, which answer
-`MethodNotImplemented` for now. All of
-[`api/io.spawnah.Project.varlink`](../api/io.spawnah.Project.varlink) is
-fixed, so a client can be written against it. `GetInfo`'s `capabilities` say
-what a host serves.
+The interface is
+[`api/io.spawnah.Project.varlink`](../api/io.spawnah.Project.varlink).
+`GetInfo`'s `capabilities` say what a host serves; any change to the
+interface comes with a new `api_version`.
 
 The API lets a local program that is not root plan and apply whole projects,
 and run the commands spawnah has, within limits set by root. It takes a
@@ -121,6 +120,16 @@ into the disk store, and returns its digest, size and format for
   of its `disk` and the import.
 - A VM may name only a digest its own client imported. `spawnah images rm`
   removes an import for every client.
+
+## Watch and the console
+
+- `Watch`, called with `more`, sends each resource's state now, then each
+  change, until the caller hangs up. It looks every 2 seconds. A resource
+  that goes has the state `removed`.
+- `AttachConsole`, called with `upgrade`, makes the connection the VM's
+  serial console once it has its reply: raw bytes, starting with up to
+  64 KiB of what the VM last printed. Several callers may attach; with
+  `read_only`, what a caller sends is not passed on.
 
 ## Example
 

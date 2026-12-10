@@ -53,7 +53,7 @@ const (
 var apiRunDir = filepath.Dir(apiSocket)
 
 // apiCapabilities are what this build serves of the interface.
-var apiCapabilities = []string{"switch", "cards", "disk_import", "ephemeral"}
+var apiCapabilities = []string{"switch", "cards", "disk_import", "ephemeral", "console"}
 
 type apiRecord struct {
 	Client    string          `json:"client"`
@@ -125,6 +125,9 @@ type apiServer struct {
 	// uid, gid and groups are the caller's.
 	uid, gid uint32
 	groups   []int
+	// console is the VM's console that AttachConsole connected to.
+	console  net.Conn
+	readOnly bool
 	// denied says why a caller with no policy is refused.
 	denied string
 }
@@ -136,9 +139,6 @@ const (
 	apiIdleDenied = 10 * time.Second
 )
 
-// apiLater are the interface's methods this build does not serve yet.
-var apiLater = []string{"Watch", "AttachConsole"}
-
 func (e env) apiService(s *apiServer) *varlink.Service {
 	m := func(f func(context.Context, *varlink.Call) (any, error)) varlink.Method {
 		return func(ctx context.Context, c *varlink.Call) (any, error) {
@@ -149,7 +149,7 @@ func (e env) apiService(s *apiServer) *varlink.Service {
 			}
 			out, err := f(ctx, c)
 			var verr *varlink.Error
-			if err != nil && !errors.As(err, &verr) {
+			if err != nil && !errors.As(err, &verr) && !errors.Is(err, varlink.ErrHangUp) {
 				// What went wrong on the host is the host's to read.
 				fmt.Fprintf(e.stderr, "api: %s: %v\n", c.Method, err)
 				return nil, apiError("HostError", map[string]string{})
@@ -161,25 +161,23 @@ func (e env) apiService(s *apiServer) *varlink.Service {
 		"GetInfo": func(context.Context, *varlink.Call) (any, error) {
 			return map[string]any{"api_version": apiVersion, "capabilities": apiCapabilities}, nil
 		},
-		"Plan":       m(s.plan),
-		"List":       m(s.list),
-		"Get":        m(s.get),
-		"Apply":      m(s.apply),
-		"Start":      m(s.startStop("start")),
-		"Stop":       m(s.startStop("stop")),
-		"Restart":    m(s.startStop("restart")),
-		"Reset":      m(s.reset),
-		"Destroy":    m(s.destroy),
-		"ImportDisk": m(s.importDisk),
-	}
-	for _, name := range apiLater {
-		methods[name] = m(func(_ context.Context, c *varlink.Call) (any, error) {
-			return nil, &varlink.Error{Name: "org.varlink.service.MethodNotImplemented", Parameters: map[string]string{"method": c.Method}}
-		})
+		"Plan":          m(s.plan),
+		"List":          m(s.list),
+		"Get":           m(s.get),
+		"Apply":         m(s.apply),
+		"Start":         m(s.startStop("start")),
+		"Stop":          m(s.startStop("stop")),
+		"Restart":       m(s.startStop("restart")),
+		"Reset":         m(s.reset),
+		"Destroy":       m(s.destroy),
+		"ImportDisk":    m(s.importDisk),
+		"Watch":         m(s.watch),
+		"AttachConsole": m(s.attachConsole),
 	}
 	svc := &varlink.Service{
 		Vendor: "spawnah", Product: "spawnah", Version: version, URL: "https://github.com/defrostediceman/spawnah",
 		Interface: apiInterface, Description: api.IDL, Methods: methods, Idle: apiIdle,
+		After: map[string]func(context.Context, *varlink.Call) error{apiInterface + ".AttachConsole": s.afterAttach},
 	}
 	if s.pol == nil {
 		svc.Idle, svc.Lifetime = apiIdleDenied, apiIdleDenied

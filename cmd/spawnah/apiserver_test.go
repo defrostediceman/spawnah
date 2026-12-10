@@ -9,11 +9,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	iapi "github.com/defrostediceman/spawnah/internal/api"
 	"github.com/defrostediceman/spawnah/internal/config"
@@ -144,9 +147,6 @@ func TestAPIPlan(t *testing.T) {
 	wrap := `{"vm": {"a": {"image": "quay.io/a/b:1", "memory": "8388608T"}, "b": {"image": "quay.io/a/b:1", "memory": "8388608T"}}}`
 	if r := f.call(1000, "Plan", map[string]any{"namespace": "lab-a", "spec": json.RawMessage(wrap)}); errorOf(r) != "CeilingExceeded" || param(r, "resource") != "memory" {
 		t.Errorf("wrapped memory: %v", r)
-	}
-	if r := f.call(1000, "Watch", map[string]any{"namespace": "lab-a"}); r["error"] != "org.varlink.service.MethodNotImplemented" {
-		t.Errorf("watch: %v", r)
 	}
 	if r := f.call(1000, "Plan", map[string]any{"namespace": "lab-a", "spec": spec, "allow_data_loss": true}); r["error"] != "org.varlink.service.InvalidParameter" {
 		t.Errorf("plan's allow_data_loss: %v", r)
@@ -481,4 +481,89 @@ func TestAPIImportDisk(t *testing.T) {
 	if r := f.call(me, "Plan", map[string]any{"namespace": "lab-a", "spec": spec(digest)}); errorOf(r) != "InvalidSpec" {
 		t.Errorf("not this client's: %v", r)
 	}
+}
+
+func TestAPIWatch(t *testing.T) {
+	f := apiFixture(t)
+	f.applied("lb0", "lab-a", apiSpec)
+	call, _ := json.Marshal(map[string]any{"method": "io.spawnah.Project.Watch", "parameters": map[string]any{"namespace": "lab-a"}, "more": true})
+	p := &rw{in: bytes.NewReader(append(call, 0))}
+	if err := f.env.apiService(f.env.apiServerFor(1000)).Serve(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	replies := strings.Split(strings.TrimSuffix(p.out.String(), "\x00"), "\x00")
+	if len(replies) != 3 {
+		t.Fatalf("%q", replies)
+	}
+	var first struct {
+		Parameters struct{ Event apiEvent } `json:"parameters"`
+		Continues  bool                     `json:"continues"`
+	}
+	if err := json.Unmarshal([]byte(replies[0]), &first); err != nil || !first.Continues || first.Parameters.Event.ID != "network.lan" ||
+		first.Parameters.Event.State != "active" || first.Parameters.Event.Revision == "" {
+		t.Errorf("%v %q", err, replies[0])
+	}
+	if r := f.call(1000, "Watch", map[string]any{"namespace": "lab-a"}); r["error"] != "org.varlink.service.ExpectedMore" {
+		t.Errorf("without more: %v", r)
+	}
+}
+
+func TestAPIAttachConsole(t *testing.T) {
+	f := apiFixture(t)
+	f.applied("lb0", "lab-a", apiSpec)
+	f.env.consoleDir = t.TempDir()
+	l, err := net.Listen("unix", filepath.Join(f.env.consoleDir, "lb0-r1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	typed := make(chan string, 1)
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		_, _ = c.Write([]byte("login: "))
+		b, _ := io.ReadAll(c)
+		typed <- string(b)
+	}()
+	in, w := io.Pipe()
+	p := &rw{in: in}
+	var mu sync.Mutex
+	out := func() string { mu.Lock(); defer mu.Unlock(); return p.out.String() }
+	lw := &lockedWriter{mu: &mu, w: &p.out}
+	done := make(chan error, 1)
+	go func() {
+		done <- f.env.apiService(f.env.apiServerFor(1000)).Serve(context.Background(), struct {
+			io.Reader
+			io.Writer
+		}{in, lw})
+	}()
+	call, _ := json.Marshal(map[string]any{"method": "io.spawnah.Project.AttachConsole", "parameters": map[string]any{"namespace": "lab-a", "name": "r1"}, "upgrade": true})
+	_, _ = w.Write(append(call, 0))
+	for i := 0; !strings.Contains(out(), "login: ") && i < 200; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	_, _ = w.Write([]byte("root\n"))
+	_ = w.Close()
+	if err := <-done; err != nil || !strings.HasPrefix(out(), "{\"parameters\":{}}\x00login: ") {
+		t.Fatalf("%v %q", err, out())
+	}
+	if got := <-typed; got != "root\n" {
+		t.Errorf("typed %q", got)
+	}
+	if r := f.call(1000, "AttachConsole", map[string]any{"namespace": "lab-a", "name": "nope"}); r["error"] != "org.varlink.service.InvalidParameter" {
+		t.Errorf("without upgrade: %v", r)
+	}
+}
+
+type lockedWriter struct {
+	mu *sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(b []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(b)
 }
