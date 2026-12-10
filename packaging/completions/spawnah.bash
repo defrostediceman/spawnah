@@ -1,0 +1,49 @@
+# bash completion for spawnah; made by: spawnah completion bash
+_spawnah() {
+    local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD-1]}
+    local flags= values= fileflags= subs= files=
+    if ((COMP_CWORD == 1)); then
+        mapfile -t COMPREPLY < <(compgen -W "plan up refresh down destroy start stop restart status ps top cp inspect stats exec logs images image rmi import api check update completion version help" -- "$cur")
+        return
+    fi
+    case ${COMP_WORDS[1]} in
+    plan) flags="-f -v -l --json --replace" values="-f -l --replace" fileflags="-f" ;;
+    up) flags="-f -v -l --replace -y" values="-f -l --replace" fileflags="-f" ;;
+    refresh) flags="-f -v -l -y" values="-f -l" fileflags="-f" ;;
+    down) flags="-f -v -l" values="-f -l" fileflags="-f" ;;
+    destroy) flags="-f -v -l -y" values="-f -l" fileflags="-f" ;;
+    start) flags="-f -v" values="-f" fileflags="-f" ;;
+    stop) flags="-f -v" values="-f" fileflags="-f" ;;
+    restart) flags="-f -v" values="-f" fileflags="-f" ;;
+    status) flags="-f -v -l --json" values="-f -l" fileflags="-f" ;;
+    ps) flags="-f -v -l --json" values="-f -l" fileflags="-f" ;;
+    top) flags="-f -v -l --json" values="-f -l" fileflags="-f" ;;
+    cp) flags="-f -v" values="-f" fileflags="-f" files="1" ;;
+    inspect) flags="-f -v --format" values="-f --format" fileflags="-f" ;;
+    stats) flags="-f -v -l --json --no-stream" values="-f -l" fileflags="-f" ;;
+    exec) flags="-f -v -u -i -t --console --escape" values="-f -u --escape" fileflags="-f" ;;
+    logs) flags="-f -v --follow -F -n --tail --since -t --timestamps" values="-f -n --tail --since" fileflags="-f" ;;
+    images) subs="prune rm" ;;
+    image) subs="ls rm prune" ;;
+    import) flags="--digest --size --json" values="--digest --size" files="1" ;;
+    api) subs="enable disable" ;;
+    update) flags="--tag" values="--tag" ;;
+    completion) subs="bash zsh fish" ;;
+    esac
+    if [[ " $values " == *" $prev "* ]]; then
+        if [[ " $fileflags " == *" $prev "* ]]; then
+            compopt -o filenames
+            mapfile -t COMPREPLY < <(compgen -f -- "$cur")
+        fi
+        return
+    fi
+    if [[ $cur == -* ]]; then
+        mapfile -t COMPREPLY < <(compgen -W "$flags" -- "$cur")
+    elif [[ -n $subs ]] && ((COMP_CWORD == 2)); then
+        mapfile -t COMPREPLY < <(compgen -W "$subs" -- "$cur")
+    elif [[ -n $files ]]; then
+        compopt -o filenames
+        mapfile -t COMPREPLY < <(compgen -f -- "$cur")
+    fi
+}
+complete -F _spawnah spawnah

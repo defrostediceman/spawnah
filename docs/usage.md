@@ -17,7 +17,12 @@ spawnah destroy -f lab.toml           # remove everything, disks included
 spawnah check                         # does this host have what spawnah needs?
 spawnah images                        # cached disks; also images prune and images rm
 spawnah import  FILE                  # a disk file, kept by its digest for disk_import
+spawnah completion bash               # a shell's completion script; also zsh and fish
 ```
+
+The RPMs install completion for bash, zsh and fish, and `man spawnah`.
+Installed otherwise, load a shell's from `spawnah completion`, as
+`source <(spawnah completion bash)` in `~/.bashrc`.
 
 `plan` exits 0 when the host matches the spec, 2 when it does not and 1 on
 error. Everything but `plan`, `status`, `logs`, `stats`, `inspect`, `check` and `ps`

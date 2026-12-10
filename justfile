@@ -283,7 +283,13 @@ rpm-check dir=dist:
         done
         rpm -i --nodeps /rpms/spawnah-*.x86_64.rpm
         spawnah version
-        test -x /usr/bin/spawnah -a -f /usr/lib/tmpfiles.d/spawnah.conf
+        for f in /usr/bin/spawnah /usr/lib/tmpfiles.d/spawnah.conf /usr/share/bash-completion/completions/spawnah \
+            /usr/share/zsh/site-functions/_spawnah /usr/share/fish/vendor_completions.d/spawnah.fish \
+            /usr/share/man/man1/spawnah.1; do
+            test -s "$f" || { echo "rpm-check: $f is missing" >&2; exit 1; }
+        done
+        [[ "$(spawnah completion bash)" == "$(< /usr/share/bash-completion/completions/spawnah)" ]] \
+            || { echo "rpm-check: the bash completion is not what spawnah makes" >&2; exit 1; }
         echo "rpm-check: $(ls /rpms/spawnah-*.rpm | wc -l) rpms"'
 
 [group('ci')]

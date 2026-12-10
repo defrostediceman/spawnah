@@ -1,0 +1,192 @@
+.\" Made by spawnah's tests from its usage text; do not edit.
+.TH SPAWNAH 1 "" "spawnah" "User Commands"
+.SH NAME
+spawnah \- declarative VMs, containers and virtual networks on systemd
+.SH SYNOPSIS
+.B spawnah
+.I command
+.RI [ flags ]
+.RI [ argument ...]
+.SH DESCRIPTION
+.B spawnah
+makes a host's virtual machines, containers and networks match a spec, one
+TOML file, as units of systemd's own:
+.BR systemd\-vmspawn (1)
+runs the VMs and
+.BR systemd\-nspawn (1)
+the containers. There is no state file: each unit records what it is, and
+.B plan
+compares those with the spec.
+.SH COMMANDS
+.TP
+.B plan
+Show what would change to make this host match the spec
+.TP
+.B up
+Make this host match the spec
+.TP
+.B refresh
+Only put a new disk by for each ephemeral VM whose image has moved, for its next start: what a timer can run unattended
+.TP
+.B down
+Stop everything in the spec's project, keeping disks
+.TP
+.B destroy
+Remove everything in the spec's project, disks included
+.TP
+.B start
+Start the VMs and containers named: spawnah start NAME...
+.TP
+.B stop
+Stop the VMs and containers named, until they are started again, by start or by up: spawnah stop NAME...
+.TP
+.B restart
+Restart the VMs and containers named, or start them
+.TP
+.B status
+Show the spec's resources, their state and addresses
+.TP
+.B ps
+Show the VMs and containers that are up; with one's name, the processes running in it: spawnah ps [VM|CONTAINER]
+.TP
+.B top
+The processes running in a VM or container, as ps NAME
+.TP
+.B cp
+Copy a file or directory between the host and a running container: spawnah cp [\-f FILE] SRC DEST, one of them NAME:PATH
+.TP
+.B inspect
+All spawnah knows of the VMs, containers or networks named, as JSON, or each through \-\-format '{{.state}} {{.address}}': spawnah inspect [\-f FILE] [\-\-format TEMPLATE] NAME...
+.TP
+.B stats
+What the VMs and containers that are up, or those named, use of processor, memory and disk, refreshed until interrupted: spawnah stats [\-f FILE] [\-\-no\-stream] [\-\-json] [NAME...]
+.TP
+.B exec
+Run a command, or a shell, in a running VM or container: spawnah exec [\-f FILE] [\-u USER] [\-it] NAME [COMMAND [ARG...]]; with \-\-console, attach this terminal to a VM's console, which \-\-escape '^A' changes the key to detach from (default ^])
+.TP
+.B logs
+Show what a container's program, or a VM, has printed, from the journal: spawnah logs [\-\-follow] [\-n LINES] [\-\-since TIME] NAME
+.TP
+.B images
+List the disks built from images and kept for making VMs; "spawnah images prune" removes those no VM was made from, "spawnah images rm NAME..." the disks, unpacked images or imports named; podman's "image ls", "image rm", "rmi" and "image prune \-a" do the same. Imports go only with images rm
+.TP
+.B import
+Take a raw or qcow2 disk file in, by its sha256, for a VM's disk_import: spawnah import [\-\-digest sha256:HEX] [\-\-size BYTES] [\-\-json] FILE
+.TP
+.B api
+Turn on or off the local Varlink API, for programs that are not root: spawnah api enable|disable
+.TP
+.B check
+Check that this host has what spawnah needs
+.TP
+.B completion
+Print a shell's completion script: spawnah completion bash|zsh|fish
+.TP
+.B update
+Download the latest release with gh, verify its provenance and Sigstore signature, and replace this binary
+.TP
+.B version
+Print the version
+.SH FLAGS
+.TP
+.BI "\-f " "FILE"
+Spec file (default "spawnah.toml")
+.TP
+.B \-\-json
+plan, status, ps, stats: print JSON, for a program to read
+.TP
+.BI "\-\-replace " "VM"
+plan, up: build the VM's disk again from its image, losing what is on it; may be given more than once
+.TP
+.BI "\-l " "KEY=VALUE"
+Only the VMs with this label, and the networks they are on; may be given more than once, and a VM needs all of them
+.TP
+.B \-y
+up, destroy: do not ask before destroying data
+.TP
+.B \-v
+Show the output of a command that failed
+.SS Flags of one command
+.TP
+.BI "inspect \-\-format " "TEMPLATE"
+Print each through this Go template.
+.TP
+.B stats \-\-no\-stream
+Show the figures once.
+.TP
+.BI "exec \-u " "USER"
+Who to run as in a container.
+.TP
+.B exec \-i
+Pipes, even on a terminal.
+.TP
+.B exec \-t
+A terminal, even when this is not one.
+.TP
+.B exec \-\-console
+Attach to a VM's console.
+.TP
+.BI "exec \-\-escape " "KEY"
+The key that detaches from the console, as ^A.
+.TP
+.B logs \-\-follow
+Go on printing what comes.
+.TP
+.B logs \-F
+The same as \-\-follow.
+.TP
+.BI "logs \-n " "LINES"
+Only the last this many lines, or all.
+.TP
+.BI "logs \-\-tail " "LINES"
+The same as \-n.
+.TP
+.BI "logs \-\-since " "TIME"
+Only what came since this time.
+.TP
+.B logs \-t
+Show when each line came.
+.TP
+.B logs \-\-timestamps
+The same as \-t.
+.TP
+.BI "import \-\-digest " "sha256:HEX"
+The file's sha256, which must match.
+.TP
+.BI "import \-\-size " "BYTES"
+The file's size, which must match.
+.TP
+.BI "update \-\-tag " "TAG"
+Install this release instead of the latest.
+.SH EXIT STATUS
+.TP
+.B 0
+Success; for
+.BR plan ,
+the host matches the spec.
+.TP
+.B 1
+An error.
+.TP
+.B 2
+.B plan
+found changes to make.
+.SH FILES
+.TP
+.I /var/lib/spawnah
+VMs' disks and what else spawnah keeps, and the image cache.
+.TP
+.I /etc/systemd/system/spawnah\-*
+The units spawnah writes, which record what each resource is.
+.TP
+.I /etc/spawnah/api
+The local API's policies, one per client.
+.TP
+.I /run/spawnah/io.spawnah.Project
+The local API's socket, while it is on.
+.SH SEE ALSO
+.BR systemd\-vmspawn (1),
+.BR systemd\-nspawn (1),
+.BR podman (1)
+.PP
+https://github.com/defrostediceman/spawnah/tree/main/docs

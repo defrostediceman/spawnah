@@ -39,6 +39,12 @@ job that builds may sign, and it hands the files to the one that publishes as
 the image `ghcr.io/defrostediceman/spawnah-release:TAG`. `just release-assets TAG DIR` builds the
 same files locally, into a directory that is new or empty.
 
+The completion scripts and the manual page the RPMs install, under
+`packaging/`, are made from the commands' table in
+`cmd/spawnah/completion.go` and the usage text. A test fails when they are
+out of date; `go test ./cmd/spawnah -run TestPackagingFiles -update` writes
+them again. Another test fails when a command parses a flag the table lacks.
+
 After downloading a release, check its sums, GitHub provenance and public
 Sigstore signature (replace the version in both places):
 
