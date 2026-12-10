@@ -112,13 +112,15 @@ secure_boot_vars = "/etc/spawnah/my-keys.qcow2"
   new variables made from the file and removes the old ones, so that keys
   taken out of the file are not left in force. The disk is kept.
 
-With `tpm = true` as well, QEMU 10.2 (Fedora 44's) can hold the firmware for
-one to several minutes before it boots, a virtual CPU spinning at 100% and
-nothing on the console, on some hosts: one with a Xeon of the Sapphire
-Rapids generation and Linux 7.3 did, with either TPM interface. Secure Boot
-or a TPM alone is not affected, and QEMU 11 boots the same VM in seconds.
-`log_console = true` shows whether a VM is waiting there: no `BdsDxe` line
-yet.
+A VM with `tpm = true` as well can stall before it boots on QEMU 10.2
+(Fedora 44's), on some hosts: on one with a Xeon Gold 5416S (Sapphire
+Rapids), the Secure Boot firmware, which runs in SMM, spun a virtual CPU at
+100% for one to several minutes before its first `BdsDxe` line, with either
+TPM interface, at every start. Secure Boot or a TPM alone started in about a
+second there, and QEMU 11.2 started the same VM in 2 seconds; a Core 3 N355
+host with the same QEMU 10.2 did not stall. With `log_console = true` the
+firmware's `BdsDxe` lines are in the VM's journal, so a VM held there shows
+none for minutes after its start.
 
 ## Ephemeral VMs
 
