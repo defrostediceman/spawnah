@@ -673,6 +673,28 @@ func TestIsolateGuestsUnit(t *testing.T) {
 	}
 }
 
+// default_route = false reaches netd; a network that did not ask keeps its
+// unit and hash.
+func TestNoDefaultRouteUnit(t *testing.T) {
+	c, err := config.Parse("project = \"lab\"\n[network.lan]\nsubnet = \"10.50.0.0/24\"\ndefault_route = false\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := resource.FromConfig(c)[0]
+	wantAll(t, "no default route", render(r, opts(t)).Content, " --network lan --no-default-route\n", `"no_default_route":true`)
+	plain := resources(t)["network.lan"]
+	if strings.Contains(render(plain, opts(t)).Content, "default-route") || r.Hash == plain.Hash {
+		t.Errorf("a network that did not ask has it, or the hash did not move")
+	}
+	c, err = config.Parse("project = \"lab\"\n[network.lan]\nsubnet = \"10.50.0.0/24\"\ndefault_route = true\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := resource.FromConfig(c)[0].Hash; got != plain.Hash {
+		t.Errorf("default_route = true moved the hash")
+	}
+}
+
 // A VM whose console is kept has it copied to the journal, with no limit on
 // how fast; no other VM's unit changes.
 func TestLogConsoleUnit(t *testing.T) {

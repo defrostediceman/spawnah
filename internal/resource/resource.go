@@ -77,6 +77,8 @@ type Network struct {
 	// IsolateGuests is omitted when off so that networks made before the
 	// setting existed keep their hash, and are not restarted for it.
 	IsolateGuests bool `json:"isolate_guests,omitempty"`
+	// NoDefaultRoute is omitempty, so networks that give one keep their hash.
+	NoDefaultRoute bool `json:"no_default_route,omitempty"`
 	// Containers is set while a container is on the network; omitempty, so a
 	// network with none keeps its hash.
 	Containers bool `json:"containers,omitempty"`
@@ -300,7 +302,8 @@ func FromConfig(c *config.Config) []Resource {
 			Subnet:  n.Prefix,
 			Gateway: n.Prefix.Addr().Next(),
 
-			IsolateGuests: n.IsolateGuests,
+			IsolateGuests:  n.IsolateGuests,
+			NoDefaultRoute: n.DefaultRoute != nil && !*n.DefaultRoute,
 		}
 		for _, ct := range c.Containers {
 			if slices.Contains(ct.Networks, name) {

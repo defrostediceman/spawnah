@@ -150,8 +150,8 @@ way a VM is:
   as the container's port is up, and it can be once the container has
   stopped. Give the container `ip` to keep its first address whether or
   not it is running; with it, a start waits for that address.
-- Each network with a way out gives it a default route; the first one's is
-  preferred.
+- Each network with a way out gives it a default route, unless it has
+  `default_route = false`; the first one's is preferred.
 - It has no address of the host's: it is reached at its own, as a VM is,
   from the host, from VMs and containers on the same network, and from
   outside as the network's mode allows.
@@ -201,8 +201,8 @@ One of these puts the container on a network the host is on, beside any
   be used by anything else in the spec, and no NIC may carry both a
   macvlan and an ipvlan. The address must not be in one of the spec's
   networks, nor another container's.
-- One with neither `gateway` nor a spec's network with a way out is given
-  no DNS servers, as one on `isolated` networks is.
+- One with neither `gateway` nor a spec's network with a way out and a
+  default route is given no DNS servers, as one on `isolated` networks is.
 - A macvlan cannot reach the host on the same NIC, nor the host it: the
   kernel passes nothing between them. Use `bridge` for a container the host
   must reach, or give the host a macvlan of its own on the NIC.

@@ -197,6 +197,8 @@ func changes(desired, existing string) []string {
 			out[i] = "bridge"
 		case "nics":
 			out[i] = "networks"
+		case "no_default_route":
+			out[i] = "default_route"
 		}
 	}
 	sort.Strings(out)

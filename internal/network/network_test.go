@@ -413,7 +413,7 @@ func request(t *testing.T, kind dhcpv4.MessageType, mac string, mods ...dhcpv4.M
 
 func TestDHCPExchange(t *testing.T) {
 	p, _ := testPool(t, "10.50.0.0/24")
-	s := newDHCPServer(p, true, t.Logf)
+	s := newDHCPServer(p, true, true, t.Logf)
 	s.dns = []net.IP{net.IPv4(192, 0, 2, 53)}
 	const mac = "52:54:00:00:00:01"
 
@@ -468,7 +468,7 @@ func TestDHCPExchange(t *testing.T) {
 func TestDHCPDropsARequestWhenBusy(t *testing.T) {
 	p, _ := testPool(t, "10.50.0.0/24")
 	var lines []string
-	s := newDHCPServer(p, true, func(format string, args ...any) {
+	s := newDHCPServer(p, true, true, func(format string, args ...any) {
 		lines = append(lines, fmt.Sprintf(format, args...))
 	})
 	for range cap(s.busy) {
@@ -483,12 +483,26 @@ func TestDHCPDropsARequestWhenBusy(t *testing.T) {
 
 func TestDHCPIsolatedAdvertisesNoRoute(t *testing.T) {
 	p, _ := testPool(t, "10.60.0.0/24")
-	offer := newDHCPServer(p, false, t.Logf).reply(request(t, dhcpv4.MessageTypeDiscover, "52:54:00:00:00:01"))
+	offer := newDHCPServer(p, false, true, t.Logf).reply(request(t, dhcpv4.MessageTypeDiscover, "52:54:00:00:00:01"))
 	if offer == nil {
 		t.Fatal("no offer")
 	}
 	if len(offer.Router()) != 0 || len(offer.DNS()) != 0 {
 		t.Errorf("isolated network advertises router %v, dns %v", offer.Router(), offer.DNS())
+	}
+}
+
+// default_route = false: an address, but no router and no resolvers, which
+// the guest could not reach without one.
+func TestDHCPNoDefaultRoute(t *testing.T) {
+	p, _ := testPool(t, "10.61.0.0/24")
+	s := newDHCPServer(p, true, false, t.Logf)
+	offer := s.reply(request(t, dhcpv4.MessageTypeDiscover, "52:54:00:00:00:01"))
+	if offer == nil {
+		t.Fatal("no offer")
+	}
+	if len(s.dns) != 0 || len(offer.Router()) != 0 || len(offer.DNS()) != 0 || offer.YourIPAddr.IsUnspecified() {
+		t.Errorf("router %v, dns %v, address %v", offer.Router(), offer.DNS(), offer.YourIPAddr)
 	}
 }
 
