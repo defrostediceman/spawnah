@@ -294,8 +294,12 @@ func (s *apiServer) project(ns string) (string, *apiRecord, error) {
 	}
 	for n := int64(0); ; n++ {
 		p := s.pol.ProjectPrefix + strconv.FormatInt(n, 36)
-		if _, err := os.Stat(filepath.Join(s.e.dataRoot, resource.ProjectDir(p))); !errors.Is(err, os.ErrNotExist) {
+		_, err := os.Stat(filepath.Join(s.e.dataRoot, resource.ProjectDir(p)))
+		if err == nil {
 			continue
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", nil, fmt.Errorf("check project %s: %w", p, err)
 		}
 		if units, _ := filepath.Glob(filepath.Join(s.e.unitDir, fmt.Sprintf("spawnah-%s-*.service", p))); len(units) > 0 {
 			continue
