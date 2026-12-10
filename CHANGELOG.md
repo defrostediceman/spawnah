@@ -1,0 +1,11 @@
+# Changelog
+
+## [0.1.1](https://github.com/defrostediceman/spawnah/compare/v0.1.0...v0.1.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **release:** keep the release pr current, relabel in its own job & reopen the next ([48a97b4](https://github.com/defrostediceman/spawnah/commit/48a97b4f3a0e8423ba3c698c80a62dedbc426897))
+* **release:** let the mark job read the repository ([e12a024](https://github.com/defrostediceman/spawnah/commit/e12a0249583f4f4006d06641e5de80888ec0e4dc))
+* **release:** sign in a subshell & dry run outside the checkout ([5dbf526](https://github.com/defrostediceman/spawnah/commit/5dbf526f277c4c6d215e2e453c2b7e404606ed7a))
+* **release:** sign rpms from the asset directory ([f3408d8](https://github.com/defrostediceman/spawnah/commit/f3408d8650e94ce9e7113d5cffafe773f2a34462))
