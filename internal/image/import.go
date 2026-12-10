@@ -122,16 +122,21 @@ func HeaderFormat(r io.ReaderAt) (string, error) {
 // other hard link. check is given the copy and the format its header shows. A
 // digest or size that is given must match. A file already there is left.
 func Import(cacheDir, src, wantDigest string, wantSize int64, check func(path, format string) error) (Imported, error) {
+	in, info, err := openImport(unix.AT_FDCWD, src, 0)
+	if err != nil {
+		return Imported{}, err
+	}
+	defer in.Close()
+	return ImportFile(cacheDir, in, info, src, wantDigest, wantSize, check)
+}
+
+// ImportFile is Import of a file OpenBeneath opened, src naming it.
+func ImportFile(cacheDir string, in *os.File, info os.FileInfo, src, wantDigest string, wantSize int64, check func(path, format string) error) (Imported, error) {
 	if wantDigest != "" {
 		if _, err := digestHex(wantDigest); err != nil {
 			return Imported{}, err
 		}
 	}
-	in, info, err := openImport(src)
-	if err != nil {
-		return Imported{}, err
-	}
-	defer in.Close()
 	if wantSize >= 0 && info.Size() != wantSize {
 		return Imported{}, fmt.Errorf("%s: %d bytes, not the %d expected", src, info.Size(), wantSize)
 	}
@@ -194,10 +199,10 @@ func Import(cacheDir, src, wantDigest string, wantSize int64, check func(path, f
 // path, and without opening anything but a regular file with one name: a
 // device would act on being opened, and a second name could be a hard link
 // to a file only root may read.
-func openImport(src string) (*os.File, os.FileInfo, error) {
-	fd, err := unix.Openat2(unix.AT_FDCWD, src, &unix.OpenHow{
+func openImport(dirfd int, src string, resolve uint64) (*os.File, os.FileInfo, error) {
+	fd, err := unix.Openat2(dirfd, src, &unix.OpenHow{
 		Flags:   unix.O_PATH | unix.O_CLOEXEC,
-		Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS,
+		Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS | resolve,
 	})
 	if errors.Is(err, unix.ELOOP) {
 		return nil, nil, fmt.Errorf("%s: the path passes through a symbolic link", src)
@@ -235,6 +240,24 @@ func openImport(src string) (*os.File, os.FileInfo, error) {
 		return nil, nil, fmt.Errorf("%s: changed while it was opened", src)
 	}
 	return f, info, nil
+}
+
+// OpenBeneath opens name, a path beneath dir, as Import opens a file: dir's
+// own path may pass through no link either, and name may not leave it.
+func OpenBeneath(dir, name string) (*os.File, os.FileInfo, error) {
+	dirfd, err := unix.Openat2(unix.AT_FDCWD, dir, &unix.OpenHow{
+		Flags:   unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC,
+		Resolve: unix.RESOLVE_NO_SYMLINKS | unix.RESOLVE_NO_MAGICLINKS,
+	})
+	if err != nil {
+		return nil, nil, &os.PathError{Op: "open", Path: dir, Err: err}
+	}
+	defer func() { _ = unix.Close(dirfd) }()
+	f, info, err := openImport(dirfd, name, unix.RESOLVE_BENEATH)
+	if errors.Is(err, unix.EXDEV) {
+		return nil, nil, fmt.Errorf("%s: not beneath the import directory", name)
+	}
+	return f, info, err
 }
 
 // copyHashed copies in to out whole, leaving holes where in reads as zeros,
