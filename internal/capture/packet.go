@@ -38,7 +38,7 @@ func Open(bridge string) (Source, error) {
 	if err != nil {
 		return nil, fmt.Errorf("packet socket: %w", err)
 	}
-	s := &packetSource{fd: fd, oob: make([]byte, unix.CmsgSpace(16))}
+	s := &packetSource{fd: fd, oob: make([]byte, unix.CmsgSpace(timevalLen)+unix.CmsgSpace(auxdataLen))}
 	fail := func(what string, err error) (Source, error) {
 		_ = unix.Close(fd)
 		return nil, fmt.Errorf("%s on %s: %w", what, bridge, err)
@@ -52,6 +52,10 @@ func Open(bridge string) (Source, error) {
 	}
 	if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_TIMESTAMP, 1); err != nil {
 		return fail("timestamps", err)
+	}
+	// The kernel takes a frame's VLAN tag out of it, and gives it apart.
+	if err := unix.SetsockoptInt(fd, unix.SOL_PACKET, unix.PACKET_AUXDATA, 1); err != nil {
+		return fail("VLAN tags", err)
 	}
 	tv := unix.NsecToTimeval(pollEvery.Nanoseconds())
 	if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &tv); err != nil {
@@ -76,25 +80,65 @@ func (s *packetSource) Read(buf []byte) (n, wire int, at time.Time, err error) {
 		case err != nil:
 			return 0, 0, time.Time{}, err
 		}
-		return min(wire, len(buf)), wire, timestamp(s.oob[:oobn]), nil
+		at, tag := control(s.oob[:oobn])
+		n := min(wire, len(buf))
+		if tag != nil {
+			n, wire = insertTag(buf, n, tag), wire+len(tag)
+		}
+		return n, wire, at, nil
 	}
 }
 
-// timestamp is the kernel's from SO_TIMESTAMP, or now.
-func timestamp(oob []byte) time.Time {
+const (
+	// timevalLen is a struct timeval's, of 64-bit seconds and microseconds:
+	// spawnah is built for amd64 and arm64 only.
+	timevalLen = 16
+	// auxdataLen is a struct tpacket_auxdata's.
+	auxdataLen = 20
+	// vlanAt is where a frame's VLAN tag goes, after its two addresses.
+	vlanAt = 12
+)
+
+// control is when a frame was seen, by the kernel's clock or else now, and
+// the VLAN tag the kernel took out of it, if it had one.
+func control(oob []byte) (at time.Time, tag []byte) {
+	at = time.Now()
 	msgs, err := unix.ParseSocketControlMessage(oob)
-	if err == nil {
-		for _, m := range msgs {
-			// A struct timeval of 64-bit seconds and microseconds: spawnah
-			// is built for amd64 and arm64 only.
-			if m.Header.Level == unix.SOL_SOCKET && m.Header.Type == unix.SCM_TIMESTAMP && len(m.Data) >= 16 {
-				sec := int64(binary.NativeEndian.Uint64(m.Data[0:]))  //nolint:gosec // the kernel's time_t
-				usec := int64(binary.NativeEndian.Uint64(m.Data[8:])) //nolint:gosec // under a million
-				return time.Unix(sec, usec*1000)
+	if err != nil {
+		return at, nil
+	}
+	for _, m := range msgs {
+		switch {
+		case m.Header.Level == unix.SOL_SOCKET && m.Header.Type == unix.SCM_TIMESTAMP && len(m.Data) >= timevalLen:
+			sec := int64(binary.NativeEndian.Uint64(m.Data[0:]))  //nolint:gosec // the kernel's time_t
+			usec := int64(binary.NativeEndian.Uint64(m.Data[8:])) //nolint:gosec // under a million
+			at = time.Unix(sec, usec*1000)
+		case m.Header.Level == unix.SOL_PACKET && m.Header.Type == unix.PACKET_AUXDATA && len(m.Data) >= auxdataLen:
+			status := binary.NativeEndian.Uint32(m.Data[0:])
+			if status&unix.TP_STATUS_VLAN_VALID == 0 {
+				continue
 			}
+			tpid := uint16(unix.ETH_P_8021Q)
+			if status&unix.TP_STATUS_VLAN_TPID_VALID != 0 {
+				tpid = binary.NativeEndian.Uint16(m.Data[18:])
+			}
+			tag = binary.BigEndian.AppendUint16(nil, tpid)
+			tag = binary.BigEndian.AppendUint16(tag, binary.NativeEndian.Uint16(m.Data[16:]))
 		}
 	}
-	return time.Now()
+	return at, tag
+}
+
+// insertTag puts a VLAN tag back in the frame of n bytes in buf, and returns
+// how long what fits of it now is.
+func insertTag(buf []byte, n int, tag []byte) int {
+	if n < vlanAt || len(buf) < vlanAt+len(tag) {
+		return n
+	}
+	n = min(n+len(tag), len(buf))
+	copy(buf[vlanAt+len(tag):n], buf[vlanAt:])
+	copy(buf[vlanAt:n], tag)
+	return n
 }
 
 func (s *packetSource) Drops() uint64 {
