@@ -1,9 +1,10 @@
 # Local API
 
-**Partly built:** `GetInfo`, `Plan`, `List` and `Get`. The rest of
+**Partly built:** `GetInfo`, `Plan`, `List` and `Get`; the rest answer
+`MethodNotImplemented` for now. All of
 [`api/io.spawnah.Project.varlink`](../api/io.spawnah.Project.varlink) is
-fixed, so a client can be written against it, and comes next; `GetInfo`'s
-`capabilities` say what a host serves.
+fixed, so a client can be written against it. `GetInfo`'s `capabilities` say
+what a host serves.
 
 The API lets a local program that is not root plan and apply whole projects,
 and run the commands spawnah has, within limits set by root. It takes a
@@ -17,7 +18,11 @@ spec, not a second way to change resources.
   `spawnah api enable` installs and starts the socket; `spawnah api disable`
   removes it.
 - Callers are identified by `SO_PEERCRED`. A caller with no policy file is
-  refused.
+  refused, and the connection closed.
+- A connection that sends nothing for 5 minutes is closed. A call is at most
+  1 MiB, and one user may hold 8 connections.
+- Something that fails on the host, not in the call, is `HostError`; the
+  host's journal says what.
 
 ## Policy
 
@@ -27,6 +32,7 @@ One file per client in `/etc/spawnah/api/`, such as `lab.toml`:
 uid            = 1001         # who the client is
 namespaces     = "lab-"       # the namespaces it may use start with this
 project_prefix = "lb"         # its projects are named lb0, lb1, ...
+images         = ["quay.io/fedora/", "ghcr.io/example/lab/"]
 import_dir     = "/srv/lab/imports"
 
 [ceilings]                    # across all of its namespaces
@@ -38,6 +44,10 @@ networks = 32
 ```
 
 - The files and the directory must be root's, and writable by nobody else.
+- `images` lists the repositories, each ending in `/`, that the client's VMs
+  may boot. spawnah installs an image's disk by running the image as root
+  with the host's devices, so list only images trusted as root is: a client
+  that can push to one of them can run anything on the host.
 - Each namespace gets a project of its own, named by `project_prefix` and a
   number. `project_prefix` is 1 to 4 letters and may not overlap another
   client's. Keep the prefix and VM names short: a VM with a network card
@@ -48,14 +58,15 @@ networks = 32
 ## What is refused
 
 A spec sent through the API has only networks and VMs, and only keys that
-name no host path and run nothing on the host. Refused:
+name no host path and run no command of the client's on the host. Refused:
 - containers, `project` and `auth_file`;
 - credentials, credential commands, secrets and files;
 - host bridges, `bridge` or a card's;
 - `disk_from` and `secure_boot_vars`;
 - an SSH key given as a file, not written out;
 - an image that is not a registry's, named in full, such as
-  `oci-archive:` or `localhost/`.
+  `oci-archive:` or `localhost/`, or not in the policy's `images`;
+- `null` for any key: leave it out instead.
 
 A VM's disk comes from an image or from `disk_import`, which must name a
 digest this same client imported. The first version does not limit which
@@ -63,8 +74,8 @@ registries a client may use.
 
 ## Revisions
 
-A revision describes what is on the host: a hash of the spec each of the
-project's units records. Beside the project, the service keeps the namespace
+A revision describes what is on the host: a hash of what each of the
+project's units records of its spec, its disk and its image. Beside the project, the service keeps the namespace
 it is for and the spec last applied, for `List` and `Get`.
 
 - A namespace with nothing in it has the revision `""`. Call `Plan` or `List`
@@ -106,7 +117,7 @@ into the disk store, and returns its digest, size and format for
 ```sh
 varlinkctl call /run/spawnah/io.spawnah.Project io.spawnah.Project.Plan \
   '{"namespace": "lab-4f2a", "spec": {"network": {"seg": {"mode": "switch"}},
-    "vm": {"r1": {"disk_import": "sha256:…", "firmware": "bios",
+    "vm": {"r1": {"image": "quay.io/fedora/fedora-bootc:45",
       "cards": [{"network": "seg"}]}}}}'
 ```
 

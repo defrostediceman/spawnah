@@ -6,9 +6,13 @@ package varlink
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"net"
+	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 type pipe struct {
@@ -52,7 +56,7 @@ func TestServe(t *testing.T) {
 				return map[string]int{"n": 2}, nil
 			},
 			"Fail": func(context.Context, *Call) (any, error) {
-				return nil, &Error{"io.example.Test.Nope", map[string]string{"why": "because"}}
+				return nil, &Error{Name: "io.example.Test.Nope", Parameters: map[string]string{"why": "because"}}
 			},
 		},
 	}
@@ -140,4 +144,31 @@ func equal(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func TestFinalAndIdle(t *testing.T) {
+	s := &Service{
+		Interface: "io.example.Test",
+		Methods: map[string]Method{"No": func(context.Context, *Call) (any, error) {
+			return nil, &Error{Name: "io.example.Test.Denied", Final: true}
+		}},
+		Idle: 50 * time.Millisecond,
+	}
+	got, err := serve(t, s, `{"method":"io.example.Test.No"}`, `{"method":"io.example.Test.No"}`)
+	if err != nil || len(got) != 1 || got[0] != `{"parameters":{},"error":"io.example.Test.Denied"}` {
+		t.Errorf("final: %v %q", err, got)
+	}
+
+	server, client := net.Pipe()
+	defer client.Close()
+	done := make(chan error, 1)
+	go func() { done <- s.Serve(context.Background(), server) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Errorf("idle: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("an idle caller was kept")
+	}
 }

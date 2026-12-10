@@ -33,6 +33,9 @@ type Policy struct {
 	Namespaces string `toml:"namespaces"`
 	// ProjectPrefix starts the name of each project made for the client.
 	ProjectPrefix string `toml:"project_prefix"`
+	// Images are the repositories, each ending in "/", whose images the
+	// client's VMs may use: spawnah installs an image by running it as root.
+	Images []string `toml:"images"`
 	// ImportDir is where ImportDisk reads from.
 	ImportDir string   `toml:"import_dir"`
 	Ceilings  Ceilings `toml:"ceilings"`
@@ -101,6 +104,14 @@ func (p *Policy) validate() error {
 	if !prefixRe.MatchString(p.ProjectPrefix) {
 		errs = append(errs, errors.New("project_prefix: 1 to 4 letters, a-z"))
 	}
+	if len(p.Images) == 0 {
+		errs = append(errs, errors.New(`images: required, the repositories the client may use, such as "quay.io/fedora/"`))
+	}
+	for _, i := range p.Images {
+		if !strings.HasSuffix(i, "/") || !imageRe.MatchString(i+"x") {
+			errs = append(errs, fmt.Errorf("images: %q is not a registry, or a repository in one, ending in /", i))
+		}
+	}
 	if p.ImportDir != "" && !filepath.IsAbs(p.ImportDir) {
 		errs = append(errs, errors.New("import_dir: must be an absolute path"))
 	}
@@ -130,6 +141,11 @@ func ForUID(policies []Policy, uid uint32) (Policy, bool) {
 		return Policy{}, false
 	}
 	return policies[i], true
+}
+
+// AllowsImage reports whether the policy lets the client's VMs use ref.
+func (p Policy) AllowsImage(ref string) bool {
+	return slices.ContainsFunc(p.Images, func(prefix string) bool { return strings.HasPrefix(ref, prefix) })
 }
 
 // CheckNamespace refuses a namespace the policy does not give the client.
@@ -183,6 +199,8 @@ func Vet(spec map[string]any) error {
 func vet(pattern, path string, v any) error {
 	keys, listed := allowed[pattern]
 	switch v := v.(type) {
+	case nil:
+		return &SpecError{ID: idOf(path), Message: fmt.Sprintf("%s: null; leave the key out instead", path)}
 	case map[string]any:
 		if !listed {
 			return &SpecError{ID: idOf(path), Message: fmt.Sprintf("%s: not allowed through the API", path)}

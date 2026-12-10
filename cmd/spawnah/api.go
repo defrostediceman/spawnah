@@ -12,6 +12,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"math"
+	"math/bits"
 	"net"
 	"os"
 	"os/signal"
@@ -22,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -119,26 +122,46 @@ type apiServer struct {
 	denied string
 }
 
+// apiIdle is how long a connection may wait between calls.
+const apiIdle = 5 * time.Minute
+
+// apiLater are the interface's methods this build does not serve yet.
+var apiLater = []string{"Apply", "Start", "Stop", "Restart", "Reset", "Destroy", "Watch", "AttachConsole", "ImportDisk"}
+
 func (e env) apiService(s *apiServer) *varlink.Service {
 	m := func(f func(context.Context, *varlink.Call) (any, error)) varlink.Method {
 		return func(ctx context.Context, c *varlink.Call) (any, error) {
 			if s.pol == nil {
-				return nil, policyDenied(s.denied)
+				err := policyDenied(s.denied)
+				err.Final = true
+				return nil, err
 			}
-			return f(ctx, c)
+			out, err := f(ctx, c)
+			var verr *varlink.Error
+			if err != nil && !errors.As(err, &verr) {
+				// What went wrong on the host is the host's to read.
+				fmt.Fprintf(e.stderr, "api: %s: %v\n", c.Method, err)
+				return nil, apiError("HostError", map[string]string{})
+			}
+			return out, err
 		}
+	}
+	methods := map[string]varlink.Method{
+		"GetInfo": func(context.Context, *varlink.Call) (any, error) {
+			return map[string]any{"api_version": apiVersion, "capabilities": apiCapabilities}, nil
+		},
+		"Plan": m(s.plan),
+		"List": m(s.list),
+		"Get":  m(s.get),
+	}
+	for _, name := range apiLater {
+		methods[name] = m(func(_ context.Context, c *varlink.Call) (any, error) {
+			return nil, &varlink.Error{Name: "org.varlink.service.MethodNotImplemented", Parameters: map[string]string{"method": c.Method}}
+		})
 	}
 	return &varlink.Service{
 		Vendor: "spawnah", Product: "spawnah", Version: version, URL: "https://github.com/defrostediceman/spawnah",
-		Interface: apiInterface, Description: api.IDL,
-		Methods: map[string]varlink.Method{
-			"GetInfo": func(context.Context, *varlink.Call) (any, error) {
-				return map[string]any{"api_version": apiVersion, "capabilities": apiCapabilities}, nil
-			},
-			"Plan": m(s.plan),
-			"List": m(s.list),
-			"Get":  m(s.get),
-		},
+		Interface: apiInterface, Description: api.IDL, Methods: methods, Idle: apiIdle,
 	}
 }
 
@@ -292,7 +315,12 @@ func (s *apiServer) config(raw json.RawMessage, project string) (*config.Config,
 	if err != nil {
 		return nil, nil, specInvalid(err)
 	}
-	for name, v := range cfg.VMs {
+	for _, name := range vmNames(cfg) {
+		v := cfg.VMs[name]
+		if v.Image != "" && !s.pol.AllowsImage(v.Image) {
+			return nil, nil, invalidSpec("vm."+name, fmt.Sprintf("vm.%s.image: %s is not among the images this client may use", name, v.Image),
+				"the host's policy for this client allows images from: "+strings.Join(s.pol.Images, ", "))
+		}
 		if v.DiskImport != "" {
 			return nil, nil, invalidSpec("vm."+name, "vm."+name+".disk_import: ImportDisk is not served yet", "")
 		}
@@ -304,7 +332,6 @@ type specParams struct {
 	Namespace        string          `json:"namespace"`
 	Spec             json.RawMessage `json:"spec"`
 	ExpectedRevision *string         `json:"expected_revision"`
-	AllowDataLoss    bool            `json:"allow_data_loss"`
 }
 
 // planned is the plan for a namespace's spec, checked against the policy and
@@ -346,20 +373,28 @@ func (s *apiServer) planned(ctx context.Context, p specParams) (project string, 
 	return
 }
 
+// apiUsage is what a client's VMs and networks take. Sums stop at the
+// largest number rather than wrap, so no spec can come out under a ceiling.
 type apiUsage struct {
-	vms, cpus, networks int
-	memory, disk        uint64
+	vms, cpus, networks, memory, disk uint64
+}
+
+func plus(a, b uint64) uint64 {
+	if sum, carry := bits.Add64(a, b, 0); carry == 0 {
+		return sum
+	}
+	return math.MaxUint64
 }
 
 func (u *apiUsage) add(r resource.Resource) {
 	switch {
 	case r.Kind == resource.KindNetwork:
-		u.networks++
+		u.networks = plus(u.networks, 1)
 	case r.Kind == resource.KindVM && r.VM != nil:
-		u.vms++
-		u.cpus += r.VM.CPUs
-		u.memory += r.VM.Memory
-		u.disk += r.VM.Disk + r.VM.Data
+		u.vms = plus(u.vms, 1)
+		u.cpus = plus(u.cpus, uint64(max(r.VM.CPUs, 0)))
+		u.memory = plus(u.memory, r.VM.Memory)
+		u.disk = plus(u.disk, plus(r.VM.Disk, r.VM.Data))
 	}
 }
 
@@ -396,11 +431,11 @@ func (s *apiServer) ceilings(ctx context.Context, project string, desired []reso
 		name             string
 		limit, requested uint64
 	}{
-		{"vms", uint64(c.VMs), uint64(u.vms)},    //nolint:gosec // validated positive
-		{"cpus", uint64(c.CPUs), uint64(u.cpus)}, //nolint:gosec // validated positive
+		{"vms", uint64(max(c.VMs, 0)), u.vms},
+		{"cpus", uint64(max(c.CPUs, 0)), u.cpus},
 		{"memory", uint64(c.Memory), u.memory},
 		{"disk", uint64(c.Disk), u.disk},
-		{"networks", uint64(c.Networks), uint64(u.networks)}, //nolint:gosec // validated not negative
+		{"networks", uint64(max(c.Networks, 0)), u.networks},
 	} {
 		if check.requested > check.limit {
 			return apiError("CeilingExceeded", map[string]any{"resource": check.name, "limit": check.limit, "requested": check.requested})
@@ -520,6 +555,7 @@ ListenStream=` + apiSocket + `
 SocketMode=0666
 Accept=yes
 MaxConnections=64
+MaxConnectionsPerSource=8
 
 [Install]
 WantedBy=sockets.target
