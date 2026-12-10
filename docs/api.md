@@ -104,18 +104,20 @@ applied, for `List` and `Get`.
 into the disk store, and returns its digest, size and format for
 `disk_import`. Importing a stored digest again gives the same answer.
 
-- `name` is opened beneath the import directory: an absolute path or `..` is
-  refused.
-- The service opens the file with the caller's own uid and groups, so the
-  kernel checks that the caller may read it. (`spawnah import` on the command
-  line runs as root.)
+- `name` is a relative path that must stay beneath the import directory.
+- The service opens the file with the caller's own uid, gid and groups, as
+  its process has them, so the kernel checks that the caller may read it.
+  (`spawnah import` on the command line runs as root.)
 - A symbolic link anywhere in the path, a file with more than one hard link,
   or anything but a regular file is refused.
 - Only raw and qcow2. The format is recorded at import. A raw file that starts
   with another format's header is refused, as is a qcow2 with a backing file,
   an external data file, encryption or features spawnah does not know.
 - With `expected_digest` or `expected_size`, a file that does not match is
-  refused, as is one larger than the client's `disk` ceiling.
+  refused. So is a file that grows while it is copied.
+- A disk whose size, as the guest sees it, is over the client's `disk`
+  ceiling is `CeilingExceeded`. A VM made from an import counts as the larger
+  of its `disk` and the import.
 - A VM may name only a digest its own client imported. `spawnah images rm`
   removes an import for every client.
 
