@@ -60,3 +60,40 @@ func TestCardsOnNetworks(t *testing.T) {
 		t.Errorf("stopped: status rows: %+v", rows)
 	}
 }
+
+// A switch gives no address to wait for: status shows the first card on a
+// network that does, and a VM only on switches its MAC.
+func TestStatusSkipsSwitchCards(t *testing.T) {
+	f := newFixture(t)
+	f.writeSpec("project = \"lab\"\n[network.seg]\nmode = \"switch\"\n[network.lan]\nsubnet = \"10.50.0.0/24\"\n" +
+		"[vm.both]\nimage = \"x\"\nnetworks = [\"seg\", \"lan\"]\n" +
+		"[vm.cards]\nimage = \"x\"\n" +
+		"[[vm.cards.cards]]\nbridge = \"br0\"\nmac = \"52:54:00:00:00:01\"\n" +
+		"[[vm.cards.cards]]\nnetwork = \"seg\"\nmac = \"52:54:00:00:00:02\"\n" +
+		"[[vm.cards.cards]]\nnetwork = \"lan\"\nmac = \"52:54:00:00:00:03\"\n" +
+		"[vm.only]\nimage = \"x\"\n" +
+		"[[vm.only.cards]]\nbridge = \"br0\"\nmac = \"52:54:00:00:00:04\"\n" +
+		"[[vm.only.cards]]\nnetwork = \"seg\"\nmac = \"52:54:00:00:00:05\"\n")
+	f.install()
+	cfg, err := config.Load(f.specPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := map[string]statusRow{}
+	for _, r := range f.env.statusRows(t.Context(), cfg) {
+		rows[r.Name] = r
+	}
+	c := cfg.VMs["both"]
+	for name, want := range map[string]struct {
+		mac     string
+		awaited bool
+	}{
+		"both":  {c.ExtraMACs[0], true},
+		"cards": {"52:54:00:00:00:03", true},
+		"only":  {"52:54:00:00:00:05", false},
+	} {
+		if r := rows[name]; r.MAC != want.mac || r.awaited != want.awaited {
+			t.Errorf("%s: %+v, want %+v", name, r, want)
+		}
+	}
+}
