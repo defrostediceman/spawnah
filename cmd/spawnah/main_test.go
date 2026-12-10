@@ -282,6 +282,9 @@ func TestMissingSpecHasAHint(t *testing.T) {
 }
 
 func TestCheck(t *testing.T) {
+	oldMode := selinuxMode
+	t.Cleanup(func() { selinuxMode = oldMode })
+	selinuxMode = func() string { return "" }
 	f := newFixture(t)
 	f.env.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
 		switch {
@@ -310,30 +313,40 @@ func TestCheck(t *testing.T) {
 }
 
 func TestCheckSELinuxLabel(t *testing.T) {
-	oldOn, oldLabel := selinuxOn, fileLabel
-	t.Cleanup(func() { selinuxOn, fileLabel = oldOn, oldLabel })
+	oldMode, oldLabel := selinuxMode, fileLabel
+	t.Cleanup(func() { selinuxMode, fileLabel = oldMode, oldLabel })
 	f := newFixture(t)
-	f.env.bin = "/var/opt/spawnah/bin/spawnah"
 	for _, c := range []struct {
-		on    bool
-		label string
-		want  string
+		bin, mode, label string
+		err              error
+		warn             bool
+		want             string
 	}{
-		{false, "", "SELinux is off"},
-		{true, "system_u:object_r:bin_t:s0", "/var/opt/spawnah/bin/spawnah: bin_t"},
-		{true, "system_u:object_r:var_lib_t:s0", "is var_lib_t, not bin_t"},
+		{"/usr/bin/spawnah", "", "", nil, false, "SELinux is off"},
+		{"/usr/bin/spawnah", "enforcing", "system_u:object_r:bin_t:s0", nil, false, "/usr/bin/spawnah: bin_t"},
+		{"/opt/spawnah/spawnah", "enforcing", "system_u:object_r:usr_t:s0", nil, false, "/opt/spawnah/spawnah: usr_t"},
+		{"/usr/bin/spawnah", "enforcing", "system_u:object_r:bin_t:s0-s0:c0.c1023", nil, false, "/usr/bin/spawnah: bin_t"},
+		{"/var/lib/x/spawnah", "enforcing", "system_u:object_r:var_lib_t:s0", nil, true,
+			"is var_lib_t, not bin_t or usr_t: systemd cannot run it from spawnah's units (status 203/EXEC); " +
+				`label it: semanage fcontext -a -t bin_t '/var/lib/x/spawnah' && restorecon -v '/var/lib/x/spawnah'`},
+		{"/var/lib/it's a.b/spawnah", "permissive", "system_u:object_r:var_lib_t:s0", nil, true,
+			`SELinux is permissive now; label it: semanage fcontext -a -t bin_t '/var/lib/it'\''s a\.b/spawnah' && restorecon -v '/var/lib/it'\''s a.b/spawnah'`},
+		{"/usr/bin/spawnah", "enforcing", "bin_t", nil, true, `is labelled "bin_t"`},
+		{"/usr/bin/spawnah", "enforcing", "", errors.New("no data"), true, "could not be read: no data"},
 	} {
-		selinuxOn = func() bool { return c.on }
-		fileLabel = func(string) (string, error) { return c.label, nil }
+		f.env.bin = c.bin
+		selinuxMode = func() string { return c.mode }
+		fileLabel = func(string) (string, error) { return c.label, c.err }
 		got, err := binaryLabel(context.Background(), f.env)
-		if c.label == "system_u:object_r:var_lib_t:s0" {
-			if !errors.As(err, new(warning)) || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "restorecon -Rv /var/opt/spawnah/bin") {
-				t.Errorf("%s: %v", c.label, err)
+		if c.warn {
+			want := strings.Replace(c.want, "SELinux is permissive now;", "SELinux is permissive now, but enforcing, systemd could not run it from spawnah's units (status 203/EXEC);", 1)
+			if !errors.As(err, new(warning)) || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s %s:\n got %v\nwant %s", c.bin, c.label, err, want)
 			}
 			continue
 		}
 		if err != nil || got != c.want {
-			t.Errorf("%v %s: %q %v", c.on, c.label, got, err)
+			t.Errorf("%s %s: %q %v", c.bin, c.label, got, err)
 		}
 	}
 }
