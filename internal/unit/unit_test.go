@@ -138,9 +138,9 @@ func TestVMUnit(t *testing.T) {
 	wantAll(t, "service", render(web, o).Content,
 		"Requires=spawnah-lab-net-lan.service\nAfter=spawnah-lab-net-lan.service",
 		"RuntimeDirectory=spawnah/lab-web\nRuntimeDirectoryMode=0700\nTemporaryFileSystem=/var/tmp:mode=0700\n",
-		"Environment=SYSTEMD_VMSPAWN_NETWORK_MAC="+web.VM.MAC+"\n",
+		"Environment=\"SYSTEMD_VMSPAWN_QEMU_EXTRA=-netdev tap,id=nic0,ifname=vt-lab-web,script=no,downscript=no -device virtio-net-pci,netdev=nic0,mac="+web.VM.MAC+",addr=0xc.0\"\n",
 		"ExecStart=/usr/local/bin/spawnah internal vm-run --socket /run/spawnah/lab-web/console -- "+
-			"/usr/bin/systemd-vmspawn --machine=lab-web --image="+dir+"/disk.raw --cpus=2 --ram=4294967296 --console=interactive --keep-unit --network-tap --tpm=yes --tpm-state="+dir+"/tpm --secure-boot=no --efi-nvram-state="+dir+"/efi-vars",
+			"/usr/bin/systemd-vmspawn --machine=lab-web --image="+dir+"/disk.raw --cpus=2 --ram=4294967296 --console=interactive --keep-unit --tpm=yes --tpm-state="+dir+"/tpm --secure-boot=no --efi-nvram-state="+dir+"/efi-vars",
 		"--load-credential=systemd.unit-dropin.serial-getty@hvc0.service:"+dir+"/creds/systemd.unit-dropin.serial-getty@hvc0.service",
 		"--load-credential=sysctl.extra:"+dir+"/creds/sysctl.extra",
 		"--load-credential=ssh.authorized_keys.root:"+dir+"/creds/ssh.authorized_keys.root",
@@ -151,7 +151,7 @@ func TestVMUnit(t *testing.T) {
 		"DiskHash="+web.DiskHash+"\n")
 
 	solo := render(rs["vm.solo"], o).Content
-	for _, absent := range []string{"--network-tap", "Requires=", "--load-credential", "tap-attach"} {
+	for _, absent := range []string{"virtio-net-pci", "Requires=", "--load-credential", "tap-attach"} {
 		if strings.Contains(solo, absent) {
 			t.Errorf("vm without a network or inject has %q:\n%s", absent, solo)
 		}
@@ -267,7 +267,9 @@ func TestSeveralCardsUnit(t *testing.T) {
 	}
 	one := parse("networks = [\"lan\"]\n")
 	r := parse("networks = [\"lan\", \"san\"]\nbridge = \"br0\"\n")
-	if r.VM.Network != "lan" || r.VM.MAC != one.VM.MAC || r.VM.HostBridge != "" || len(r.VM.NICs) != 2 {
+	// The first card's MAC is the same as with no bridge but for this
+	// host's part, which a VM on a bridge of the host's has.
+	if r.VM.Network != "lan" || one.VM.Network != "lan" || r.VM.HostBridge != "" || len(r.VM.NICs) != 2 {
 		t.Fatalf("vm = %+v", r.VM)
 	}
 	san, br := r.VM.NICs[0], r.VM.NICs[1]
@@ -277,9 +279,9 @@ func TestSeveralCardsUnit(t *testing.T) {
 	content := render(r, opts(t)).Content
 	wantAll(t, "several cards", content,
 		"Requires=spawnah-lab-net-lan.service\nAfter=spawnah-lab-net-lan.service\nRequires=spawnah-lab-net-san.service\nAfter=spawnah-lab-net-san.service\nAfter=network-online.target\nWants=network-online.target\n",
-		"Environment=SYSTEMD_VMSPAWN_NETWORK_MAC="+r.VM.MAC+"\n",
-		"Environment=\"SYSTEMD_VMSPAWN_QEMU_EXTRA=-netdev tap,id=nic1,ifname="+san.Tap+",script=no,downscript=no -device virtio-net-pci,netdev=nic1,mac="+san.MAC+
-			" -netdev tap,id=nic2,ifname="+br.Tap+",script=no,downscript=no -device virtio-net-pci,netdev=nic2,mac="+br.MAC+"\"\n",
+		"Environment=\"SYSTEMD_VMSPAWN_QEMU_EXTRA=-netdev tap,id=nic0,ifname=vt-lab-a,script=no,downscript=no -device virtio-net-pci,netdev=nic0,mac="+r.VM.MAC+",addr=0xc.0,multifunction=on"+
+			" -netdev tap,id=nic1,ifname="+san.Tap+",script=no,downscript=no -device virtio-net-pci,netdev=nic1,mac="+san.MAC+",addr=0xc.1"+
+			" -netdev tap,id=nic2,ifname="+br.Tap+",script=no,downscript=no -device virtio-net-pci,netdev=nic2,mac="+br.MAC+",addr=0xc.2\"\n",
 		"ExecStartPost=/usr/local/bin/spawnah internal tap-attach --tap "+san.Tap+" --bridge "+san.Bridge+" --timeout 30s\n"+
 			"ExecStartPost=/usr/local/bin/spawnah internal tap-attach --tap "+br.Tap+" --bridge br0 --timeout 30s\n"+
 			"ExecStartPost=/usr/local/bin/spawnah internal tap-attach --tap vt-lab-a --bridge "+r.VM.Bridge+" --timeout 30s\n")
@@ -294,9 +296,10 @@ func TestSeveralCardsUnit(t *testing.T) {
 	if strings.Count(slowed, "--done") != 1 {
 		t.Errorf("more than one attach says the VM is attached:\n%s", slowed)
 	}
-	// A VM with one card is what it was before a VM could have more.
-	if strings.Contains(render(one, opts(t)).Content, "QEMU_EXTRA") || strings.Contains(one.SpecJSON(), "nics") {
-		t.Error("a VM with one card has something of several")
+	// A VM with one card has it alone at its address, and its spec is what
+	// it was before a VM could have more.
+	if c := render(one, opts(t)).Content; !strings.Contains(c, "mac="+one.VM.MAC+",addr=0xc.0\"") || strings.Contains(c, "nic1") || strings.Contains(one.SpecJSON(), "nics") {
+		t.Errorf("a VM with one card:\n%s", c)
 	}
 }
 
@@ -321,13 +324,12 @@ func TestCardListUnit(t *testing.T) {
 	}
 	wantAll(t, "card list", render(r, opts(t)).Content,
 		"Requires=spawnah-lab-net-lan.service\nAfter=spawnah-lab-net-lan.service\nAfter=network-online.target\n",
-		"Environment=SYSTEMD_VMSPAWN_NETWORK_MAC=52:54:00:65:86:61\n",
-		"-netdev tap,id=nic1,ifname="+br1.Tap+",script=no,downscript=no -device virtio-net-pci,netdev=nic1,mac=52:54:00:65:86:62 "+
-			"-netdev tap,id=nic2,ifname="+lan.Tap+",script=no,downscript=no -device virtio-net-pci,netdev=nic2,mac=52:54:00:65:86:63\"\n",
+		"mac=52:54:00:65:86:61,addr=0xc.0,multifunction=on ",
+		"-netdev tap,id=nic1,ifname="+br1.Tap+",script=no,downscript=no -device virtio-net-pci,netdev=nic1,mac=52:54:00:65:86:62,addr=0xc.1 "+
+			"-netdev tap,id=nic2,ifname="+lan.Tap+",script=no,downscript=no -device virtio-net-pci,netdev=nic2,mac=52:54:00:65:86:63,addr=0xc.2\"\n",
 		"tap-attach --tap "+br1.Tap+" --bridge br1 --timeout 30s\n",
 		"tap-attach --tap "+lan.Tap+" --bridge "+lan.Bridge+" --timeout 30s\n",
-		"tap-attach --tap vt-lab-a --bridge br0 --timeout 30s\n",
-		"--network-tap")
+		"tap-attach --tap vt-lab-a --bridge br0 --timeout 30s\n")
 }
 
 func TestContainerUnit(t *testing.T) {
@@ -618,8 +620,7 @@ func TestHostBridgeUnit(t *testing.T) {
 	content := render(r, opts(t)).Content
 	wantAll(t, "host bridge", content,
 		"After=network-online.target\nWants=network-online.target\n",
-		"Environment=SYSTEMD_VMSPAWN_NETWORK_MAC="+r.VM.MAC+"\n",
-		" --network-tap ",
+		"ifname=vt-lab-job,script=no,downscript=no -device virtio-net-pci,netdev=nic0,mac="+r.VM.MAC+",addr=0xc.0\"\n",
 		"ExecStartPost=/usr/local/bin/spawnah internal tap-attach --tap vt-lab-job --bridge br0 --timeout 30s\n")
 	// No unit of spawnah's stands behind the bridge.
 	if strings.Contains(content, "Requires=") {
@@ -836,5 +837,25 @@ func TestTmpfilesLines(t *testing.T) {
 	}
 	if _, err := TmpfilesLines(map[string]string{"/etc/dir": dir}); err == nil || !strings.Contains(err.Error(), "is not a file") {
 		t.Errorf("a directory: %v", err)
+	}
+}
+
+// Eight cards to a PCI device number; one alone there is not multifunction.
+func TestCardAddr(t *testing.T) {
+	for _, c := range []struct {
+		i, n int
+		want string
+	}{
+		{0, 1, "addr=0xc.0"},
+		{0, 2, "addr=0xc.0,multifunction=on"},
+		{1, 2, "addr=0xc.1"},
+		{7, 20, "addr=0xc.7"},
+		{8, 20, "addr=0xd.0,multifunction=on"},
+		{16, 17, "addr=0xe.0"},
+		{19, 20, "addr=0xe.3"},
+	} {
+		if got := CardAddr(c.i, c.n); got != c.want {
+			t.Errorf("card %d of %d: %s, not %s", c.i, c.n, got, c.want)
+		}
 	}
 }

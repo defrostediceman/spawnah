@@ -92,8 +92,8 @@ ip       = "10.50.0.20"   # on lan, the first
 - `mac` and `ip` are the first card's. Each other card has a MAC address
   derived from the names, the same on every start, and takes an address
   from its network's pool. `status` shows the first card's address.
-- The guest names its cards by where they sit on its bus, not by the order
-  above: tell them apart by MAC address.
+- Each card has a PCI address of its own, in the order above: see
+  [Several network cards](#several-network-cards).
 - Each network with a way out gives the guest a default route, so a VM on
   two `nat` networks has two. Give the second `default_route = false` to
   keep one.
@@ -118,9 +118,13 @@ ip      = "10.50.0.20"
 
 - Each card is on a `network` of the spec's or a `bridge` of the host's. Up
   to 20, 16 of them on networks.
-- Each card sits at the same place on the guest's bus at every start, the
-  first being `systemd-vmspawn`'s own card. The names a guest gives them
-  depend on the machine and the systemd version, so match cards by MAC.
+- Each card has a fixed PCI address, whatever the systemd version: the
+  first at `00:0c.0`, then `.1` and on, eight to a device, then `00:0d.0`
+  and `00:0e.0`. With systemd's usual names a guest calls a VM's only card
+  `enp0s12`, and several `enp0s12f0`, `enp0s12f1` and on. Matching by MAC
+  still holds if the image names them another way. A VM with cards made
+  before spawnah placed them is restarted once by the next `up`, and its
+  cards' names change then.
 - `mac` and, on a network, `ip` are that card's. A card with no `mac` has
   one derived from the names, as above, so `networks` and `bridge` moved to
   cards keep their addresses and the VM is not restarted.
