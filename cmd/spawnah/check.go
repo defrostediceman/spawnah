@@ -133,7 +133,7 @@ func cmdCheck(e env) int {
 			}
 			every = slices.DeleteFunc(every, func(o string) bool { return !slices.Contains(opts, o) })
 		}
-		report("vmspawn options", true, strings.Join(every, " "), needs(f, every))
+		report("vmspawn options", true, found(f, every), needs(f, every))
 		// Each line after the firmware's is what it adds to a default VM.
 		uefi := unit.VMSpawnOptions(&capabilities[0].vm)
 		firmware := 0
@@ -147,7 +147,7 @@ func cmdCheck(e env) int {
 			if i < 2 && err == nil {
 				firmware++
 			}
-			report(c.name, false, strings.Join(opts, " "), err)
+			report(c.name, false, found(f, opts), err)
 		}
 		if firmware == 0 {
 			report("vm firmware", true, "", fmt.Errorf("neither uefi nor bios vms can run here"))
@@ -160,9 +160,21 @@ func cmdCheck(e env) int {
 }
 
 func needs(f vmspawn.Features, opts []string) error {
-	missing := f.Missing(opts)
+	missing := f.Unmet(opts)
 	if len(missing) == 0 {
 		return nil
 	}
-	return fmt.Errorf("needs %s (systemd %d or later)", strings.Join(missing, " "), vmspawn.Needs(missing))
+	err := fmt.Errorf("needs %s (systemd %d or later)", strings.Join(missing, " "), vmspawn.Needs(missing))
+	if slices.Contains(missing, vmspawn.BIOS) && f.Has("--firmware") {
+		err = fmt.Errorf("%w, or %s from seabios-bin", err, vmspawn.SeaBIOS)
+	}
+	return err
+}
+
+// found is the options, or how those this vmspawn lacks are done without.
+func found(f vmspawn.Features, opts []string) string {
+	if notes := f.Notes(opts); len(notes) > 0 {
+		return strings.Join(notes, ", ")
+	}
+	return strings.Join(opts, " ")
 }

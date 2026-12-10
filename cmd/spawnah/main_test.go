@@ -25,6 +25,7 @@ import (
 	"github.com/defrostediceman/spawnah/internal/plan"
 	"github.com/defrostediceman/spawnah/internal/resource"
 	"github.com/defrostediceman/spawnah/internal/unit"
+	"github.com/defrostediceman/spawnah/internal/vmspawn"
 )
 
 const spec = `
@@ -1533,6 +1534,7 @@ func TestOlderVMSpawn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	vmspawn.SeaBIOS = filepath.Join(t.TempDir(), "none")
 	f := newFixture(t)
 	probes := 0
 	f.env.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
@@ -1547,27 +1549,30 @@ func TestOlderVMSpawn(t *testing.T) {
 		}
 		return nil, errors.New("not found")
 	}
-	// Neither firmware can run on 260, so check fails.
-	if code := cmdCheck(f.env); code != exitError {
-		t.Errorf("check: code %d", code)
+	// UEFI VMs run on 260 without their variables kept.
+	cmdCheck(f.env)
+	if strings.Contains(f.out.String(), "vm firmware") {
+		t.Errorf("check:\n%s", f.out)
 	}
 	for _, want := range []string{
 		"ok       vmspawn options       --machine --image",
-		"missing  uefi vms              needs --efi-nvram-state (systemd 261 or later)",
-		"missing  bios vms              needs --firmware=bios (systemd 261 or later)",
+		"ok       uefi vms              variables not kept (systemd 261 keeps them)",
+		"missing  bios vms              needs --firmware=bios (systemd 261 or later), or " + vmspawn.SeaBIOS + " from seabios-bin",
 		"ok       ephemeral vms         --ephemeral",
-		"missing  data disks            needs --bind-volume (systemd 261 or later)",
-		"failed   vm firmware           neither uefi nor bios vms can run here",
+		"ok       data disks            --extra-drive (systemd 261 has --bind-volume)",
+		"missing  secure boot           needs --firmware-features (systemd 261 or later)",
 	} {
 		if !strings.Contains(f.out.String(), want) {
 			t.Errorf("missing %q in:\n%s", want, f.out)
 		}
 	}
 
+	// Secure Boot with vendor keys cannot be done without.
+	f.writeSpec(spec + "secure_boot = true\n")
 	f.out.Reset()
 	code := run(f.env, []string{"plan", "-f", f.specPath})
 	if out := f.out.String(); code != exitError ||
-		!strings.Contains(out, "vm.web: this host's systemd-vmspawn (systemd 260) has no --efi-nvram-state\nhint: these need systemd 261 or later") ||
+		!strings.Contains(out, "vm.web: this host's systemd-vmspawn (systemd 260) has no --firmware-features\nhint: these need systemd 261 or later") ||
 		!strings.Contains(out, "1 VM(s) need what this host's systemd-vmspawn lacks") {
 		t.Errorf("plan: code %d\n%s", code, out)
 	}
@@ -1575,17 +1580,17 @@ func TestOlderVMSpawn(t *testing.T) {
 	// up names a refused VM before any question, and does not ask about it.
 	f.env.root = true
 	f.install()
-	f.writeSpec(spec + "disk = \"40G\"\n")
+	f.writeSpec(spec + "secure_boot = true\ndisk = \"40G\"\n")
 	f.out.Reset()
 	probes = 0
 	code = run(f.env, []string{"up", "-f", f.specPath})
 	if out := f.out.String(); code != exitError || probes != 1 || strings.Contains(out, "Type \"yes\"") ||
-		!strings.Contains(out, "vm.web: this host's systemd-vmspawn (systemd 260) has no --efi-nvram-state") {
+		!strings.Contains(out, "vm.web: this host's systemd-vmspawn (systemd 260) has no --firmware-features") {
 		t.Errorf("up: code %d, %d probes\n%s", code, probes, out)
 	}
 
 	// Nothing that writes a VM's unit: vmspawn is not asked.
-	f.writeSpec(spec)
+	f.writeSpec(spec + "secure_boot = true\n")
 	probes = 0
 	f.out.Reset()
 	if code := run(f.env, []string{"plan", "-f", f.specPath}); code != exitOK || probes != 0 {

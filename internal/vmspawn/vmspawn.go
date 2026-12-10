@@ -8,6 +8,7 @@ package vmspawn
 import (
 	"context"
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -21,7 +22,7 @@ const BIOS = "--firmware=bios"
 // Since is the systemd release that first has each option spawnah passes.
 var Since = map[string]int{
 	"--machine": 255, "--image": 255, "--secure-boot": 255, "--load-credential": 255,
-	"--cpus": 256, "--ram": 256, "--network-tap": 256, "--tpm": 256, "--firmware": 256, "--console": 256,
+	"--cpus": 256, "--ram": 256, "--network-tap": 256, "--extra-drive": 256, "--tpm": 256, "--firmware": 256, "--console": 256,
 	"--tpm-state": 258, "--keep-unit": 258,
 	"--ephemeral":   260,
 	"--bind-volume": 261, "--efi-nvram-state": 261, "--efi-nvram-template": 261, "--firmware-features": 261, BIOS: 261,
@@ -32,6 +33,7 @@ type Features struct {
 	// Version is systemd's release number; 0 if it could not be read.
 	Version int
 	options map[string]bool
+	seaBIOS bool
 }
 
 // Only at an option's own indent: a wrapped description may begin with one.
@@ -71,6 +73,8 @@ func Probe(ctx context.Context, run func(ctx context.Context, name string, args 
 	if !f.Has("--image") {
 		return Features{}, fmt.Errorf("systemd-vmspawn --help lists no --image")
 	}
+	_, err = os.Stat(SeaBIOS)
+	f.seaBIOS = err == nil
 	return f, nil
 }
 
@@ -97,15 +101,20 @@ func Needs(options []string) int {
 	return n
 }
 
-// Check is an error, with a hint, unless every one of the options is accepted.
+// Check is an error, with a hint, unless vmspawn accepts each of the options
+// or can do without it.
 func (f Features) Check(options []string) error {
-	missing := f.Missing(options)
+	missing := f.Unmet(options)
 	if len(missing) == 0 {
 		return nil
 	}
 	here := "this host's systemd-vmspawn"
 	if f.Version > 0 {
 		here = fmt.Sprintf("this host's systemd-vmspawn (systemd %d)", f.Version)
+	}
+	if slices.Contains(missing, BIOS) && f.Has("--firmware") {
+		return hint.New(fmt.Sprintf("%s has no %s, and there is no %s", here, strings.Join(missing, ", "), SeaBIOS),
+			"install seabios-bin, or systemd %d or later; spawnah check lists what this host can run", Needs(missing))
 	}
 	return hint.New(fmt.Sprintf("%s has no %s", here, strings.Join(missing, ", ")),
 		"these need systemd %d or later; spawnah check lists what this host can run", Needs(missing))

@@ -31,6 +31,7 @@ import (
 	"github.com/defrostediceman/spawnah/internal/resource"
 	"github.com/defrostediceman/spawnah/internal/unit"
 	"github.com/defrostediceman/spawnah/internal/vmctl"
+	"github.com/defrostediceman/spawnah/internal/vmspawn"
 )
 
 // cmdInternal runs the commands spawnah's own systemd units call.
@@ -405,6 +406,33 @@ func writeTmpfiles(path string, files map[string]string) error {
 	return os.Rename(tmp.Name(), path) //nolint:gosec // checked above to be a VM's, under spawnah's own directory
 }
 
+// vmspawnFallback is the unit's systemd-vmspawn command line made fit for
+// this host's vmspawn, which may lack options the unit passes.
+func (e env) vmspawnFallback(argv []string) ([]string, error) {
+	if e.run == nil || filepath.Base(argv[0]) != "systemd-vmspawn" {
+		return argv, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	f, err := vmspawn.Probe(ctx, e.run)
+	if err != nil {
+		// vmspawn says itself what it does not know.
+		fmt.Fprintf(e.stderr, "could not read systemd-vmspawn's options: %v\n", err)
+		return argv, nil
+	}
+	out, qemu, err := f.Fallback(argv)
+	if err != nil {
+		return nil, err
+	}
+	if len(qemu) > 0 {
+		extra := strings.TrimSpace(os.Getenv("SYSTEMD_VMSPAWN_QEMU_EXTRA") + " " + strings.Join(qemu, " "))
+		if err := os.Setenv("SYSTEMD_VMSPAWN_QEMU_EXTRA", extra); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 	socket := fs.String("socket", "", "unix socket to serve the console on")
 	logConsole := fs.Bool("log-console", false, "copy what the VM prints on its console to stderr, a line at a time")
@@ -471,11 +499,18 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 			return err
 		}
 	}
+	argv, err := e.vmspawnFallback(fs.Args())
+	if err != nil {
+		if *state != "" {
+			noteTrouble(e, *state, func(t *trouble) { t.went(time.Now(), err.Error()) })
+		}
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	s := &console.Server{
 		Socket: *socket,
-		Argv:   fs.Args(),
+		Argv:   argv,
 		Logf:   func(format string, a ...any) { fmt.Fprintf(e.stderr, format+"\n", a...) },
 	}
 	if *logConsole {

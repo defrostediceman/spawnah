@@ -67,8 +67,9 @@ func TestCheck(t *testing.T) {
 	if err := f.Check([]string{"--image", "--keep-unit", "--tpm-state", "--ephemeral"}); err != nil {
 		t.Error(err)
 	}
-	err := f.Check([]string{"--image", "--efi-nvram-state", "--bind-volume", "--efi-nvram-state"})
-	if err == nil || err.Error() != "this host's systemd-vmspawn (systemd 260) has no --efi-nvram-state, --bind-volume" ||
+	// Those done without are not missing; those that cannot be are named once.
+	err := f.Check([]string{"--image", "--efi-nvram-state", "--firmware-features", "--bind-volume", "--efi-nvram-template", "--firmware-features"})
+	if err == nil || err.Error() != "this host's systemd-vmspawn (systemd 260) has no --firmware-features, --efi-nvram-template" ||
 		hint.Of(err) != "these need systemd 261 or later; spawnah check lists what this host can run" {
 		t.Errorf("%v / %s", err, hint.Of(err))
 	}
