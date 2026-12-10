@@ -171,7 +171,6 @@ var capabilities = []struct {
 	{"bios vms", resource.VM{Firmware: "bios"}},
 	{"ephemeral vms", resource.VM{Ephemeral: true}},
 	{"data disks", resource.VM{Data: 1}},
-	{"network cards", resource.VM{Bridge: "b"}},
 	{"tpm", resource.VM{TPM: true}},
 	{"secure boot", resource.VM{SecureBoot: true}},
 	{"own secure boot keys", resource.VM{SecureBoot: true, SecureBootVars: "v"}},

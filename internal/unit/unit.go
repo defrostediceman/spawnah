@@ -161,14 +161,10 @@ func vmService(r resource.Resource, o Options) string {
 	var extra []string
 	var attaches [][]string
 	hostBridge := v.HostBridge != ""
-	cards := len(v.NICs)
-	if v.Bridge != "" || v.HostBridge != "" {
-		cards++
-	}
 	card := func(i int, tap, mac string) {
 		id := fmt.Sprintf("nic%d", i)
 		extra = append(extra, "-netdev", "tap,id="+id+",ifname="+tap+",script=no,downscript=no",
-			"-device", "virtio-net-pci,netdev="+id+",mac="+mac+","+CardAddr(i, cards))
+			"-device", "virtio-net-pci,netdev="+id+",mac="+mac+","+CardAddr(i))
 	}
 	for _, name := range append([]string{v.Network}, nicNetworks(v.NICs)...) {
 		if name == "" {
@@ -314,13 +310,13 @@ func TapName(machine string) string { return "vt-" + machine }
 // systemd-vmspawn's own devices go, and below its root ports at 0x10.
 const cardSlot = 0x0c
 
-// CardAddr is the PCI address of the i-th of n cards, eight to a device
-// number. A device number with one card is not multifunction, so the guest
-// names it enp0s12, not enp0s12f0.
-func CardAddr(i, n int) string {
+// CardAddr is the PCI address of the i-th card, eight to a device number.
+// Each device number is multifunction from its first card, so the guest
+// names a card enp0s12f0 however many come after it.
+func CardAddr(i int) string {
 	slot, fn := cardSlot+i/8, i%8
 	addr := fmt.Sprintf("addr=0x%x.%d", slot, fn)
-	if fn == 0 && n-i > 1 {
+	if fn == 0 {
 		addr += ",multifunction=on"
 	}
 	return addr
