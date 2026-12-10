@@ -1,0 +1,585 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"net"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/defrostediceman/spawnah/api"
+	iapi "github.com/defrostediceman/spawnah/internal/api"
+	"github.com/defrostediceman/spawnah/internal/config"
+	"github.com/defrostediceman/spawnah/internal/hint"
+	"github.com/defrostediceman/spawnah/internal/host"
+	"github.com/defrostediceman/spawnah/internal/plan"
+	"github.com/defrostediceman/spawnah/internal/resource"
+	"github.com/defrostediceman/spawnah/internal/varlink"
+)
+
+const (
+	apiInterface = "io.spawnah.Project"
+	apiVersion   = 1
+	apiSocket    = "/run/spawnah/" + apiInterface
+	apiUnit      = "spawnah-api"
+	// apiRecordFile, beside a project's data, says which client's namespace
+	// the project is, and holds the spec last applied to it.
+	apiRecordFile = "api.json"
+)
+
+// apiCapabilities are what this build serves of the interface.
+var apiCapabilities = []string{"switch", "cards", "ephemeral"}
+
+type apiRecord struct {
+	Client    string          `json:"client"`
+	Namespace string          `json:"namespace"`
+	Spec      json.RawMessage `json:"spec"`
+}
+
+type apiAction struct {
+	ID        string   `json:"id"`
+	Kind      string   `json:"kind"`
+	Name      string   `json:"name"`
+	Op        string   `json:"op"`
+	Changes   []string `json:"changes"`
+	LosesData bool     `json:"loses_data"`
+}
+
+// apiResource is inspect's output less host paths and the project.
+type apiResource struct {
+	ID           string          `json:"id"`
+	Kind         string          `json:"kind"`
+	Name         string          `json:"name"`
+	Unit         string          `json:"unit"`
+	Machine      string          `json:"machine"`
+	State        string          `json:"state"`
+	Restarts     *int            `json:"restarts"`
+	Address      string          `json:"address"`
+	MAC          string          `json:"mac"`
+	Subnet       string          `json:"subnet"`
+	Bridge       string          `json:"bridge"`
+	Notes        []string        `json:"notes"`
+	StartsAtBoot bool            `json:"starts_at_boot"`
+	Edited       bool            `json:"edited"`
+	ImageDigest  string          `json:"image_digest"`
+	Cards        []inspectCard   `json:"cards"`
+	Spec         json.RawMessage `json:"spec"`
+}
+
+func apiError(name string, params any) *varlink.Error {
+	return &varlink.Error{Name: apiInterface + "." + name, Parameters: params}
+}
+
+func policyDenied(reason string) *varlink.Error {
+	return apiError("PolicyDenied", map[string]string{"reason": reason})
+}
+
+func invalidSpec(id, message, hintText string) *varlink.Error {
+	p := map[string]any{"message": message, "hint": hintText}
+	if id != "" {
+		p["id"] = id
+	}
+	return apiError("InvalidSpec", p)
+}
+
+var specIDRe = regexp.MustCompile(`^(vm|network|container)\.[a-z][a-z0-9-]*`)
+
+func specInvalid(err error) *varlink.Error {
+	var se *iapi.SpecError
+	if errors.As(err, &se) {
+		return invalidSpec(se.ID, se.Message, se.Hint)
+	}
+	msg := err.Error()
+	return invalidSpec(specIDRe.FindString(msg), msg, hint.Of(err))
+}
+
+// apiServer answers one caller.
+type apiServer struct {
+	e   env
+	pol *iapi.Policy
+	// denied says why a caller with no policy is refused.
+	denied string
+}
+
+func (e env) apiService(s *apiServer) *varlink.Service {
+	m := func(f func(context.Context, *varlink.Call) (any, error)) varlink.Method {
+		return func(ctx context.Context, c *varlink.Call) (any, error) {
+			if s.pol == nil {
+				return nil, policyDenied(s.denied)
+			}
+			return f(ctx, c)
+		}
+	}
+	return &varlink.Service{
+		Vendor: "spawnah", Product: "spawnah", Version: version, URL: "https://github.com/defrostediceman/spawnah",
+		Interface: apiInterface, Description: api.IDL,
+		Methods: map[string]varlink.Method{
+			"GetInfo": func(context.Context, *varlink.Call) (any, error) {
+				return map[string]any{"api_version": apiVersion, "capabilities": apiCapabilities}, nil
+			},
+			"Plan": m(s.plan),
+			"List": m(s.list),
+			"Get":  m(s.get),
+		},
+	}
+}
+
+// internalAPI serves the caller on standard input: the socket's unit starts
+// one for each connection.
+func internalAPI(e env, fs *flag.FlagSet, args []string) error {
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	conn, err := net.FileConn(os.Stdin)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	uc, ok := conn.(*net.UnixConn)
+	if !ok {
+		return errors.New("standard input is not a unix socket")
+	}
+	uid, err := peerUID(uc)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+	defer stop()
+	return e.apiService(e.apiServerFor(uid)).Serve(ctx, uc)
+}
+
+func peerUID(c *net.UnixConn) (uint32, error) {
+	raw, err := c.SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	var cred *unix.Ucred
+	var cerr error
+	if err := raw.Control(func(fd uintptr) {
+		cred, cerr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED) //nolint:gosec // a descriptor fits an int
+	}); err != nil {
+		return 0, err
+	}
+	if cerr != nil {
+		return 0, cerr
+	}
+	return cred.Uid, nil
+}
+
+func (e env) apiServerFor(uid uint32) *apiServer {
+	s := &apiServer{e: e}
+	policies, err := iapi.LoadPolicies(e.policyDir, e.policyOwner)
+	if err != nil {
+		fmt.Fprintf(e.stderr, "api: %v\n", err)
+		s.denied = "the host's API policies could not be read"
+		return s
+	}
+	p, ok := iapi.ForUID(policies, uid)
+	if !ok {
+		s.denied = fmt.Sprintf("uid %d has no policy", uid)
+		return s
+	}
+	s.pol = &p
+	return s
+}
+
+// apiProjects are the client's projects, by namespace.
+func (s *apiServer) apiProjects() (map[string]string, map[string]apiRecord, error) {
+	dir := filepath.Join(s.e.dataRoot, resource.DataDir)
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, nil, err
+	}
+	byNS, records := map[string]string{}, map[string]apiRecord{}
+	for _, d := range entries {
+		if !d.IsDir() || !strings.HasPrefix(d.Name(), s.pol.ProjectPrefix) {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, d.Name(), apiRecordFile)) //nolint:gosec // beneath spawnah's own directory
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		var r apiRecord
+		if err := json.Unmarshal(data, &r); err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", d.Name(), err)
+		}
+		if r.Client == s.pol.Name {
+			byNS[r.Namespace] = d.Name()
+			records[d.Name()] = r
+		}
+	}
+	return byNS, records, nil
+}
+
+// project is the namespace's project, or the name it would be given, and
+// its record if it has one.
+func (s *apiServer) project(ns string) (string, *apiRecord, error) {
+	if err := s.pol.CheckNamespace(ns); err != nil {
+		return "", nil, policyDenied(err.Error())
+	}
+	byNS, records, err := s.apiProjects()
+	if err != nil {
+		return "", nil, err
+	}
+	if p, ok := byNS[ns]; ok {
+		r := records[p]
+		return p, &r, nil
+	}
+	for n := int64(0); ; n++ {
+		p := s.pol.ProjectPrefix + strconv.FormatInt(n, 36)
+		if _, err := os.Stat(filepath.Join(s.e.dataRoot, resource.ProjectDir(p))); !errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if units, _ := filepath.Glob(filepath.Join(s.e.unitDir, fmt.Sprintf("spawnah-%s-*.service", p))); len(units) > 0 {
+			continue
+		}
+		return p, nil, nil
+	}
+}
+
+// apiRevision describes what is on the host: "" for nothing.
+func apiRevision(existing []host.Existing) string {
+	if len(existing) == 0 {
+		return ""
+	}
+	lines := make([]string, 0, len(existing))
+	for _, x := range existing {
+		lines = append(lines, strings.Join([]string{x.ID(), x.Hash, x.DiskHash, x.ImageDigest}, "\x00"))
+	}
+	sort.Strings(lines)
+	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
+	return hex.EncodeToString(sum[:16])
+}
+
+// config is the spec as the project's, once vetted.
+func (s *apiServer) config(raw json.RawMessage, project string) (*config.Config, map[string]any, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var spec map[string]any
+	if err := dec.Decode(&spec); err != nil || spec == nil {
+		return nil, nil, invalidSpec("", "spec: not a JSON object", "")
+	}
+	if err := iapi.Vet(spec); err != nil {
+		return nil, nil, specInvalid(err)
+	}
+	data, err := iapi.TOML(spec, project)
+	if err != nil {
+		return nil, nil, invalidSpec("", err.Error(), "")
+	}
+	// No base directory: nothing the API allows names a file.
+	cfg, err := config.Parse(data, "/nonexistent")
+	if err != nil {
+		return nil, nil, specInvalid(err)
+	}
+	for name, v := range cfg.VMs {
+		if v.DiskImport != "" {
+			return nil, nil, invalidSpec("vm."+name, "vm."+name+".disk_import: ImportDisk is not served yet", "")
+		}
+	}
+	return cfg, spec, nil
+}
+
+type specParams struct {
+	Namespace        string          `json:"namespace"`
+	Spec             json.RawMessage `json:"spec"`
+	ExpectedRevision *string         `json:"expected_revision"`
+	AllowDataLoss    bool            `json:"allow_data_loss"`
+}
+
+// planned is the plan for a namespace's spec, checked against the policy and
+// the expected revision.
+func (s *apiServer) planned(ctx context.Context, p specParams) (project string, cfg *config.Config, actions []plan.Action, revision string, unchecked int, err error) {
+	project, _, err = s.project(p.Namespace)
+	if err != nil {
+		return
+	}
+	cfg, _, err = s.config(p.Spec, project)
+	if err != nil {
+		return
+	}
+	existing, err := discover(ctx, s.e, project)
+	if err != nil {
+		return
+	}
+	revision = apiRevision(existing)
+	if p.ExpectedRevision != nil && *p.ExpectedRevision != revision {
+		err = apiError("RevisionConflict", map[string]string{"current": revision})
+		return
+	}
+	var desired []resource.Resource
+	desired, unchecked = s.e.resolved(ctx, cfg, resource.KindVM)
+	if err = s.ceilings(ctx, project, desired); err != nil {
+		return
+	}
+	actions = plan.DiffReplacing(desired, existing, nil)
+	if check := s.e.vmspawnCheck(ctx, actions); check != nil {
+		for _, a := range actions {
+			if a.Desired != nil && a.Desired.VM != nil {
+				if cerr := check(a.Desired.VM); cerr != nil {
+					err = invalidSpec(a.ID(), cerr.Error(), hint.Of(cerr))
+					return
+				}
+			}
+		}
+	}
+	return
+}
+
+type apiUsage struct {
+	vms, cpus, networks int
+	memory, disk        uint64
+}
+
+func (u *apiUsage) add(r resource.Resource) {
+	switch {
+	case r.Kind == resource.KindNetwork:
+		u.networks++
+	case r.Kind == resource.KindVM && r.VM != nil:
+		u.vms++
+		u.cpus += r.VM.CPUs
+		u.memory += r.VM.Memory
+		u.disk += r.VM.Disk + r.VM.Data
+	}
+}
+
+// ceilings refuses a spec that, with the client's other namespaces as they
+// are, would take more than the policy allows.
+func (s *apiServer) ceilings(ctx context.Context, project string, desired []resource.Resource) error {
+	var u apiUsage
+	for _, r := range desired {
+		u.add(r)
+	}
+	_, records, err := s.apiProjects()
+	if err != nil {
+		return err
+	}
+	for other := range records {
+		if other == project {
+			continue
+		}
+		existing, err := discover(ctx, s.e, other)
+		if err != nil {
+			return err
+		}
+		for _, x := range existing {
+			r := resource.Resource{Kind: x.Kind}
+			if x.Kind == resource.KindVM {
+				r.VM = &resource.VM{}
+				_ = json.Unmarshal([]byte(x.Spec), r.VM)
+			}
+			u.add(r)
+		}
+	}
+	c := s.pol.Ceilings
+	for _, check := range []struct {
+		name             string
+		limit, requested uint64
+	}{
+		{"vms", uint64(c.VMs), uint64(u.vms)},    //nolint:gosec // validated positive
+		{"cpus", uint64(c.CPUs), uint64(u.cpus)}, //nolint:gosec // validated positive
+		{"memory", uint64(c.Memory), u.memory},
+		{"disk", uint64(c.Disk), u.disk},
+		{"networks", uint64(c.Networks), uint64(u.networks)}, //nolint:gosec // validated not negative
+	} {
+		if check.requested > check.limit {
+			return apiError("CeilingExceeded", map[string]any{"resource": check.name, "limit": check.limit, "requested": check.requested})
+		}
+	}
+	return nil
+}
+
+func toAPIActions(actions []plan.Action) []apiAction {
+	out := []apiAction{}
+	for _, a := range actions {
+		name := ""
+		if a.Desired != nil {
+			name = a.Desired.Name
+		} else if a.Existing != nil {
+			name = a.Existing.Name
+		}
+		changes := a.Changes
+		if changes == nil {
+			changes = []string{}
+		}
+		out = append(out, apiAction{a.ID(), kindWord(a.ID()), name, a.Op.String(), changes, a.Destructive()})
+	}
+	return out
+}
+
+func (s *apiServer) plan(ctx context.Context, c *varlink.Call) (any, error) {
+	var p specParams
+	if err := c.Decode(&p); err != nil {
+		return nil, err
+	}
+	_, _, actions, revision, unchecked, err := s.planned(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"actions": toAPIActions(actions), "revision": revision, "unchecked_images": unchecked}, nil
+}
+
+// resources is the namespace's project as it is on the host.
+func (s *apiServer) resources(ctx context.Context, ns string) (out []apiResource, revision string, complete bool, err error) {
+	project, rec, err := s.project(ns)
+	if err != nil || rec == nil {
+		return []apiResource{}, "", true, err
+	}
+	existing, err := discover(ctx, s.e, project)
+	if err != nil {
+		return nil, "", false, err
+	}
+	var spec map[string]map[string]json.RawMessage
+	_ = json.Unmarshal(rec.Spec, &spec)
+	cfg := &config.Config{Project: project}
+	if c, _, err := s.config(rec.Spec, project); err == nil {
+		cfg = c
+	}
+	complete = len(plan.DiffReplacing(resource.FromConfig(cfg), existing, nil)) == 0
+	rows := s.e.statusRows(ctx, cfg)
+	out = []apiResource{}
+	for _, x := range existing {
+		info := s.e.inspectOne(cfg, x, rows)
+		r := apiResource{
+			ID: info.ID, Kind: kindWord(info.ID), Name: info.Name, Unit: info.Unit, Machine: info.Machine,
+			State: info.State, Restarts: info.Restarts, Address: info.Address, MAC: info.MAC,
+			Subnet: info.Subnet, Bridge: info.Bridge, Notes: info.Notes, StartsAtBoot: info.StartsAtBoot,
+			Edited: info.Edited, ImageDigest: info.ImageDigest, Cards: info.Cards, Spec: json.RawMessage("{}"),
+		}
+		if r.Cards == nil {
+			r.Cards = []inspectCard{}
+		}
+		if own, ok := spec[r.Kind][r.Name]; ok {
+			r.Spec = own
+		}
+		out = append(out, r)
+	}
+	slices.SortFunc(out, func(a, b apiResource) int { return strings.Compare(a.ID, b.ID) })
+	return out, apiRevision(existing), complete, nil
+}
+
+func (s *apiServer) list(ctx context.Context, c *varlink.Call) (any, error) {
+	var p struct {
+		Namespace string `json:"namespace"`
+	}
+	if err := c.Decode(&p); err != nil {
+		return nil, err
+	}
+	out, revision, complete, err := s.resources(ctx, p.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"resources": out, "revision": revision, "complete": complete}, nil
+}
+
+func (s *apiServer) get(ctx context.Context, c *varlink.Call) (any, error) {
+	var p struct {
+		Namespace string `json:"namespace"`
+		ID        string `json:"id"`
+	}
+	if err := c.Decode(&p); err != nil {
+		return nil, err
+	}
+	out, _, _, err := s.resources(ctx, p.Namespace)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range out {
+		if r.ID == p.ID {
+			return map[string]any{"resource": r}, nil
+		}
+	}
+	return nil, apiError("NotFound", map[string]string{"id": p.ID})
+}
+
+const apiSocketUnit = `[Unit]
+Description=spawnah's local API
+
+[Socket]
+ListenStream=` + apiSocket + `
+SocketMode=0666
+Accept=yes
+MaxConnections=64
+
+[Install]
+WantedBy=sockets.target
+`
+
+const apiServiceUnit = `[Unit]
+Description=spawnah's local API, for one caller
+
+[Service]
+ExecStart=%s internal api
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+`
+
+// cmdAPI turns the local API on or off.
+func cmdAPI(e env, args []string) int {
+	apiUsageText := "usage: spawnah api enable|disable"
+	if len(args) != 1 || (args[0] != "enable" && args[0] != "disable") {
+		return e.fail(hint.New("api takes enable or disable", "%s", apiUsageText))
+	}
+	if !e.root {
+		return e.fail(hint.New("api must be run as root", "run it with sudo"))
+	}
+	ctx := context.Background()
+	socket := filepath.Join(e.unitDir, apiUnit+".socket")
+	service := filepath.Join(e.unitDir, apiUnit+"@.service")
+	if args[0] == "disable" {
+		_ = e.systemd.Stop(ctx, apiUnit+".socket")
+		_ = e.systemd.Disable(ctx, apiUnit+".socket")
+		for _, f := range []string{socket, service} {
+			if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return e.fail(err)
+			}
+		}
+		if err := e.systemd.DaemonReload(ctx); err != nil {
+			return e.fail(err)
+		}
+		fmt.Fprintln(e.stdout, "The API is off.")
+		return exitOK
+	}
+	if e.checkBin != nil {
+		if err := e.checkBin(e.bin); err != nil {
+			return e.fail(err)
+		}
+	}
+	for path, content := range map[string]string{socket: apiSocketUnit, service: fmt.Sprintf(apiServiceUnit, e.bin)} {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil { //nolint:gosec // a unit file, read by systemd
+			return e.fail(err)
+		}
+	}
+	if err := e.systemd.DaemonReload(ctx); err != nil {
+		return e.fail(err)
+	}
+	if err := e.systemd.Enable(ctx, apiUnit+".socket"); err != nil {
+		return e.fail(err)
+	}
+	if err := e.systemd.Start(ctx, apiUnit+".socket"); err != nil {
+		return e.fail(err)
+	}
+	fmt.Fprintf(e.stdout, "The API listens on %s. Each client needs a policy in %s.\n", apiSocket, iapi.PolicyDir)
+	return exitOK
+}

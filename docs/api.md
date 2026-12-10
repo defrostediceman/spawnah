@@ -1,7 +1,9 @@
 # Local API
 
-**Planned, not built.** The interface is fixed first, so that a client can be
-written against it: [`api/io.spawnah.Project.varlink`](../api/io.spawnah.Project.varlink).
+**Partly built:** `GetInfo`, `Plan`, `List` and `Get`. The rest of
+[`api/io.spawnah.Project.varlink`](../api/io.spawnah.Project.varlink) is
+fixed, so a client can be written against it, and comes next; `GetInfo`'s
+`capabilities` say what a host serves.
 
 The API lets a local program that is not root plan and apply whole projects,
 and run the commands spawnah has, within limits set by root. It takes a
@@ -11,41 +13,59 @@ spec, not a second way to change resources.
 ## Socket
 
 - Varlink, systemd's IPC, on `/run/spawnah/io.spawnah.Project`.
-- Socket-activated: the service runs while a caller is connected, and keeps
-  nothing between calls.
+- Socket-activated: one service runs for each connection, while it lasts.
+  `spawnah api enable` installs and starts the socket; `spawnah api disable`
+  removes it.
 - Callers are identified by `SO_PEERCRED`. A caller with no policy file is
   refused.
 
 ## Policy
 
-One file per client, owned by root, gives:
+One file per client in `/etc/spawnah/api/`, such as `lab.toml`:
 
-| Setting | What |
-|---|---|
-| uid, gid | Who the client is |
-| Namespace prefix | The namespaces it may use. The service derives a project name from each, and acts only on that project |
-| Import directory | Where `ImportDisk` may read from |
-| Ceilings | Most VMs, memory, processors, disk and networks across its namespaces |
+```toml
+uid            = 1001         # who the client is
+namespaces     = "lab-"       # the namespaces it may use start with this
+project_prefix = "lb"         # its projects are named lb0, lb1, ...
+import_dir     = "/srv/lab/imports"
 
-The ceilings protect the host. A client keeps its own quotas for its own
-users.
+[ceilings]                    # across all of its namespaces
+vms      = 40
+cpus     = 64
+memory   = "128G"
+disk     = "2T"               # disks and data disks
+networks = 32
+```
+
+- The files and the directory must be root's, and writable by nobody else.
+- Each namespace gets a project of its own, named by `project_prefix` and a
+  number. `project_prefix` is 1 to 4 letters and may not overlap another
+  client's. Keep the prefix and VM names short: a VM with a network card
+  needs project and VM name together within 11 characters.
+- The ceilings protect the host. A client keeps its own quotas for its own
+  users.
 
 ## What is refused
 
-A spec sent through the API may not use:
-- credential commands or credential files;
-- binds;
-- host bridges or host network cards;
-- `disk_from`, or any other host path.
+A spec sent through the API has only networks and VMs, and only keys that
+name no host path and run nothing on the host. Refused:
+- containers, `project` and `auth_file`;
+- credentials, credential commands, secrets and files;
+- host bridges, `bridge` or a card's;
+- `disk_from` and `secure_boot_vars`;
+- an SSH key given as a file, not written out;
+- an image that is not a registry's, named in full, such as
+  `oci-archive:` or `localhost/`.
 
 A VM's disk comes from an image or from `disk_import`, which must name a
 digest this same client imported. The first version does not limit which
-image registries a client may use.
+registries a client may use.
 
 ## Revisions
 
-There is no state file, so a revision describes what is on the host: a hash
-of the spec each of the project's units records.
+A revision describes what is on the host: a hash of the spec each of the
+project's units records. Beside the project, the service keeps the namespace
+it is for and the spec last applied, for `List` and `Get`.
 
 - A namespace with nothing in it has the revision `""`. Call `Plan` or `List`
   first; the first `Apply` passes `""`.
@@ -55,7 +75,8 @@ of the spec each of the project's units records.
 - `Apply` returns the revision afterwards, also when some resources failed.
   Then `complete` is false and `errors` names them. Retry with the returned
   revision.
-- If the reply was lost, `List` returns the revision and `complete`.
+- If the reply was lost, `List` returns the revision and `complete`, which
+  is false while the host differs from the spec last applied.
 - A caller that disconnects, or sends nothing, never means "delete".
 - `Apply`, `Reset` or `Destroy` that would lose data without
   `allow_data_loss` is `DataLossRefused`, naming the resources.

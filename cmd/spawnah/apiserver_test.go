@@ -1,0 +1,284 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	iapi "github.com/defrostediceman/spawnah/internal/api"
+	"github.com/defrostediceman/spawnah/internal/config"
+	"github.com/defrostediceman/spawnah/internal/resource"
+	"github.com/defrostediceman/spawnah/internal/unit"
+)
+
+const testPolicy = `uid = 1000
+namespaces = "lab-"
+project_prefix = "lb"
+
+[ceilings]
+vms = 2
+cpus = 8
+memory = "8G"
+disk = "100G"
+networks = 2
+`
+
+type rw struct {
+	in  io.Reader
+	out bytes.Buffer
+}
+
+func (p *rw) Read(b []byte) (int, error)  { return p.in.Read(b) }
+func (p *rw) Write(b []byte) (int, error) { return p.out.Write(b) }
+
+func apiFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := newFixture(t)
+	f.env.policyDir = filepath.Join(f.dir, "policies")
+	f.env.policyOwner = uint32(os.Getuid()) //nolint:gosec // a uid fits
+	if err := os.Mkdir(f.env.policyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.env.policyDir, "lab.toml"), []byte(testPolicy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.env.digest = nil
+	return f
+}
+
+// call sends one call as uid and returns its reply.
+func (f *fixture) call(uid uint32, method string, params any) map[string]any {
+	f.t.Helper()
+	data, err := json.Marshal(map[string]any{"method": "io.spawnah.Project." + method, "parameters": params})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	p := &rw{in: bytes.NewReader(append(data, 0))}
+	if err := f.env.apiService(f.env.apiServerFor(uid)).Serve(context.Background(), p); err != nil {
+		f.t.Fatalf("%s: %v", method, err)
+	}
+	var reply map[string]any
+	if err := json.Unmarshal(bytes.TrimSuffix(p.out.Bytes(), []byte{0}), &reply); err != nil {
+		f.t.Fatalf("%s: %v: %q", method, err, p.out.String())
+	}
+	return reply
+}
+
+func errorOf(reply map[string]any) string {
+	name, _ := reply["error"].(string)
+	return strings.TrimPrefix(name, "io.spawnah.Project.")
+}
+
+func param(reply map[string]any, key string) any {
+	p, _ := reply["parameters"].(map[string]any)
+	return p[key]
+}
+
+const apiSpec = `{"network": {"seg": {"mode": "switch"}, "lan": {"mode": "nat", "subnet": "10.77.0.0/24"}},
+	"vm": {"r1": {"image": "quay.io/fedora/fedora-bootc:45", "cpus": 2, "memory": "2G",
+		"cards": [{"network": "lan", "ip": "10.77.0.10"}, {"network": "seg", "mac": "52:54:00:00:00:01"}]}}}`
+
+func TestAPIPlan(t *testing.T) {
+	f := apiFixture(t)
+	spec := json.RawMessage(apiSpec)
+
+	r := f.call(1000, "Plan", map[string]any{"namespace": "lab-a", "spec": spec})
+	if errorOf(r) != "" || param(r, "revision") != "" || len(param(r, "actions").([]any)) != 3 {
+		t.Fatalf("plan: %v", r)
+	}
+	first := param(r, "actions").([]any)[0].(map[string]any)
+	if first["op"] != "create" || first["kind"] != "network" || first["changes"] == nil {
+		t.Errorf("action %v", first)
+	}
+
+	if r := f.call(1001, "Plan", map[string]any{"namespace": "lab-a", "spec": spec}); errorOf(r) != "PolicyDenied" ||
+		!strings.Contains(param(r, "reason").(string), "uid 1001 has no policy") {
+		t.Errorf("no policy: %v", r)
+	}
+	if r := f.call(1000, "Plan", map[string]any{"namespace": "other", "spec": spec}); errorOf(r) != "PolicyDenied" {
+		t.Errorf("namespace: %v", r)
+	}
+	if r := f.call(1000, "Plan", map[string]any{"namespace": "lab-a", "spec": spec, "expected_revision": "x"}); errorOf(r) != "RevisionConflict" || param(r, "current") != "" {
+		t.Errorf("revision: %v", r)
+	}
+	if r := f.call(1000, "Plan", map[string]any{"namespace": "lab-a", "spec": spec, "bogus": 1}); r["error"] != "org.varlink.service.InvalidParameter" {
+		t.Errorf("unknown parameter: %v", r)
+	}
+
+	for _, c := range []struct{ spec, id, says string }{
+		{`{"vm": {"r1": {"disk_from": "/etc/shadow"}}}`, "vm.r1", "vm.r1.disk_from: not allowed"},
+		{`{"vm": {"r1": {"image": "x", "cards": [{"bridge": "br0"}]}}}`, "vm.r1", "vm.r1.cards[0].bridge: not allowed"},
+		{`{"vm": {"r1": {"image": "quay.io/a/b:1", "inject": {"credentials": {"a": "/etc/shadow"}}}}}`, "vm.r1", "inject.credentials: not allowed"},
+		{`{"vm": {"r1": {"image": "oci-archive:/root/x.tar"}}}`, "vm.r1", "not an image in a registry"},
+		{`{"vm": {"r1": {"image": "localhost/secret:1"}}}`, "vm.r1", "not an image in a registry"},
+		{`{"vm": {"r1": {"image": "quay.io/a/b:1", "inject": {"root_ssh_keys": ["/root/.ssh/id.pub"]}}}}`, "vm.r1", "the key itself"},
+		{`{"container": {"c": {}}}`, "", "container: not allowed"},
+		{`{"project": "other"}`, "", "project: not allowed"},
+		{`{"vm": {"r1": {"image": "quay.io/a/b:1", "cpus": "two"}}}`, "", "cpus"},
+		{`{"vm": {"r1": {"image": "quay.io/a/b:1", "networks": ["nope"]}}}`, "vm.r1", "nope"},
+		{`[1]`, "", "not a JSON object"},
+	} {
+		r := f.call(1000, "Plan", map[string]any{"namespace": "lab-a", "spec": json.RawMessage(c.spec)})
+		msg, _ := param(r, "message").(string)
+		id, _ := param(r, "id").(string)
+		if errorOf(r) != "InvalidSpec" || id != c.id || !strings.Contains(msg, c.says) {
+			t.Errorf("%s: %v", c.spec, r)
+		}
+	}
+
+	big := `{"vm": {"a": {"image": "quay.io/a/b:1", "memory": "6G"}, "b": {"image": "quay.io/a/b:1", "memory": "6G"}}}`
+	if r := f.call(1000, "Plan", map[string]any{"namespace": "lab-a", "spec": json.RawMessage(big)}); errorOf(r) != "CeilingExceeded" ||
+		param(r, "resource") != "memory" || param(r, "requested") != float64(12<<30) || param(r, "limit") != float64(8<<30) {
+		t.Errorf("ceiling: %v", r)
+	}
+}
+
+// applied makes the host look as an Apply of spec to namespace would leave it.
+func (f *fixture) applied(project, namespace, spec string) {
+	f.t.Helper()
+	var m map[string]any
+	dec := json.NewDecoder(strings.NewReader(spec))
+	dec.UseNumber()
+	if err := dec.Decode(&m); err != nil {
+		f.t.Fatal(err)
+	}
+	data, err := iapi.TOML(m, project)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	c, err := config.Parse(data, "/nonexistent")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	for _, r := range resource.FromConfig(c) {
+		file := unit.Render(r, unit.Options{Bin: "/usr/local/bin/spawnah", UnitDir: f.env.unitDir})
+		if err := os.WriteFile(file.Path, []byte(file.Content), 0o644); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	dir := filepath.Join(f.env.dataRoot, resource.ProjectDir(project))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+	rec, _ := json.Marshal(apiRecord{Client: "lab", Namespace: namespace, Spec: json.RawMessage(spec)})
+	if err := os.WriteFile(filepath.Join(dir, apiRecordFile), rec, 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func TestAPIList(t *testing.T) {
+	f := apiFixture(t)
+	if r := f.call(1000, "List", map[string]any{"namespace": "lab-a"}); errorOf(r) != "" || param(r, "revision") != "" ||
+		param(r, "complete") != true || len(param(r, "resources").([]any)) != 0 {
+		t.Fatalf("empty: %v", r)
+	}
+	f.applied("lb0", "lab-a", apiSpec)
+
+	r := f.call(1000, "List", map[string]any{"namespace": "lab-a"})
+	rev, _ := param(r, "revision").(string)
+	res, _ := param(r, "resources").([]any)
+	if errorOf(r) != "" || rev == "" || param(r, "complete") != true || len(res) != 3 {
+		t.Fatalf("list: %v", r)
+	}
+	vm := res[2].(map[string]any)
+	cards, _ := vm["cards"].([]any)
+	if vm["id"] != "vm.r1" || vm["kind"] != "vm" || vm["machine"] != "lb0-r1" || len(cards) != 2 ||
+		vm["spec"].(map[string]any)["cpus"] != float64(2) {
+		t.Errorf("vm %v", vm)
+	}
+	for _, k := range []string{"unit_file", "disk", "base", "root", "project"} {
+		if _, ok := vm[k]; ok {
+			t.Errorf("%s given", k)
+		}
+	}
+
+	// The same spec plans nothing, at the same revision; another namespace
+	// gets another project.
+	p := f.call(1000, "Plan", map[string]any{"namespace": "lab-a", "spec": json.RawMessage(apiSpec), "expected_revision": rev})
+	if errorOf(p) != "" || param(p, "revision") != rev || len(param(p, "actions").([]any)) != 0 {
+		t.Errorf("plan again: %v", p)
+	}
+	if g := f.call(1000, "Get", map[string]any{"namespace": "lab-a", "id": "network.seg"}); errorOf(g) != "" ||
+		param(g, "resource").(map[string]any)["bridge"] == "" {
+		t.Errorf("get: %v", g)
+	}
+	if g := f.call(1000, "Get", map[string]any{"namespace": "lab-a", "id": "vm.nope"}); errorOf(g) != "NotFound" {
+		t.Errorf("get missing: %v", g)
+	}
+	// The other namespace counts against the ceilings: two VMs at most.
+	two := `{"vm": {"a": {"image": "quay.io/a/b:1"}, "b": {"image": "quay.io/a/b:1"}}}`
+	if r := f.call(1000, "Plan", map[string]any{"namespace": "lab-b", "spec": json.RawMessage(two)}); errorOf(r) != "CeilingExceeded" || param(r, "resource") != "vms" {
+		t.Errorf("ceiling across namespaces: %v", r)
+	}
+
+	// A spec half applied is not complete.
+	f.applied("lb0", "lab-a", `{"network": {"seg": {"mode": "switch"}}}`)
+	rec, _ := json.Marshal(apiRecord{Client: "lab", Namespace: "lab-a", Spec: json.RawMessage(apiSpec)})
+	if err := os.WriteFile(filepath.Join(f.env.dataRoot, resource.ProjectDir("lb0"), apiRecordFile), rec, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(f.env.unitDir, "spawnah-lb0-vm-r1.service")); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.call(1000, "List", map[string]any{"namespace": "lab-a"}); param(r, "complete") != false || param(r, "revision") == rev {
+		t.Errorf("half: %v", r)
+	}
+}
+
+func TestAPIPolicies(t *testing.T) {
+	dir := t.TempDir()
+	owner := uint32(os.Getuid()) //nolint:gosec // a uid fits
+	write := func(name, content string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("a.toml", testPolicy)
+	if _, err := iapi.LoadPolicies(dir, owner+1); err == nil {
+		t.Error("another's policies read")
+	}
+	write("b.toml", strings.Replace(testPolicy, `"lb"`, `"l"`, 1))
+	if _, err := iapi.LoadPolicies(dir, owner); err == nil || !strings.Contains(err.Error(), "uid 1000 has a policy already") {
+		t.Errorf("same uid: %v", err)
+	}
+	write("b.toml", strings.Replace(strings.Replace(testPolicy, `"lb"`, `"l"`, 1), "1000", "1001", 1))
+	if _, err := iapi.LoadPolicies(dir, owner); err == nil || !strings.Contains(err.Error(), "overlaps") {
+		t.Errorf("overlap: %v", err)
+	}
+	write("b.toml", "uid = 1001\nproject_prefix = \"x\"\n")
+	if _, err := iapi.LoadPolicies(dir, owner); err == nil || !strings.Contains(err.Error(), "ceilings") {
+		t.Errorf("no ceilings: %v", err)
+	}
+	if err := os.Chmod(filepath.Join(dir, "a.toml"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := iapi.LoadPolicies(dir, owner); err == nil || !strings.Contains(err.Error(), "writable by nobody else") {
+		t.Errorf("writable: %v", err)
+	}
+}
+
+func TestAPIEnable(t *testing.T) {
+	f := newFixture(t)
+	f.env.root = true
+	if code := run(f.env, []string{"api", "enable"}); code != exitOK {
+		t.Fatalf("enable: %s", f.out)
+	}
+	data, err := os.ReadFile(filepath.Join(f.env.unitDir, "spawnah-api@.service"))
+	if err != nil || !strings.Contains(string(data), "ExecStart=/usr/local/bin/spawnah internal api") {
+		t.Errorf("%v\n%s", err, data)
+	}
+	if code := run(f.env, []string{"api", "disable"}); code != exitOK {
+		t.Fatalf("disable: %s", f.out)
+	}
+	if _, err := os.Stat(filepath.Join(f.env.unitDir, "spawnah-api.socket")); !os.IsNotExist(err) {
+		t.Errorf("socket unit left: %v", err)
+	}
+}
