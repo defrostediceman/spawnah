@@ -72,6 +72,8 @@ type Applier struct {
 	// takes every option the VM's unit would pass.
 	VMSpawn func(*resource.VM) error
 	Logf    func(format string, args ...any)
+	// Failed, if set, is told of each action that fails, by its ID.
+	Failed func(id string, err error)
 }
 
 func (a *Applier) path(p string) string { return filepath.Join(a.Root, p) }
@@ -144,6 +146,9 @@ func (a *Applier) Apply(ctx context.Context, actions []plan.Action) error {
 		err := a.one(ctx, act)
 		if err == nil {
 			continue
+		}
+		if a.Failed != nil {
+			a.Failed(act.ID(), err)
 		}
 		err = fmt.Errorf("%s: %w", act.ID(), err)
 		if first == nil {

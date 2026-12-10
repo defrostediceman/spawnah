@@ -90,6 +90,7 @@ func newFixture(t *testing.T) *fixture {
 		env: env{
 			stdin: strings.NewReader(""), stdout: out, stderr: out,
 			unitDir: filepath.Join(dir, "system"), dataRoot: filepath.Join(dir, "root"), systemd: &fakeState{}, bin: "/usr/local/bin/spawnah",
+			netDown: func(string) error { return nil },
 		},
 	}
 	if err := os.MkdirAll(f.env.unitDir, 0o755); err != nil {

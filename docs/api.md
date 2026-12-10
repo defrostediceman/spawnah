@@ -1,7 +1,7 @@
 # Local API
 
-**Partly built:** `GetInfo`, `Plan`, `List` and `Get`; the rest answer
-`MethodNotImplemented` for now. All of
+**Partly built:** all but `Watch`, `AttachConsole` and `ImportDisk`, which
+answer `MethodNotImplemented` for now. All of
 [`api/io.spawnah.Project.varlink`](../api/io.spawnah.Project.varlink) is
 fixed, so a client can be written against it. `GetInfo`'s `capabilities` say
 what a host serves.
@@ -83,7 +83,8 @@ applied, for `List` and `Get`.
 - A namespace with nothing in it has the revision `""`. Call `Plan` or `List`
   first; the first `Apply` passes `""`.
 - `Plan` checks `expected_revision` when given, and `Apply` always, against
-  the host's revision now, under the project's lock. A mismatch is
+  the host's revision now; `Apply` under a lock, so a client's changes are
+  made one at a time, a second waiting for the first. A mismatch is
   `RevisionConflict`, with the current revision.
 - `Apply` returns the revision afterwards, also when some resources failed.
   Then `complete` is false and `errors` names them. Retry with the returned
@@ -91,6 +92,8 @@ applied, for `List` and `Get`.
 - If the reply was lost, `List` returns the revision and `complete`, which
   is false while the host differs from the spec last applied.
 - A caller that disconnects, or sends nothing, never means "delete".
+- `Apply` of a spec with nothing in it, to a namespace with something in it,
+  is `InvalidSpec`: `Destroy` is for that, and forgets the namespace.
 - `Apply`, `Reset` or `Destroy` that would lose data without
   `allow_data_loss` is `DataLossRefused`, naming the resources.
 - `List` is not paged: the policy's ceilings bound its size.

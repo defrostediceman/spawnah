@@ -134,7 +134,7 @@ const (
 )
 
 // apiLater are the interface's methods this build does not serve yet.
-var apiLater = []string{"Apply", "Start", "Stop", "Restart", "Reset", "Destroy", "Watch", "AttachConsole", "ImportDisk"}
+var apiLater = []string{"Watch", "AttachConsole", "ImportDisk"}
 
 func (e env) apiService(s *apiServer) *varlink.Service {
 	m := func(f func(context.Context, *varlink.Call) (any, error)) varlink.Method {
@@ -158,9 +158,15 @@ func (e env) apiService(s *apiServer) *varlink.Service {
 		"GetInfo": func(context.Context, *varlink.Call) (any, error) {
 			return map[string]any{"api_version": apiVersion, "capabilities": apiCapabilities}, nil
 		},
-		"Plan": m(s.plan),
-		"List": m(s.list),
-		"Get":  m(s.get),
+		"Plan":    m(s.plan),
+		"List":    m(s.list),
+		"Get":     m(s.get),
+		"Apply":   m(s.apply),
+		"Start":   m(s.startStop("start")),
+		"Stop":    m(s.startStop("stop")),
+		"Restart": m(s.startStop("restart")),
+		"Reset":   m(s.reset),
+		"Destroy": m(s.destroy),
 	}
 	for _, name := range apiLater {
 		methods[name] = m(func(_ context.Context, c *varlink.Call) (any, error) {

@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -143,8 +144,8 @@ func TestAPIPlan(t *testing.T) {
 	if r := f.call(1000, "Plan", map[string]any{"namespace": "lab-a", "spec": json.RawMessage(wrap)}); errorOf(r) != "CeilingExceeded" || param(r, "resource") != "memory" {
 		t.Errorf("wrapped memory: %v", r)
 	}
-	if r := f.call(1000, "Apply", map[string]any{"namespace": "lab-a"}); r["error"] != "org.varlink.service.MethodNotImplemented" {
-		t.Errorf("apply: %v", r)
+	if r := f.call(1000, "Watch", map[string]any{"namespace": "lab-a"}); r["error"] != "org.varlink.service.MethodNotImplemented" {
+		t.Errorf("watch: %v", r)
 	}
 	if r := f.call(1000, "Plan", map[string]any{"namespace": "lab-a", "spec": spec, "allow_data_loss": true}); r["error"] != "org.varlink.service.InvalidParameter" {
 		t.Errorf("plan's allow_data_loss: %v", r)
@@ -305,5 +306,91 @@ func TestAPIEnable(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.env.unitDir, "spawnah-api.socket")); !os.IsNotExist(err) {
 		t.Errorf("socket unit left: %v", err)
+	}
+}
+
+func TestAPIApply(t *testing.T) {
+	f := apiFixture(t)
+	f.env.root = true
+	f.env.lockDir = filepath.Join(f.dir, "locks")
+	nets := json.RawMessage(`{"network": {"left": {"mode": "switch"}, "right": {"mode": "switch"}}}`)
+
+	if r := f.call(1000, "Apply", map[string]any{"namespace": "lab-a", "spec": nets}); r["error"] != "org.varlink.service.InvalidParameter" {
+		t.Fatalf("no revision: %v", r)
+	}
+	if r := f.call(1000, "Apply", map[string]any{"namespace": "lab-a", "spec": nets, "expected_revision": "x"}); errorOf(r) != "RevisionConflict" {
+		t.Fatalf("stale revision: %v", r)
+	}
+	r := f.call(1000, "Apply", map[string]any{"namespace": "lab-a", "spec": nets, "expected_revision": ""})
+	rev, _ := param(r, "revision").(string)
+	if errorOf(r) != "" || param(r, "complete") != true || rev == "" || len(param(r, "actions").([]any)) != 2 || len(param(r, "errors").([]any)) != 0 {
+		t.Fatalf("apply: %v", r)
+	}
+	if _, err := os.Stat(filepath.Join(f.env.unitDir, "spawnah-lb0-net-left.service")); err != nil {
+		t.Errorf("unit: %v", err)
+	}
+	if l := f.call(1000, "List", map[string]any{"namespace": "lab-a"}); param(l, "revision") != rev || param(l, "complete") != true {
+		t.Errorf("list: %v", l)
+	}
+	// The same again changes nothing; a retry with the old revision is a
+	// conflict.
+	if r := f.call(1000, "Apply", map[string]any{"namespace": "lab-a", "spec": nets, "expected_revision": rev}); param(r, "revision") != rev || len(param(r, "actions").([]any)) != 0 {
+		t.Errorf("again: %v", r)
+	}
+	if r := f.call(1000, "Apply", map[string]any{"namespace": "lab-a", "spec": nets, "expected_revision": ""}); errorOf(r) != "RevisionConflict" || param(r, "current") != rev {
+		t.Errorf("old revision: %v", r)
+	}
+	if r := f.call(1000, "Apply", map[string]any{"namespace": "lab-a", "spec": json.RawMessage(`{}`), "expected_revision": rev}); errorOf(r) != "InvalidSpec" {
+		t.Errorf("empty: %v", r)
+	}
+	one := json.RawMessage(`{"network": {"left": {"mode": "switch"}}}`)
+	r = f.call(1000, "Apply", map[string]any{"namespace": "lab-a", "spec": one, "expected_revision": rev})
+	if errorOf(r) != "" || param(r, "revision") == rev || param(r, "complete") != true {
+		t.Errorf("shrink: %v", r)
+	}
+	if _, err := os.Stat(filepath.Join(f.env.unitDir, "spawnah-lb0-net-right.service")); !os.IsNotExist(err) {
+		t.Errorf("right left behind: %v", err)
+	}
+
+	r = f.call(1000, "Destroy", map[string]any{"namespace": "lab-a"})
+	if errorOf(r) != "" || param(r, "complete") != true {
+		t.Errorf("destroy: %v", r)
+	}
+	if _, err := os.Stat(filepath.Join(f.env.dataRoot, resource.ProjectDir("lb0"))); !os.IsNotExist(err) {
+		t.Errorf("project left: %v", err)
+	}
+	if l := f.call(1000, "List", map[string]any{"namespace": "lab-a"}); param(l, "revision") != "" {
+		t.Errorf("after destroy: %v", l)
+	}
+}
+
+func TestAPILifecycle(t *testing.T) {
+	f := apiFixture(t)
+	f.env.root = true
+	f.applied("lb0", "lab-a", apiSpec)
+	sd := f.env.systemd.(*fakeState)
+
+	if r := f.call(1000, "Destroy", map[string]any{"namespace": "lab-a"}); errorOf(r) != "DataLossRefused" || len(param(r, "ids").([]any)) != 1 {
+		t.Errorf("destroy: %v", r)
+	}
+	if r := f.call(1000, "Reset", map[string]any{"namespace": "lab-a", "name": "r1"}); errorOf(r) != "DataLossRefused" {
+		t.Errorf("reset: %v", r)
+	}
+	if r := f.call(1000, "Reset", map[string]any{"namespace": "lab-a", "name": "nope", "allow_data_loss": true}); errorOf(r) != "NotFound" {
+		t.Errorf("reset missing: %v", r)
+	}
+	if r := f.call(1000, "Start", map[string]any{"namespace": "lab-a", "names": []string{}}); errorOf(r) != "InvalidSpec" {
+		t.Errorf("start none: %v", r)
+	}
+	if r := f.call(1000, "Start", map[string]any{"namespace": "lab-a", "names": []string{"nope"}}); errorOf(r) != "NotFound" {
+		t.Errorf("start missing: %v", r)
+	}
+	if r := f.call(1000, "Start", map[string]any{"namespace": "lab-b", "names": []string{"r1"}}); errorOf(r) != "NotFound" {
+		t.Errorf("start in another namespace: %v", r)
+	}
+	sd.calls = nil
+	if r := f.call(1000, "Stop", map[string]any{"namespace": "lab-a", "names": []string{"r1"}}); errorOf(r) != "" || len(param(r, "errors").([]any)) != 0 ||
+		!slices.Contains(sd.calls, "stop spawnah-lb0-vm-r1.service") {
+		t.Errorf("stop: %v %v", r, sd.calls)
 	}
 }
