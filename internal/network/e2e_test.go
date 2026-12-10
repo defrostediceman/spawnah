@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -33,7 +34,7 @@ func TestE2ENetwork(t *testing.T) {
 	)
 	subnet := netip.MustParsePrefix("10.213.77.0/24")
 
-	_ = Down(bridge) // leftovers of a run that died
+	_ = Down(bridge, "") // leftovers of a run that died
 	if l, err := netlink.LinkByName(port); err == nil {
 		_ = netlink.LinkDel(l)
 	}
@@ -304,16 +305,16 @@ func TestE2EModeChangeOnAnAdoptedBridge(t *testing.T) {
 		t.Fatal("needs root")
 	}
 	const b = "sp-e2emode"
-	_ = Down(b)
-	t.Cleanup(func() { _ = Down(b) })
+	_ = Down(b, "")
+	t.Cleanup(func() { _ = Down(b, "") })
 	arp := func() string {
 		v, _ := os.ReadFile("/proc/sys/net/ipv4/conf/" + b + "/arp_ignore")
 		return string(v)
 	}
-	if err := ensureBridge(b, netip.Prefix{}); err != nil || arp() != "8\n" {
+	if err := ensureBridge(b, "", netip.Prefix{}); err != nil || arp() != "8\n" {
 		t.Fatalf("switch: %v, arp_ignore %q", err, arp())
 	}
-	if err := ensureBridge(b, netip.MustParsePrefix("10.213.78.1/24")); err != nil || arp() != "0\n" {
+	if err := ensureBridge(b, "", netip.MustParsePrefix("10.213.78.1/24")); err != nil || arp() != "0\n" {
 		t.Fatalf("nat after a switch: %v, arp_ignore %q", err, arp())
 	}
 	if err := applyGuard(b, nil, false); err != nil {
@@ -361,7 +362,7 @@ func TestE2ESwitch(t *testing.T) {
 	defer cancel()
 	done := make(chan error, len(bridges))
 	for _, b := range bridges {
-		_ = Down(b)
+		_ = Down(b, "")
 		go func() { done <- Run(ctx, Config{Bridge: b, Mode: Switch}) }()
 	}
 	deadline := time.Now().Add(10 * time.Second)
@@ -412,4 +413,53 @@ func hasTable(t *testing.T, name string) bool {
 		}
 	}
 	return false
+}
+
+// A bridge is labelled its network's. One labelled another's is refused, and
+// left alone by Down; one with no label, an older spawnah's, is taken.
+func TestE2EBridgeOwner(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Fatal("needs root")
+	}
+	const b = "sp-e2eowner"
+	_ = Down(b, "")
+	t.Cleanup(func() { _ = Down(b, "") })
+	if err := ensureBridge(b, "spawnah:victim/lan", netip.Prefix{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := BridgeOwner(b); err != nil || got != "spawnah:victim/lan" {
+		t.Fatalf("label %q %v", got, err)
+	}
+	if err := ensureBridge(b, "spawnah:victim/lan", netip.Prefix{}); err != nil {
+		t.Errorf("its own again: %v", err)
+	}
+	if err := ensureBridge(b, "spawnah:other/clash", netip.Prefix{}); err == nil || !strings.Contains(err.Error(), "clash") {
+		t.Errorf("another's: %v", err)
+	}
+	if err := Down(b, "spawnah:other/clash"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := netlink.LinkByName(b); err != nil {
+		t.Fatalf("Down took another's bridge: %v", err)
+	}
+	// An older spawnah's bridge has no label.
+	l, err := netlink.LinkByName(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := netlink.LinkSetAlias(l, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureBridge(b, "spawnah:victim/lan", netip.Prefix{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := BridgeOwner(b); got != "spawnah:victim/lan" {
+		t.Errorf("unlabelled bridge not labelled: %q", got)
+	}
+	if err := Down(b, "spawnah:victim/lan"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := netlink.LinkByName(b); !isNotFound(err) {
+		t.Errorf("its own Down left the bridge: %v", err)
+	}
 }

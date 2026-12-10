@@ -91,7 +91,7 @@ func newFixture(t *testing.T) *fixture {
 			f.converts = append(f.converts, src)
 			return os.WriteFile(dst, []byte("copied disk"), 0o644)
 		},
-		NetDown: func(bridge string) error { f.downs = append(f.downs, bridge); return nil },
+		NetDown: func(bridge, _ string) error { f.downs = append(f.downs, bridge); return nil },
 		IsBridge: func(name string) error {
 			if name != "br0" {
 				return errors.New("the host has no interface " + name)
@@ -1411,5 +1411,50 @@ func TestVMSpawnRefusesOnlyThatVM(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.root, resource.VMDir("lab", "eph"))); !errors.Is(err, os.ErrNotExist) {
 		t.Error("vm.eph's directory was made")
+	}
+}
+
+// A network whose bridge name clashes with another project's is not made:
+// it would take that project's bridge as its own.
+func TestBridgeNameClash(t *testing.T) {
+	old := bridgeName
+	t.Cleanup(func() { bridgeName = old })
+	bridgeName = func(project, network string) string {
+		if network == "victim" || network == "clash" {
+			return "sp-same"
+		}
+		return old(project, network)
+	}
+	f := newFixture(t)
+	other := `project = "other"
+[network.victim]
+subnet = "10.60.0.0/24"
+`
+	c, err := config.Parse(other, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), nil)); err != nil {
+		t.Fatal(err)
+	}
+	c, err = config.Parse(`project = "lab"
+[network.clash]
+mode = "switch"
+[network.fine]
+mode = "switch"
+`, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
+	if err == nil || !strings.Contains(err.Error(), "project other's network victim") {
+		t.Fatalf("clash: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.unitDir, resource.UnitName("lab", resource.KindNetwork, "clash"))); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the clashing network's unit was written: %v", err)
+	}
+	// The same network again is no clash with itself.
+	if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing())[1:]); err != nil {
+		t.Errorf("fine: %v", err)
 	}
 }

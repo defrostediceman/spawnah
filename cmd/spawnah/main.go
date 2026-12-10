@@ -164,7 +164,7 @@ type env struct {
 	// consoleDir, if set, holds VMs' console sockets by machine name: tests.
 	consoleDir string
 	// netDown removes what a network's daemon may have left behind.
-	netDown func(bridge string) error
+	netDown func(bridge, owner string) error
 	// failed, if set, is told of each action of a plan that fails.
 	failed         func(id string, err error)
 	onConsole      func(ctx context.Context, socket, command string, out io.Writer) (int, error)

@@ -48,8 +48,9 @@ type Applier struct {
 	// Convert writes a raw copy of the disk file src to dst. format is raw or
 	// qcow2, as recorded at import; empty, src is examined to find it.
 	Convert func(ctx context.Context, src, format, dst string) error
-	// NetDown removes what a network's daemon may have left behind.
-	NetDown func(bridge string) error
+	// NetDown removes what a network's daemon may have left behind, unless
+	// the bridge is labelled another's.
+	NetDown func(bridge, owner string) error
 	// IsBridge reports an error unless the host has a bridge of that name.
 	IsBridge func(name string) error
 	// SafeProgram, if set, reports an error unless only root can change the
@@ -262,6 +263,11 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 			return err
 		}
 	case plan.Create:
+		if act.Desired.Kind == resource.KindNetwork {
+			if err := a.bridgeFree(act.Desired); err != nil {
+				return err
+			}
+		}
 		// Leftovers of a create or delete that failed part-way: no unit owned
 		// them.
 		if act.Desired.Kind == resource.KindVM {
@@ -789,7 +795,7 @@ func (a *Applier) remove(ctx context.Context, e host.Existing) error {
 	default:
 		// The daemon removes its bridge and rules when stopped; this covers
 		// one that was killed instead.
-		if err := a.NetDown(resource.BridgeName(e.Project, e.Name)); err != nil {
+		if err := a.NetDown(resource.BridgeName(e.Project, e.Name), resource.BridgeOwner(e.Project, e.Name)); err != nil {
 			return err
 		}
 		if err := os.RemoveAll(filepath.Dir(a.path(resource.LeaseFile(e.Project, e.Name)))); err != nil {
@@ -873,4 +879,26 @@ func writeFile(path, content string, mode os.FileMode) error {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+// bridgeName is resource.BridgeName; tests make names clash with it.
+var bridgeName = resource.BridgeName
+
+// bridgeFree refuses a network whose bridge name is another network's: the
+// name is a short hash, and a client of the API picks its networks' names.
+// The bridge's label catches the same at run time, but not on a bridge an
+// older spawnah made, which has none.
+func (a *Applier) bridgeFree(r *resource.Resource) error {
+	nets, err := host.DiscoverNetworks(a.Unit.UnitDir)
+	if err != nil {
+		return err
+	}
+	want := bridgeName(r.Project, r.Name)
+	for _, n := range nets {
+		if (n.Project != r.Project || n.Name != r.Name) && bridgeName(n.Project, n.Name) == want {
+			return hint.New(fmt.Sprintf("%s: its bridge, %s, would be the bridge of project %s's network %s", r.ID(), want, n.Project, n.Name),
+				"give the network another name")
+		}
+	}
+	return nil
 }
