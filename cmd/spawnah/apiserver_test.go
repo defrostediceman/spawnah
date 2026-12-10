@@ -376,6 +376,12 @@ func TestAPILifecycle(t *testing.T) {
 	if r := f.call(1000, "Reset", map[string]any{"namespace": "lab-a", "name": "r1"}); errorOf(r) != "DataLossRefused" {
 		t.Errorf("reset: %v", r)
 	}
+	if r := f.call(1000, "Reset", map[string]any{"namespace": "lab-new", "name": "r1", "allow_data_loss": true}); errorOf(r) != "NotFound" {
+		t.Errorf("reset in a namespace never applied: %v", r)
+	}
+	if got := withoutPaths("truncate -s 4G /var/lib/storage/spawnah-lb0-r1.volume: permission denied"); got != "truncate -s 4G spawnah-lb0-r1.volume: permission denied" {
+		t.Errorf("paths: %q", got)
+	}
 	if r := f.call(1000, "Reset", map[string]any{"namespace": "lab-a", "name": "nope", "allow_data_loss": true}); errorOf(r) != "NotFound" {
 		t.Errorf("reset missing: %v", r)
 	}

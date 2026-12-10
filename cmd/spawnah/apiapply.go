@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"syscall"
 
@@ -26,36 +27,63 @@ type resourceError struct {
 	Hint    string `json:"hint"`
 }
 
+// hostPathRe is an absolute path of the host's, which a caller is told only
+// the last part of.
+var hostPathRe = regexp.MustCompile(`(/[A-Za-z0-9._@+-]+){2,}`)
+
+func withoutPaths(s string) string {
+	return hostPathRe.ReplaceAllStringFunc(s, filepath.Base)
+}
+
 func toResourceErrors(failed []failure) []resourceError {
 	out := []resourceError{}
 	for _, f := range failed {
-		out = append(out, resourceError{f.id, f.err.Error(), hint.Of(f.err)})
+		out = append(out, resourceError{f.id, withoutPaths(f.err.Error()), withoutPaths(hint.Of(f.err))})
 	}
 	return out
 }
 
-// locked holds the client's lock, so that its namespaces are changed one at
-// a time and checked against its ceilings as they are, and the project's,
-// against spawnah's own commands.
-func (s *apiServer) locked(project string, f func() (any, error)) (any, error) {
-	if s.e.lockDir == "" {
-		return f()
+// locked runs f with the namespace's project, found or chosen under the
+// client's lock, so that a client's namespaces change one at a time and are
+// checked against its ceilings as they are, and under the project's, against
+// spawnah's own commands. A caller waits its turn: it cannot tell busy from
+// failed.
+func (s *apiServer) locked(ns string, f func(project string, rec *apiRecord) (any, error)) (any, error) {
+	if err := s.pol.CheckNamespace(ns); err != nil {
+		return nil, policyDenied(err.Error())
 	}
-	if err := os.MkdirAll(s.e.lockDir, 0o700); err != nil {
-		return nil, err
-	}
-	for _, name := range []string{"api-" + s.pol.Name, project} {
-		// Waits its turn, as a caller cannot tell busy from failed.
+	lock := func(name string) (func(), error) {
+		if s.e.lockDir == "" {
+			return func() {}, nil
+		}
+		if err := os.MkdirAll(s.e.lockDir, 0o700); err != nil {
+			return nil, err
+		}
 		l, err := os.OpenFile(filepath.Join(s.e.lockDir, ".lock-"+name), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // a validated name
 		if err != nil {
 			return nil, err
 		}
-		defer l.Close()
 		if err := syscall.Flock(int(l.Fd()), syscall.LOCK_EX); err != nil { //nolint:gosec // a descriptor fits an int
+			_ = l.Close()
 			return nil, err
 		}
+		return func() { _ = l.Close() }, nil
 	}
-	return f()
+	unlock, err := lock("api-" + s.pol.Name)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	project, rec, err := s.project(ns)
+	if err != nil {
+		return nil, err
+	}
+	unlockProject, err := lock(project)
+	if err != nil {
+		return nil, err
+	}
+	defer unlockProject()
+	return f(project, rec)
 }
 
 // writeRecord notes the namespace's project and the spec applied to it.
@@ -99,12 +127,8 @@ func (s *apiServer) apply(ctx context.Context, c *varlink.Call) (any, error) {
 	if p.ExpectedRevision == nil {
 		return nil, varlink.InvalidParameter("expected_revision")
 	}
-	project, _, err := s.project(p.Namespace)
-	if err != nil {
-		return nil, err
-	}
-	return s.locked(project, func() (any, error) {
-		project, cfg, actions, revision, _, err := s.planned(ctx, p.specParams)
+	return s.locked(p.Namespace, func(project string, rec *apiRecord) (any, error) {
+		_, cfg, actions, revision, _, err := s.planned(ctx, p.specParams)
 		if err != nil {
 			return nil, err
 		}
@@ -112,17 +136,11 @@ func (s *apiServer) apply(ctx context.Context, c *varlink.Call) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if len(cfg.VMs)+len(cfg.Networks) == 0 && len(existing) > 0 {
+		if len(cfg.VMs)+len(cfg.Networks)+len(cfg.Containers) == 0 && len(existing) > 0 {
 			return nil, invalidSpec("", fmt.Sprintf("the spec has nothing in it, but the namespace has %d resources; nothing was changed", len(existing)),
 				"Destroy removes them")
 		}
-		var losing []string
-		for _, a := range actions {
-			if a.Destructive() {
-				losing = append(losing, a.ID())
-			}
-		}
-		if len(losing) > 0 && !p.AllowDataLoss {
+		if losing := destructive(actions); len(losing) > 0 && !p.AllowDataLoss {
 			return nil, apiError("DataLossRefused", map[string]any{"ids": losing})
 		}
 		if len(actions) > 0 && s.e.checkBin != nil {
@@ -130,15 +148,18 @@ func (s *apiServer) apply(ctx context.Context, c *varlink.Call) (any, error) {
 				return nil, err
 			}
 		}
-		if err := s.writeRecord(project, p.Namespace, p.Spec); err != nil {
-			return nil, err
+		// Nothing to make for a namespace not yet made: nothing to note.
+		if rec != nil || len(actions) > 0 {
+			if err := s.writeRecord(project, p.Namespace, p.Spec); err != nil {
+				return nil, err
+			}
 		}
 		failed := s.run(ctx, cfg, actions)
-		after, err := discover(ctx, s.e, project)
-		if err != nil {
-			return nil, err
-		}
 		if len(actions) > 0 {
+			after, err := discover(ctx, s.e, project)
+			if err != nil {
+				return nil, err
+			}
 			revision = apiRevision(after)
 		}
 		return map[string]any{
@@ -148,23 +169,31 @@ func (s *apiServer) apply(ctx context.Context, c *varlink.Call) (any, error) {
 	})
 }
 
-// made is the namespace's project, its spec and what is on the host, for a
-// namespace that has been applied to.
-func (s *apiServer) made(ctx context.Context, ns string) (string, *config.Config, []host.Existing, error) {
-	project, rec, err := s.project(ns)
-	if err != nil {
-		return "", nil, nil, err
+func destructive(actions []plan.Action) []string {
+	var out []string
+	for _, a := range actions {
+		if a.Destructive() {
+			out = append(out, a.ID())
+		}
 	}
+	return out
+}
+
+// made is the namespace's spec and what is on the host, for a namespace
+// that has been applied to; cfg is nil for one that has not.
+func (s *apiServer) made(ctx context.Context, project string, rec *apiRecord) (*config.Config, []host.Existing, error) {
 	if rec == nil {
-		return project, nil, nil, nil
+		return nil, nil, nil
 	}
 	cfg, _, err := s.config(rec.Spec, project)
 	if err != nil {
 		cfg = &config.Config{Project: project}
 	}
 	existing, err := discover(ctx, s.e, project)
-	return project, cfg, existing, err
+	return cfg, existing, err
 }
+
+func notFound(id string) *varlink.Error { return apiError("NotFound", map[string]string{"id": id}) }
 
 func (s *apiServer) startStop(verb string) varlink.Method {
 	return func(ctx context.Context, c *varlink.Call) (any, error) {
@@ -176,29 +205,29 @@ func (s *apiServer) startStop(verb string) varlink.Method {
 			return nil, err
 		}
 		if len(p.Names) == 0 {
-			return nil, invalidSpec("", "names: give the VMs and containers to "+verb, "")
+			return nil, invalidSpec("", "names: give the VMs to "+verb, "")
 		}
-		project, cfg, existing, err := s.made(ctx, p.Namespace)
-		if err != nil {
-			return nil, err
-		}
-		if cfg == nil {
-			return nil, apiError("NotFound", map[string]string{"id": "vm." + p.Names[0]})
-		}
-		var picked []host.Existing
-		manual := map[string]bool{}
-		for _, name := range p.Names {
-			kind, starts, ok := specKind(cfg, name)
-			i := slices.IndexFunc(existing, func(x host.Existing) bool { return x.Kind == kind && x.Name == name })
-			if !ok || i < 0 {
-				return nil, apiError("NotFound", map[string]string{"id": "vm." + name})
+		return s.locked(p.Namespace, func(project string, rec *apiRecord) (any, error) {
+			cfg, existing, err := s.made(ctx, project, rec)
+			if err != nil {
+				return nil, err
 			}
-			if !slices.ContainsFunc(picked, func(x host.Existing) bool { return x.ID() == existing[i].ID() }) {
-				picked = append(picked, existing[i])
+			var picked []host.Existing
+			manual := map[string]bool{}
+			for _, name := range p.Names {
+				if cfg == nil {
+					return nil, notFound("vm." + name)
+				}
+				kind, starts, ok := specKind(cfg, name)
+				i := slices.IndexFunc(existing, func(x host.Existing) bool { return x.Kind == kind && x.Name == name })
+				if !ok || i < 0 {
+					return nil, notFound("vm." + name)
+				}
+				if !slices.ContainsFunc(picked, func(x host.Existing) bool { return x.ID() == existing[i].ID() }) {
+					picked = append(picked, existing[i])
+				}
+				manual[existing[i].ID()] = !starts
 			}
-			manual[existing[i].ID()] = !starts
-		}
-		return s.locked(project, func() (any, error) {
 			return map[string]any{"errors": toResourceErrors(s.e.startStopEach(ctx, cfg, verb, picked, manual, existing))}, nil
 		})
 	}
@@ -214,17 +243,20 @@ func (s *apiServer) reset(ctx context.Context, c *varlink.Call) (any, error) {
 		return nil, err
 	}
 	id := "vm." + p.Name
-	project, cfg, existing, err := s.made(ctx, p.Namespace)
-	if err != nil {
-		return nil, err
-	}
-	if _, ok := cfg.VMs[p.Name]; cfg == nil || !ok || !slices.ContainsFunc(existing, func(x host.Existing) bool { return x.ID() == id }) {
-		return nil, apiError("NotFound", map[string]string{"id": id})
-	}
-	if !p.AllowDataLoss {
-		return nil, apiError("DataLossRefused", map[string]any{"ids": []string{id}})
-	}
-	return s.locked(project, func() (any, error) {
+	return s.locked(p.Namespace, func(project string, rec *apiRecord) (any, error) {
+		cfg, existing, err := s.made(ctx, project, rec)
+		if err != nil {
+			return nil, err
+		}
+		if cfg == nil || !slices.ContainsFunc(existing, func(x host.Existing) bool { return x.ID() == id }) {
+			return nil, notFound(id)
+		}
+		if _, ok := cfg.VMs[p.Name]; !ok {
+			return nil, notFound(id)
+		}
+		if !p.AllowDataLoss {
+			return nil, apiError("DataLossRefused", map[string]any{"ids": []string{id}})
+		}
 		desired, _ := s.e.resolved(ctx, cfg, resource.KindVM)
 		var actions []plan.Action
 		for _, a := range plan.DiffReplacing(desired, existing, []string{p.Name}) {
@@ -247,24 +279,18 @@ func (s *apiServer) destroy(ctx context.Context, c *varlink.Call) (any, error) {
 	if err := c.Decode(&p); err != nil {
 		return nil, err
 	}
-	project, cfg, existing, err := s.made(ctx, p.Namespace)
-	if err != nil {
-		return nil, err
-	}
-	if cfg == nil {
-		return map[string]any{"errors": []resourceError{}, "complete": true}, nil
-	}
-	actions := plan.DestroyAll(existing)
-	var losing []string
-	for _, a := range actions {
-		if a.Destructive() {
-			losing = append(losing, a.ID())
+	return s.locked(p.Namespace, func(project string, rec *apiRecord) (any, error) {
+		cfg, existing, err := s.made(ctx, project, rec)
+		if err != nil {
+			return nil, err
 		}
-	}
-	if len(losing) > 0 && !p.AllowDataLoss {
-		return nil, apiError("DataLossRefused", map[string]any{"ids": losing})
-	}
-	return s.locked(project, func() (any, error) {
+		if cfg == nil {
+			return map[string]any{"errors": []resourceError{}, "complete": true}, nil
+		}
+		actions := plan.DestroyAll(existing)
+		if losing := destructive(actions); len(losing) > 0 && !p.AllowDataLoss {
+			return nil, apiError("DataLossRefused", map[string]any{"ids": losing})
+		}
 		failed := s.run(ctx, cfg, actions)
 		if len(failed) == 0 {
 			if err := s.e.applier(cfg).CleanProject(project); err != nil {
