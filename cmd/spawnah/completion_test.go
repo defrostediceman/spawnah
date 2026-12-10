@@ -46,9 +46,13 @@ func TestPackagingFiles(t *testing.T) {
 	}
 }
 
-// Each command's flags in the table are the ones it parses.
+// Each command's flags in the table are the ones it parses, and take a
+// value where it parses one. The commands with no flags in the table
+// parse none: only cmdSpec, cmdImport and cmdUpdate have a flag.FlagSet.
 func TestCompletionFlags(t *testing.T) {
-	flagRe := regexp.MustCompile(`(?m)^  -(\S+)`)
+	// flag's -h lists each as "  -name" and, for one that takes a value,
+	// its type.
+	flagRe := regexp.MustCompile(`(?m)^  -(\S+)( \S+)?(?:\t|$)`)
 	for _, c := range cliCommands {
 		if c.flags == nil {
 			continue
@@ -58,11 +62,11 @@ func TestCompletionFlags(t *testing.T) {
 		run(f.env, []string{c.name, "-h"})
 		var parsed []string
 		for _, m := range flagRe.FindAllStringSubmatch(f.out.String(), -1) {
-			parsed = append(parsed, m[1])
+			parsed = append(parsed, m[1]+map[bool]string{true: "=", false: ""}[m[2] != ""])
 		}
 		var table []string
 		for _, fl := range c.flags {
-			table = append(table, strings.TrimLeft(fl.name, "-"))
+			table = append(table, strings.TrimLeft(fl.name, "-")+map[bool]string{true: "=", false: ""}[fl.arg != ""])
 		}
 		slices.Sort(parsed)
 		slices.Sort(table)
