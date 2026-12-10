@@ -79,11 +79,14 @@ It carries bytes and nothing else: spawnah neither reads them nor ships an
 agent. Three things a protocol over it must allow for:
 
 - **Nobody there.** While no caller is attached, a read in the guest returns
-  end of file at once, not an error. An agent waits and reads again; one that
-  exits is best restarted by its unit, with `StartLimitIntervalSec=0` so that
-  systemd does not give up on it.
-- **Lost bytes.** What either side sends before the other has the port open
-  may be dropped. Begin with a greeting that is repeated until answered.
+  end of file at once, not an error, and a write may wait until one is. An
+  agent reads again after a while, and writes only in answer to something or
+  with `O_NONBLOCK`; one that exits is best restarted by its unit, with
+  `StartLimitIntervalSec=0` so that systemd does not give up on it.
+- **Bytes held or lost.** What either side sends before the other has the
+  port open may be kept and arrive all at once later, even a guest's reply to
+  a caller that has gone, or be dropped. Begin with a greeting that says
+  which caller it is, and is repeated until answered.
 - **No sessions.** A new caller gets the same stream, where the last one left
   it, perhaps partway through a message. Frame messages so that either end
   can find the next one's start.

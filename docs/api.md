@@ -142,8 +142,8 @@ into the disk store, and returns its digest, size and format for
   `systemd-vmspawn`'s own, which name the VM's disk on the host.
 - A console ends when either side closes, so a caller that only reads must
   still keep its side open.
-- A `Watch`, console or agent channel lasts as long as the caller keeps it, within the 8
-  connections a user may hold and the 64 all users share.
+- A `Watch`, console or agent channel lasts as long as the caller keeps it,
+  within the 8 connections a user may hold and the 64 all users share.
 
 ## The agent channel
 
@@ -160,6 +160,8 @@ must allow for.
   the port open.
 - The channel ends when either side closes it, or when the VM stops. A caller
   that only reads must still keep its side open.
+- A guest whose agent is not reading holds up what a caller sends once some
+  is waiting, so a caller needs a time limit of its own.
 
 ## Capturing a network
 

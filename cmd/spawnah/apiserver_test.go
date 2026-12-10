@@ -723,6 +723,91 @@ func TestAPIAttachChannel(t *testing.T) {
 	}
 }
 
+// An attachment ends when either end goes, though the other reads nothing,
+// and leaves the channel to the next caller.
+func TestAPIAttachChannelHangUp(t *testing.T) {
+	defer func(d time.Duration) { hangUpGrace = d }(hangUpGrace)
+	hangUpGrace = 100 * time.Millisecond
+	f := apiFixture(t)
+	f.applied("lb0", "lab-a", strings.Replace(apiSpec, `"cpus": 2`, `"agent_channel": true, "cpus": 2`, 1))
+	f.env.consoleDir = t.TempDir()
+	listen := func(path string) net.Listener {
+		t.Helper()
+		l, err := net.Listen("unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = l.Close() })
+		return l
+	}
+	guests := listen(filepath.Join(f.env.consoleDir, "lb0-r1.agent"))
+	callers := listen(filepath.Join(t.TempDir(), "api"))
+	accept := func(l net.Listener) net.Conn {
+		t.Helper()
+		_ = l.(*net.UnixListener).SetDeadline(time.Now().Add(5 * time.Second))
+		c, err := l.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		return c
+	}
+	// fill sends small messages until no more fits.
+	fill := func(c net.Conn) {
+		t.Helper()
+		for range 100000 {
+			_ = c.SetWriteDeadline(time.Now().Add(200 * time.Millisecond))
+			if _, err := c.Write([]byte("hello\n")); err != nil {
+				return
+			}
+		}
+		t.Fatal("it never filled")
+	}
+	for _, c := range []struct {
+		name string
+		end  func(caller, guest net.Conn, stop func())
+	}{
+		{"caller goes, guest not reading", func(caller, _ net.Conn, _ func()) { fill(caller); _ = caller.Close() }},
+		{"caller stops sending, guest not reading", func(caller, _ net.Conn, _ func()) { fill(caller); _ = caller.(*net.UnixConn).CloseWrite() }},
+		{"guest goes, caller not reading", func(_, guest net.Conn, _ func()) { fill(guest); _ = guest.Close() }},
+		{"the service is stopped", func(_, _ net.Conn, stop func()) { stop() }},
+	} {
+		caller, err := net.Dial("unix", callers.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = caller.Close() })
+		ctx, stop := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		conn := accept(callers)
+		go func() { done <- f.env.apiService(f.env.apiServerFor(1000)).Serve(ctx, conn.(*net.UnixConn)) }()
+		call, _ := json.Marshal(map[string]any{"method": "io.spawnah.Project.AttachChannel", "parameters": map[string]any{"namespace": "lab-a", "name": "r1"}, "upgrade": true})
+		_, _ = caller.Write(append(call, 0))
+		reply := make([]byte, 17)
+		_ = caller.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if _, err := io.ReadFull(caller, reply); err != nil || string(reply) != "{\"parameters\":{}}" {
+			t.Fatalf("%s: %v %q", c.name, err, reply)
+		}
+		guest := accept(guests)
+		select {
+		case <-done:
+			t.Fatalf("%s: ended before it should", c.name)
+		case <-time.After(50 * time.Millisecond):
+		}
+		c.end(caller, guest, stop)
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("%s: %v", c.name, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: still attached", c.name)
+		}
+		stop()
+		_ = conn.Close()
+	}
+}
+
 type lockedWriter struct {
 	mu *sync.Mutex
 	w  io.Writer
