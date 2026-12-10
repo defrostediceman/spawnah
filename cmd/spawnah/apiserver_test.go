@@ -159,6 +159,20 @@ func TestAPIPlan(t *testing.T) {
 	}
 }
 
+func TestAPIProjectStatError(t *testing.T) {
+	f := apiFixture(t)
+	dir := filepath.Join(f.env.dataRoot, resource.DataDir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("lb0", filepath.Join(dir, "lb0")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.env.apiServerFor(1000).project("lab-a"); err == nil || !strings.Contains(err.Error(), "check project lb0") {
+		t.Errorf("stat loop: %v", err)
+	}
+}
+
 // applied makes the host look as an Apply of spec to namespace would leave it.
 func (f *fixture) applied(project, namespace, spec string) {
 	f.t.Helper()
