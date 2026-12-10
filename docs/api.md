@@ -114,7 +114,8 @@ into the disk store, and returns its digest, size and format for
   with another format's header is refused, as is a qcow2 with a backing file,
   an external data file, encryption or features spawnah does not know.
 - With `expected_digest` or `expected_size`, a file that does not match is
-  refused. So is a file that grows while it is copied.
+  refused.
+- A file that changes size while it is copied is refused.
 - A disk whose size, as the guest sees it, is over the client's `disk`
   ceiling is `CeilingExceeded`. A VM made from an import counts as the larger
   of its `disk` and the import.

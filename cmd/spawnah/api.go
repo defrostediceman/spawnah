@@ -430,10 +430,13 @@ func (u *apiUsage) add(r resource.Resource) {
 func (s *apiServer) ceilings(ctx context.Context, project string, desired []resource.Resource) error {
 	var u apiUsage
 	// A VM's disk is as large as its import, if that is larger.
+	var serr error
 	counted := func(r resource.Resource) resource.Resource {
 		if r.VM != nil && r.VM.DiskImport != "" {
 			v := *r.VM
-			v.Disk = max(v.Disk, s.importSize(ctx, v.DiskImport))
+			n, err := s.importSize(ctx, v.DiskImport)
+			serr = errors.Join(serr, err)
+			v.Disk = max(v.Disk, n)
 			r.VM = &v
 		}
 		return r
@@ -461,6 +464,9 @@ func (s *apiServer) ceilings(ctx context.Context, project string, desired []reso
 			}
 			u.add(counted(r))
 		}
+	}
+	if serr != nil {
+		return serr
 	}
 	c := s.pol.Ceilings
 	for _, check := range []struct {
