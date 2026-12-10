@@ -44,6 +44,7 @@ func cmdInternal(e env, args []string) int {
 		return exitError
 	}
 	cmds := map[string]func(env, *flag.FlagSet, []string) error{
+		"api":            internalAPI,
 		"cred-run":       internalCredRun,
 		"cred-wait":      internalCredWait,
 		"ct-net-down":    internalCtNetDown,

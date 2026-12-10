@@ -25,6 +25,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	iapi "github.com/defrostediceman/spawnah/internal/api"
 	"github.com/defrostediceman/spawnah/internal/apply"
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/console"
@@ -92,6 +93,8 @@ Commands:
   import    Take a raw or qcow2 disk file in, by its sha256, for a VM's
             disk_import: spawnah import [--digest sha256:HEX]
             [--size BYTES] [--json] FILE
+  api       Turn on or off the local Varlink API, for programs that are
+            not root: spawnah api enable|disable
   check     Check that this host has what spawnah needs
   update    Download the latest release with gh, verify its provenance and
             Sigstore signature, and replace this binary
@@ -138,7 +141,11 @@ type env struct {
 	lockDir string
 	// tmpDir is where a decrypted login file is kept for the length of a
 	// command: in memory.
-	tmpDir         string
+	tmpDir string
+	// policyDir holds the API's policies, one per client.
+	policyDir string
+	// policyOwner owns the policies: root, but for tests.
+	policyOwner    uint32
 	authPlain      string
 	systemd        state
 	run            image.Runner
@@ -193,6 +200,7 @@ func main() {
 		cacheDir:      filepath.Join(resource.DataDir, "images"),
 		lockDir:       resource.DataDir,
 		tmpDir:        "/run",
+		policyDir:     iapi.PolicyDir,
 		systemd:       systemctl{run: runCommand},
 		run:           runCommand,
 		bin:           bin,
@@ -227,6 +235,8 @@ func run(e env, args []string) int {
 		return cmdImages(e, args[1:])
 	case "import":
 		return cmdImport(e, args[1:])
+	case "api":
+		return cmdAPI(e, args[1:])
 	case "image", "rmi":
 		images, err := podmanImages(args)
 		if err != nil {
