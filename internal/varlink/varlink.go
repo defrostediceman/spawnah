@@ -102,11 +102,22 @@ func (c *Call) HangUp() <-chan struct{} {
 
 // Upgraded is the connection itself, for a method called with upgrade to use
 // once it has replied: what was read past the call is read from it first.
+// It has SetWriteDeadline, which does nothing where the connection has none.
 func (c *Call) Upgraded() io.ReadWriter {
-	return struct {
-		io.Reader
-		io.Writer
-	}{c.conn.r, c.conn.w}
+	return upgraded{c.conn.r, c.conn.w}
+}
+
+type upgraded struct {
+	io.Reader
+	io.Writer
+}
+
+// SetWriteDeadline bounds a write to a caller that reads nothing.
+func (u upgraded) SetWriteDeadline(t time.Time) error {
+	if d, ok := u.Writer.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		return d.SetWriteDeadline(t)
+	}
+	return nil
 }
 
 // Method answers a call with its reply's parameters, or an error. One called

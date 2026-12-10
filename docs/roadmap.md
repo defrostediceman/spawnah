@@ -107,6 +107,7 @@ From a platform that runs short-lived network labs for many users, each lab a se
 | Disks only from the caller's import directory | Built. `ImportDisk` copies a file from there into a store kept by digest, and a VM names it with `disk_import = "sha256:…"`. A caller never names a host path. Credential commands, binds, host bridges and host NICs are refused through the API |
 | A network that is only a switch | Built. `mode = "switch"`: a bridge with no host address, subnet, DHCP or guard, for routers and firewalls in the guests. Two such networks may carry the same addresses |
 | Each network's bridge and each card's tap in `inspect` | Built. For a separate capture tool |
+| Capturing a network's traffic, for a client that is not root | Built, as `CaptureNetwork`: a pcap stream of the bridge, bounded by the client's policy |
 | Ceilings per caller: VMs, memory, processors, disk, networks | Built. Defence in depth for the host; the platform keeps its own quotas |
 
 ### Later
