@@ -6,6 +6,7 @@ name: Release PR
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -20,10 +21,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      actions: write
       contents: write
       issues: write
       pull-requests: write
+    outputs:
+      branch: ${{ steps.release.outputs.prs_created == 'true' && fromJSON(steps.release.outputs.pr).headBranchName || '' }}
     steps:
       - id: release
         uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
@@ -32,10 +34,19 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
           skip-github-release: true
-      # A PR this workflow's token pushes starts no workflow; the checks branch
-      # protection needs are started by hand, on the PR's head
-      - if: steps.release.outputs.prs_created == 'true'
-        env:
+
+  # A PR this workflow's token pushes starts no workflow; the checks branch
+  # protection needs are started here, on the PR's head
+  checks:
+    name: Start the release PR's checks
+    needs: release-pr
+    if: needs.release-pr.outputs.branch != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
           GH_TOKEN: ${{ github.token }}
-          BRANCH: ${{ fromJSON(steps.release.outputs.pr).headBranchName }}
+          BRANCH: ${{ needs.release-pr.outputs.branch }}
         run: gh workflow run pr.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"

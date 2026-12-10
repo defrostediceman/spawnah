@@ -21,22 +21,28 @@ optional SemVer prerelease part such as `v0.1.0-rc.1`, on a commit that is on
 tag verified.
 
 The Release PR workflow (release-please) keeps a PR titled
-`chore(release): vX.Y.Z` open. It picks the version from the conventional
-commits since the last release (`fix` a patch, `feat` a minor; before 1.0 a `!`
-or `BREAKING CHANGE` is a minor too) and adds their entries to `CHANGELOG.md`.
-Its checks are started by that workflow, since a PR pushed by a workflow starts
-none itself. Merging it tags nothing; the maintainer then signs and pushes the
-tag of the merged release commit:
+`chore(release): vX.Y.Z` open, rebuilt on each push to `main`. It picks the
+version from the conventional commits since the last release (`fix` a patch,
+`feat` a minor; before 1.0 a `!` or `BREAKING CHANGE` is a minor too) and adds
+their entries to `CHANGELOG.md`. Its checks are started by that workflow, since
+a PR pushed by a workflow starts none itself. Merging it tags nothing; the
+maintainer then signs and pushes the tag of the merged release commit:
 
 ```bash
 just release-tag
 ```
 
-which is `git tag -s vX.Y.Z -m vX.Y.Z <release commit>` and a push. A tag made
-by hand, such as a prerelease, works too. The Release workflow checks the tag
-and its signature, runs `just ci` and the end to end test, and runs Commitlint
-over every commit since the previous release; once it has published, it marks
-the release PR tagged, which lets the next one open. Both binaries are stamped with that SemVer tag
+which is `git tag -s vX.Y.Z -m vX.Y.Z <release commit>` and a push. The Release
+workflow checks the tag and its signature, runs `just ci` and the end to end
+test, and runs Commitlint over every commit since the previous release. Once it
+has published, it labels the release PR `autorelease: tagged` and runs Release
+PR again, which opens the next one. A merged release PR left
+`autorelease: pending` stops new ones opening; remove that label from a release
+PR that will not be tagged. A prerelease tag can be made by hand
+(`git tag -s v0.2.0-rc.1 -m v0.2.0-rc.1`); a final tag should come from the
+release PR, or the changelog and manifest fall behind.
+
+Both binaries are stamped with that SemVer tag
 and commit SHA. The workflow publishes the binaries, an RPM for each
 (`spawnah-VERSION-1.x86_64.rpm` and `.aarch64.rpm`, VERSION being the tag
 without its `v`), `SHA256SUMS`, a GitHub
