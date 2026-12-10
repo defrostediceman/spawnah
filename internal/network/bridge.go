@@ -68,7 +68,13 @@ func ensureBridge(name string, addr netip.Prefix) error {
 		return fmt.Errorf("bridge %s: turning off learning from link-local frames: %w", name, err)
 	}
 
+	arp := fmt.Sprintf("/proc/sys/net/ipv4/conf/%s/arp_ignore", name)
 	if addr.IsValid() {
+		// A bridge adopted from a switch that exited without taking it down
+		// would otherwise go on ignoring ARP.
+		if err := os.WriteFile(arp, []byte("0\n"), 0o600); err != nil {
+			return fmt.Errorf("bridge %s: turning on ARP replies: %w", name, err)
+		}
 		a, err := netlink.ParseAddr(addr.String())
 		if err != nil {
 			return err
@@ -79,8 +85,7 @@ func ensureBridge(name string, addr netip.Prefix) error {
 	} else {
 		// The host answers ARP for its other addresses on any interface
 		// unless told not to.
-		quiet := fmt.Sprintf("/proc/sys/net/ipv4/conf/%s/arp_ignore", name)
-		if err := os.WriteFile(quiet, []byte("8\n"), 0o600); err != nil {
+		if err := os.WriteFile(arp, []byte("8\n"), 0o600); err != nil {
 			return fmt.Errorf("bridge %s: turning off ARP replies: %w", name, err)
 		}
 		addrs, err := netlink.AddrList(link, netlink.FAMILY_V4)

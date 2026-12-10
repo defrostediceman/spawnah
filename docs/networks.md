@@ -18,16 +18,18 @@ spawnah serves DHCP on a packet socket, so a host firewall cannot block it.
   given, so two switches may carry the same subnet, and a guest may route or
   forward for others. Nothing on a switch reaches the host or leaves it. Its
   cards take a `mac` but no `ip`, and `status` shows its bridge, for a
-  capture tool.
-- Guests on one network can reach each other, unless `isolate_guests` is
-  set (below), and each is held to its own addresses. At a VM's port these are dropped: a frame from another MAC than
+  capture tool. A container on a switch comes up with no address and must
+  set its own.
+- Except on a switch, guests on one network can reach each other, unless
+  `isolate_guests` is set (below), and each is held to its own addresses. At a VM's port these are dropped: a frame from another MAC than
   its unit gave it; an IPv4 or ARP packet from an address the network has
   not leased or reserved for it; a frame with a VLAN tag; what a DHCP server
   sends; and a DHCP request made in another VM's name. So a guest cannot
   take another's address, answer for it, give up its lease or hand it a
   router of its own.
-- That protection has limits. IPv6 from a guest is dropped, since spawnah is
-  IPv4 only. A VM on a bridge of the host's is not held to anything. A VM whose unit was
+- That protection has limits. On the networks that have it, IPv6 from a
+  guest is dropped, since spawnah is IPv4 only; a switch passes whatever its
+  guests send each other. A VM on a bridge of the host's is not held to anything. A VM whose unit was
   written in the last second is not yet held. And if the kernel cannot take
   the rules, the network runs without them and says so in its journal.
 - With `isolate_guests = true` the VMs on a network do not reach each other
