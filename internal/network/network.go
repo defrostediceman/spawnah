@@ -101,7 +101,6 @@ func Run(ctx context.Context, c Config) error {
 	if err := applyFirewall(c.Bridge, c.Subnet, c.Mode, c.IsolateGuests); err != nil {
 		return err
 	}
-
 	g := &guard{bridge: c.Bridge, pool: pool, guests: c.Guests, apart: c.IsolateGuests, logf: c.Logf}
 	g.refresh()
 	g.sync(true)

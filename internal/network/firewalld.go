@@ -37,7 +37,7 @@ var (
 
 // firewalldCmd runs firewall-cmd; tests replace it.
 var firewalldCmd = func(args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "firewall-cmd", args...).CombinedOutput() //nolint:gosec // fixed options and a bridge name spawnah made
 	return strings.TrimSpace(string(out)), err
@@ -132,8 +132,15 @@ func bindZone(bridge string, reloaded *bool) error {
 	out, err := firewalldCmd("--zone="+FirewalldZone, "--change-interface="+bridge)
 	if err != nil && strings.Contains(out, "INVALID_ZONE") && !*reloaded {
 		*reloaded = true
-		if err = installZone(); err == nil {
+		// Another network may have written it and be having it read.
+		if zoneWritten() {
+			time.Sleep(zoneSettle)
 			out, err = firewalldCmd("--zone="+FirewalldZone, "--change-interface="+bridge)
+		}
+		if err != nil && strings.Contains(out, "INVALID_ZONE") {
+			if err = installZone(); err == nil {
+				out, err = firewalldCmd("--zone="+FirewalldZone, "--change-interface="+bridge)
+			}
 		}
 	}
 	if err != nil {
@@ -151,13 +158,7 @@ func bindZone(bridge string, reloaded *bool) error {
 // firewalld without --permanent: each network puts its bridge back within a
 // second.
 func installZone() error {
-	there := false
-	for _, f := range zoneFiles {
-		if _, err := os.Stat(f); err == nil {
-			there = true
-		}
-	}
-	if !there {
+	if !zoneWritten() {
 		if err := os.MkdirAll(filepath.Dir(zoneOwn), 0o750); err != nil {
 			return err
 		}
@@ -174,6 +175,18 @@ func installZone() error {
 	}
 	return nil
 }
+
+func zoneWritten() bool {
+	for _, f := range zoneFiles {
+		if _, err := os.Stat(f); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// zoneSettle is how long a network waits for another's reload.
+var zoneSettle = 2 * time.Second
 
 // unbindZone takes bridge out of spawnah's zone, if it is in that zone.
 func unbindZone(bridge string) error {
