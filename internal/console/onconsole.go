@@ -277,7 +277,7 @@ func (r *reader) settle(ctx context.Context) ([]byte, error) {
 
 // prompt waits for the console to settle at a root prompt. A shell may finish
 // a command and print its prompt a moment later, so quiet without a prompt is
-// waited out, up to settleMax.
+// waited out: about twice settleMax at most, as each settle has its own.
 func (r *reader) prompt(ctx context.Context) error {
 	var shown []byte
 	end := time.Now().Add(settleMax)
