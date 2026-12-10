@@ -128,13 +128,20 @@ func commandNames() string {
 func bashCompletion(w io.Writer) {
 	fmt.Fprintf(w, `# bash completion for spawnah; made by: spawnah completion bash
 _spawnah() {
-    local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD-1]}
+    local cur prev words cword
+    # Words as typed, with NAME:PATH and KEY=VALUE kept whole.
+    if declare -F _get_comp_words_by_ref >/dev/null; then
+        _get_comp_words_by_ref -n := cur prev words cword
+    else
+        words=("${COMP_WORDS[@]}") cword=$COMP_CWORD
+        cur=${words[cword]} prev=${words[cword-1]}
+    fi
     local flags= values= fileflags= subs= files=
-    if ((COMP_CWORD == 1)); then
+    if ((cword == 1)); then
         mapfile -t COMPREPLY < <(compgen -W "%s" -- "$cur")
         return
     fi
-    case ${COMP_WORDS[1]} in
+    case ${words[1]} in
 `, commandNames())
 	for _, c := range cliCommands {
 		var set []string
@@ -164,7 +171,7 @@ _spawnah() {
     fi
     if [[ $cur == -* ]]; then
         mapfile -t COMPREPLY < <(compgen -W "$flags" -- "$cur")
-    elif [[ -n $subs ]] && ((COMP_CWORD == 2)); then
+    elif [[ -n $subs ]] && ((cword == 2)); then
         mapfile -t COMPREPLY < <(compgen -W "$subs" -- "$cur")
     elif [[ -n $files ]]; then
         compopt -o filenames
@@ -224,7 +231,12 @@ _spawnah() {
 	fmt.Fprint(w, `  esac
 }
 
-_spawnah "$@"
+# Loaded from fpath, or sourced.
+if [[ $funcstack[1] == _spawnah ]]; then
+  _spawnah "$@"
+else
+  compdef _spawnah spawnah
+fi
 `)
 }
 
@@ -351,6 +363,13 @@ An error.
 .B 2
 .B plan
 found changes to make.
+.PP
+.B exec
+exits as the command it ran did, and
+.B logs
+as
+.BR journalctl (1)
+did.
 .SH FILES
 .TP
 .I /var/lib/spawnah

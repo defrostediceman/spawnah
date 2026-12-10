@@ -1,12 +1,19 @@
 # bash completion for spawnah; made by: spawnah completion bash
 _spawnah() {
-    local cur=${COMP_WORDS[COMP_CWORD]} prev=${COMP_WORDS[COMP_CWORD-1]}
+    local cur prev words cword
+    # Words as typed, with NAME:PATH and KEY=VALUE kept whole.
+    if declare -F _get_comp_words_by_ref >/dev/null; then
+        _get_comp_words_by_ref -n := cur prev words cword
+    else
+        words=("${COMP_WORDS[@]}") cword=$COMP_CWORD
+        cur=${words[cword]} prev=${words[cword-1]}
+    fi
     local flags= values= fileflags= subs= files=
-    if ((COMP_CWORD == 1)); then
+    if ((cword == 1)); then
         mapfile -t COMPREPLY < <(compgen -W "plan up refresh down destroy start stop restart status ps top cp inspect stats exec logs images image rmi import api check update completion version help" -- "$cur")
         return
     fi
-    case ${COMP_WORDS[1]} in
+    case ${words[1]} in
     plan) flags="-f -v -l --json --replace" values="-f -l --replace" fileflags="-f" ;;
     up) flags="-f -v -l --replace -y" values="-f -l --replace" fileflags="-f" ;;
     refresh) flags="-f -v -l -y" values="-f -l" fileflags="-f" ;;
@@ -39,7 +46,7 @@ _spawnah() {
     fi
     if [[ $cur == -* ]]; then
         mapfile -t COMPREPLY < <(compgen -W "$flags" -- "$cur")
-    elif [[ -n $subs ]] && ((COMP_CWORD == 2)); then
+    elif [[ -n $subs ]] && ((cword == 2)); then
         mapfile -t COMPREPLY < <(compgen -W "$subs" -- "$cur")
     elif [[ -n $files ]]; then
         compopt -o filenames

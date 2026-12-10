@@ -64,4 +64,9 @@ _spawnah() {
   esac
 }
 
-_spawnah "$@"
+# Loaded from fpath, or sourced.
+if [[ $funcstack[1] == _spawnah ]]; then
+  _spawnah "$@"
+else
+  compdef _spawnah spawnah
+fi
