@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.2](https://github.com/defrostediceman/spawnah/compare/v0.1.1...v0.1.2) (2026-12-10)
+
+
+### Bug Fixes
+
+* **release:** keep cosign's trust cache out of the release files ([73cd8d5](https://github.com/defrostediceman/spawnah/commit/73cd8d5941d2e34667dc82660640c62bcedb800b))
+
 ## [0.1.1](https://github.com/defrostediceman/spawnah/compare/v0.1.0...v0.1.1) (2026-12-10)
 
 
