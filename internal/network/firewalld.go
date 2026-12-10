@@ -44,26 +44,30 @@ var firewalldCmd = func(args ...string) (string, error) {
 }
 
 // firewalldBound reports whether firewalld runs, and whether it has bridge in
-// a zone, from its own nftables table: cheap enough to ask every second.
-var firewalldBound = func(bridge string) (running, bound bool) {
+// a zone, from its own nftables table: cheap enough to ask every second. known
+// is false where the table is not laid out as firewalld 0.9 to 2 lay it out.
+var firewalldBound = func(bridge string) (running, bound, known bool) {
 	c, err := nftables.New()
 	if err != nil {
-		return false, false
+		return false, false, false
 	}
 	t := &nftables.Table{Family: nftables.TableFamilyINet, Name: "firewalld"}
 	chains, err := c.ListChainsOfTableFamily(nftables.TableFamilyINet)
 	if err != nil {
-		return false, false
+		return false, false, false
 	}
 	for _, ch := range chains {
 		if ch.Table.Name != t.Name {
 			continue
 		}
 		running = true
-		// firewalld 2 dispatches by interface here; 1, in the _ZONES chains.
-		if ch.Name != "filter_FORWARD_dispatch" && ch.Name != "filter_FORWARD_ZONES" {
+		// Where each release dispatches forwarded packets by interface.
+		switch ch.Name {
+		case "filter_FORWARD_dispatch", "filter_FORWARD_ZONES", "filter_FORWARD_IN_ZONES":
+		default:
 			continue
 		}
+		known = true
 		rules, err := c.GetRules(t, ch)
 		if err != nil {
 			continue
@@ -71,49 +75,99 @@ var firewalldBound = func(bridge string) (running, bound bool) {
 		for _, r := range rules {
 			for _, e := range r.Exprs {
 				if cmp, ok := e.(*expr.Cmp); ok && string(bytesTrim(cmp.Data)) == bridge {
-					return true, true
+					return true, true, true
 				}
 			}
 		}
 	}
-	return running, false
+	return running, false, known
 }
 
-// bindZone puts bridge in spawnah's zone, for as long as firewalld runs, if
-// firewalld has it in none. A zone an admin chose is left alone.
-func bindZone(bridge string, logf func(string, ...any)) {
-	running, bound := firewalldBound(bridge)
+// keepZone puts bridge in spawnah's zone whenever firewalld has it in none,
+// until done is closed. A zone an admin chose is left alone. Failures are
+// tried again more and more slowly, and said once a minute.
+func keepZone(done <-chan struct{}, bridge string, logf func(string, ...any)) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	var (
+		wait, waited time.Duration
+		said         time.Time
+		reloaded     bool
+	)
+	for {
+		if waited >= wait {
+			waited = 0
+			err := bindZone(bridge, &reloaded)
+			switch {
+			case err == nil:
+				wait = 0
+			case errors.Is(err, errUnknownLayout):
+				return
+			default:
+				wait = min(max(2*wait, 2*time.Second), time.Minute)
+				if time.Since(said) >= time.Minute {
+					logf("putting %s in firewalld's zone %s: %v", bridge, FirewalldZone, err)
+					said = time.Now()
+				}
+			}
+		}
+		select {
+		case <-done:
+			return
+		case <-tick.C:
+			waited += time.Second
+		}
+	}
+}
+
+var errUnknownLayout = errors.New("firewalld's rules are not laid out as expected")
+
+// bindZone puts bridge in spawnah's zone if firewalld has it in none. The
+// zone is installed, and firewalld reloaded, once at most.
+func bindZone(bridge string, reloaded *bool) error {
+	running, bound, known := firewalldBound(bridge)
 	if !running || bound {
-		return
+		return nil
 	}
 	out, err := firewalldCmd("--zone="+FirewalldZone, "--change-interface="+bridge)
-	if err != nil && strings.Contains(out, "INVALID_ZONE") {
+	if err != nil && strings.Contains(out, "INVALID_ZONE") && !*reloaded {
+		*reloaded = true
 		if err = installZone(); err == nil {
 			out, err = firewalldCmd("--zone="+FirewalldZone, "--change-interface="+bridge)
 		}
 	}
 	if err != nil {
-		logf("putting %s in firewalld's zone %s: %v: %s", bridge, FirewalldZone, err, out)
-		return
+		return fmt.Errorf("%w: %s", err, out)
 	}
-	logf("%s is in firewalld's zone %s", bridge, FirewalldZone)
+	if !known {
+		// Bound, but whether it stays so cannot be seen: once is all.
+		return errUnknownLayout
+	}
+	return nil
 }
 
-// installZone writes the zone where firewalld reads its own, and has it read
-// them again. That forgets which interfaces were put in zones while it ran:
-// each network puts its bridge back within a second.
+// installZone writes the zone where firewalld reads its own, unless it is
+// there, and has firewalld read them again. That forgets what was changed in
+// firewalld without --permanent: each network puts its bridge back within a
+// second.
 func installZone() error {
+	there := false
 	for _, f := range zoneFiles {
 		if _, err := os.Stat(f); err == nil {
-			_, err := firewalldCmd("--reload")
-			return err
+			there = true
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(zoneOwn), 0o750); err != nil {
-		return err
-	}
-	if err := os.WriteFile(zoneOwn, ZoneXML, 0o644); err != nil { //nolint:gosec // as firewalld's own zones are
-		return err
+	if !there {
+		if err := os.MkdirAll(filepath.Dir(zoneOwn), 0o750); err != nil {
+			return err
+		}
+		tmp := zoneOwn + ".spawnah-tmp"
+		if err := os.WriteFile(tmp, ZoneXML, 0o644); err != nil { //nolint:gosec // as firewalld's own zones are
+			return err
+		}
+		if err := os.Rename(tmp, zoneOwn); err != nil {
+			return err
+		}
 	}
 	if out, err := firewalldCmd("--reload"); err != nil {
 		return fmt.Errorf("%w: %s", err, out)
@@ -121,14 +175,17 @@ func installZone() error {
 	return nil
 }
 
-// unbindZone takes bridge out of spawnah's zone, if it is there.
+// unbindZone takes bridge out of spawnah's zone, if it is in that zone.
 func unbindZone(bridge string) error {
-	if running, bound := firewalldBound(bridge); !running || !bound {
+	if running, bound, _ := firewalldBound(bridge); !running || !bound {
+		return nil
+	}
+	if zone, err := firewalldCmd("--get-zone-of-interface=" + bridge); err != nil || zone != FirewalldZone {
 		return nil
 	}
 	out, err := firewalldCmd("--zone="+FirewalldZone, "--remove-interface="+bridge)
-	if err != nil && !strings.Contains(out, "UNKNOWN_INTERFACE") && !strings.Contains(out, "ZONE_CONFLICT") {
-		return errors.New(out)
+	if err != nil && !strings.Contains(out, "UNKNOWN_INTERFACE") && !strings.Contains(out, "INVALID_ZONE") {
+		return fmt.Errorf("taking %s out of firewalld's zone %s: %w: %s", bridge, FirewalldZone, err, out)
 	}
 	return nil
 }

@@ -19,10 +19,10 @@ func TestBindZone(t *testing.T) {
 	zoneFiles = []string{filepath.Join(dir, "usr.xml"), filepath.Join(dir, "etc.xml")}
 	zoneOwn = zoneFiles[1]
 
-	running, in := true, map[string]bool{}
+	running, known, in := true, true, map[string]string{}
 	zoneKnown := false
 	var calls []string
-	firewalldBound = func(bridge string) (bool, bool) { return running, in[bridge] }
+	firewalldBound = func(bridge string) (bool, bool, bool) { return running, in[bridge] != "", known }
 	firewalldCmd = func(args ...string) (string, error) {
 		calls = append(calls, strings.Join(args, " "))
 		switch {
@@ -30,38 +30,61 @@ func TestBindZone(t *testing.T) {
 			_, err := os.Stat(zoneOwn)
 			zoneKnown = err == nil
 			return "success", nil
+		case strings.HasPrefix(args[0], "--get-zone-of-interface="):
+			return in[strings.TrimPrefix(args[0], "--get-zone-of-interface=")], nil
 		case !zoneKnown:
 			return "Error: INVALID_ZONE: spawnah", errors.New("exit status 112")
 		case strings.HasPrefix(args[1], "--change-interface="):
-			in[strings.TrimPrefix(args[1], "--change-interface=")] = true
+			in[strings.TrimPrefix(args[1], "--change-interface=")] = "spawnah"
+		case strings.HasPrefix(args[1], "--remove-interface="):
+			delete(in, strings.TrimPrefix(args[1], "--remove-interface="))
 		}
 		return "success", nil
 	}
-	var said []string
-	logf := func(f string, a ...any) { said = append(said, f) }
 
 	// The first time, the zone is written and firewalld told to read it.
-	bindZone("sp-a", logf)
-	if !in["sp-a"] || !slices.Contains(calls, "--reload") {
-		t.Fatalf("calls %v", calls)
+	reloaded := false
+	if err := bindZone("sp-a", &reloaded); err != nil || in["sp-a"] != "spawnah" || !slices.Contains(calls, "--reload") {
+		t.Fatalf("%v %v", err, calls)
 	}
-	if got, err := os.ReadFile(zoneOwn); err != nil || !strings.Contains(string(got), `<zone target="ACCEPT">`) {
+	if got, err := os.ReadFile(zoneOwn); err != nil || !strings.Contains(string(got), `<reject/>`) {
 		t.Errorf("zone file: %v %s", err, got)
 	}
-	// Bound, or in a zone of the admin's, it is left; without firewalld,
-	// nothing is asked.
+	// Bound, or without firewalld, nothing is asked.
 	calls = nil
-	bindZone("sp-a", logf)
+	if err := bindZone("sp-a", &reloaded); err != nil || len(calls) != 0 {
+		t.Errorf("asked again: %v %v", err, calls)
+	}
 	running = false
-	bindZone("sp-b", logf)
-	if len(calls) != 0 {
-		t.Errorf("asked again: %v", calls)
+	if err := bindZone("sp-b", &reloaded); err != nil || len(calls) != 0 {
+		t.Errorf("without firewalld: %v", calls)
 	}
 	running = true
-	if err := unbindZone("sp-a"); err != nil || calls[0] != "--zone=spawnah --remove-interface=sp-a" {
-		t.Errorf("unbind: %v %v", err, calls)
+
+	// firewalld is reloaded once at most, however often the zone is unknown.
+	zoneKnown, calls = false, nil
+	for range 3 {
+		_ = bindZone("sp-c", &reloaded)
 	}
-	if err := unbindZone("sp-none"); err != nil || len(calls) != 1 {
-		t.Errorf("unbind of one in no zone: %v %v", err, calls)
+	if slices.Contains(calls, "--reload") {
+		t.Errorf("reloaded again: %v", calls)
+	}
+	zoneKnown = true
+
+	// Where the binding cannot be seen, it is made once.
+	known = false
+	if err := bindZone("sp-d", &reloaded); !errors.Is(err, errUnknownLayout) || in["sp-d"] != "spawnah" {
+		t.Errorf("unknown layout: %v", err)
+	}
+	known = true
+
+	// Only spawnah's zone is taken away; an admin's stays.
+	in["sp-e"] = "trusted"
+	calls = nil
+	if err := unbindZone("sp-e"); err != nil || in["sp-e"] != "trusted" || slices.ContainsFunc(calls, func(c string) bool { return strings.Contains(c, "remove") }) {
+		t.Errorf("admin's: %v %v", err, calls)
+	}
+	if err := unbindZone("sp-a"); err != nil || in["sp-a"] != "" {
+		t.Errorf("unbind: %v %v", err, in)
 	}
 }
