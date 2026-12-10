@@ -291,6 +291,14 @@ func BridgeName(project, network string) string {
 	return "sp-" + hex.EncodeToString(sum[:])[:10]
 }
 
+// BridgeOwner is the label a network's bridge carries, as its interface
+// alias: BridgeName's hash is short enough that a client of the API could
+// find a network name that clashes with another project's, and the label is
+// how a bridge that is not a network's own is told apart.
+func BridgeOwner(project, network string) string {
+	return "spawnah:" + project + "/" + network
+}
+
 func MachineName(project, vm string) string { return project + "-" + vm }
 
 // FromConfig returns the desired resources, networks first and sorted by

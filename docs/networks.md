@@ -45,6 +45,13 @@ spawnah serves DHCP on a packet socket, so a host firewall cannot block it.
   keeps its default route, and its DNS, there. The network is still on-link, and the host
   still forwards what a guest routes to it. Changing it restarts the network
   and the VMs on it.
+- A network's bridge is named `sp-` and a short hash of the project's and
+  the network's names, and labelled `spawnah:PROJECT/NETWORK` as its
+  interface alias (`ip -d link` shows it). A network whose bridge name
+  would be another project's network's is not made, and one whose bridge
+  is labelled another's does not start: a clash of the hash would otherwise
+  join the two. A bridge an older spawnah made, with no label, is labelled
+  at its network's next start.
 - A VM's `ip` reaches it by DHCP, so the guest must ask for an address in
   the usual way. Giving a running VM an `ip` restarts it.
 - Choose an `ip` nothing is using. A VM that already leased it from the pool

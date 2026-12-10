@@ -16,6 +16,8 @@ import (
 
 type Config struct {
 	Bridge string
+	// Owner labels the bridge, as resource.BridgeOwner makes it.
+	Owner  string
 	Subnet netip.Prefix
 	// Mode is what the guests reach beyond the network.
 	Mode Mode
@@ -90,7 +92,7 @@ func Run(ctx context.Context, c Config) error {
 	if err := subnetFree(c.Bridge, c.Subnet); err != nil {
 		return err
 	}
-	if err := ensureBridge(c.Bridge, netip.PrefixFrom(pool.Gateway(), c.Subnet.Bits())); err != nil {
+	if err := ensureBridge(c.Bridge, c.Owner, netip.PrefixFrom(pool.Gateway(), c.Subnet.Bits())); err != nil {
 		return err
 	}
 	if c.Mode != Isolated {
@@ -141,7 +143,7 @@ func Run(ctx context.Context, c Config) error {
 	case <-ctx.Done():
 		stopWatch()
 		_ = srv.Close()
-		return Down(c.Bridge)
+		return Down(c.Bridge, c.Owner)
 	case err := <-stopped:
 		// The bridge and rules are left for the restarted daemon to adopt,
 		// so running VMs stay connected.
@@ -151,7 +153,7 @@ func Run(ctx context.Context, c Config) error {
 }
 
 func runSwitch(ctx context.Context, c Config) error {
-	if err := ensureBridge(c.Bridge, netip.Prefix{}); err != nil {
+	if err := ensureBridge(c.Bridge, c.Owner, netip.Prefix{}); err != nil {
 		return err
 	}
 	// What a network of another mode left, on a bridge adopted after it
@@ -174,11 +176,23 @@ func runSwitch(ctx context.Context, c Config) error {
 	<-ctx.Done()
 	close(watch)
 	<-watched
-	return Down(c.Bridge)
+	return Down(c.Bridge, c.Owner)
 }
 
 // Down removes a network's firewall rules and bridge.
-func Down(bridge string) error {
+// A bridge labelled another's is left alone, rules and all: its name clashes
+// with this network's, and it is that network's. With owner "", any is
+// taken down.
+func Down(bridge, owner string) error {
+	if owner != "" {
+		got, err := BridgeOwner(bridge)
+		if err != nil {
+			return err
+		}
+		if got != "" && got != owner {
+			return nil
+		}
+	}
 	return errors.Join(unbindZone(bridge), removeFirewall(bridge), removeGuard(bridge), deleteBridge(bridge), releaseForwarding(bridge))
 }
 

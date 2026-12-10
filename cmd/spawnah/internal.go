@@ -125,6 +125,7 @@ func internalNetd(e env, fs *flag.FlagSet, args []string) error {
 	defer stop()
 	return network.Run(ctx, network.Config{
 		Bridge:    *bridge,
+		Owner:     resource.BridgeOwner(*project, *name),
 		Subnet:    prefix,
 		Mode:      modes[*mode],
 		LeaseFile: *leases,
@@ -314,13 +315,14 @@ func internalCtNetDown(_ env, fs *flag.FlagSet, args []string) error {
 
 func internalNetDown(_ env, fs *flag.FlagSet, args []string) error {
 	bridge := fs.String("bridge", "", "bridge interface name")
+	owner := fs.String("owner", "", "leave the bridge alone if it is labelled another's, as spawnah:PROJECT/NETWORK")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *bridge == "" {
 		return fmt.Errorf("--bridge is required")
 	}
-	return network.Down(*bridge)
+	return network.Down(*bridge, *owner)
 }
 
 func internalTapAttach(e env, fs *flag.FlagSet, args []string) error {

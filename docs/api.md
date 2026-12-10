@@ -67,7 +67,9 @@ name no host path and run no command of the client's on the host. Refused:
 - an SSH key given as a file, not written out;
 - an image that is not a registry's, named in full, such as
   `oci-archive:` or `localhost/`, or not in the policy's `images`;
-- `null` for any key: leave it out instead.
+- `null` for any key: leave it out instead;
+- a network whose bridge name, a short hash of the project's and the
+  network's names, is another project's network's: give it another name.
 
 A VM's disk comes from an image in the policy's `images`, or from
 `disk_import`, which must name a digest this same client imported.

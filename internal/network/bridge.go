@@ -35,8 +35,10 @@ func bridgeMAC(name string) net.HardwareAddr {
 }
 
 // ensureBridge makes the bridge, with addr as the host's address on it; with
-// none, the host has no address there and answers no ARP on it.
-func ensureBridge(name string, addr netip.Prefix) error {
+// none, the host has no address there and answers no ARP on it. It is
+// labelled owner's, and one labelled another's is refused: its name clashes.
+// A bridge with no label, made by an older spawnah, is taken.
+func ensureBridge(name, owner string, addr netip.Prefix) error {
 	link, err := netlink.LinkByName(name)
 	switch {
 	case isNotFound(err):
@@ -52,6 +54,13 @@ func ensureBridge(name string, addr netip.Prefix) error {
 		return err
 	case link.Type() != "bridge":
 		return fmt.Errorf("%s exists and is a %s, not a bridge", name, link.Type())
+	case link.Attrs().Alias != "" && link.Attrs().Alias != owner:
+		return fmt.Errorf("bridge %s is %s's, not %s's: the two networks' bridge names clash", name, link.Attrs().Alias, owner)
+	}
+	if owner != "" && link.Attrs().Alias != owner {
+		if err := netlink.LinkSetAlias(link, owner); err != nil {
+			return fmt.Errorf("labelling bridge %s: %w", name, err)
+		}
 	}
 
 	// IPv4 only: a guest's router advertisement could otherwise give the host
@@ -130,6 +139,19 @@ func subnetFree(bridge string, subnet netip.Prefix) error {
 			"give the network a subnet nothing else on this host uses")
 	}
 	return nil
+}
+
+// BridgeOwner is the label of the bridge named: "" for none, or a bridge
+// that is not there.
+func BridgeOwner(name string) (string, error) {
+	link, err := netlink.LinkByName(name)
+	if isNotFound(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return link.Attrs().Alias, nil
 }
 
 func deleteBridge(name string) error {
