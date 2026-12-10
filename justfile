@@ -396,7 +396,7 @@ release-sign tag dir provenance:
     if [[ "${RELEASE_DRY_RUN:-}" == 1 ]]; then
         key=$(mktemp -d); trap 'rm -rf "$key"' EXIT
         run+=(--network=none -e COSIGN_PASSWORD= -v "$key:/key:z")
-        "${run[@]}" {{ cosign_image }} generate-key-pair --output-key-prefix /key/cosign >/dev/null 2>&1
+        "${run[@]}" {{ cosign_image }} generate-key-pair --output-key-prefix /key/cosign >/dev/null
         sign=(--key /key/cosign.key --use-signing-config=false --tlog-upload=false)
         verify=(--key /key/cosign.pub --insecure-ignore-tlog=true)
     else
@@ -405,12 +405,14 @@ release-sign tag dir provenance:
         verify=(--certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$tag"
             --certificate-oidc-issuer https://token.actions.githubusercontent.com)
     fi
-    cd "$dir"
-    shopt -s failglob
-    for f in spawnah-linux-amd64 spawnah-linux-arm64 spawnah-*.rpm SHA256SUMS; do
-        "${run[@]}" {{ cosign_image }} sign-blob --yes "${sign[@]}" --bundle "$f.sigstore.json" "$f"
-        "${run[@]}" {{ cosign_image }} verify-blob --bundle "$f.sigstore.json" "${verify[@]}" "$f"
-    done
+    (
+        cd "$dir"
+        shopt -s failglob
+        for f in spawnah-linux-amd64 spawnah-linux-arm64 spawnah-*.rpm SHA256SUMS; do
+            "${run[@]}" {{ cosign_image }} sign-blob --yes "${sign[@]}" --bundle "$f.sigstore.json" "$f"
+            "${run[@]}" {{ cosign_image }} verify-blob --bundle "$f.sigstore.json" "${verify[@]}" "$f"
+        done
+    )
     just release-files "$tag" "$dir"
 
 # Fails unless DIR holds exactly the files a release publishes, their sums matching
@@ -429,8 +431,8 @@ release-files tag dir:
     assets=(spawnah-linux-amd64 spawnah-linux-arm64 "${amd[0]}" "${arm[0]}")
     want=("${assets[@]}" SHA256SUMS spawnah-"$tag"-provenance.sigstore.json)
     for f in "${assets[@]}" SHA256SUMS; do want+=("$f.sigstore.json"); done
-    got=$(ls -A | LC_ALL=C sort) want=$(printf '%s\n' "${want[@]}" | LC_ALL=C sort)
-    [[ "$got" == "$want" ]] || fail "files differ from a release's:"$'\n'"$(diff <(echo "$want") <(echo "$got") || true)"
+    got=$(ls -A | LC_ALL=C sort) expect=$(printf '%s\n' "${want[@]}" | LC_ALL=C sort)
+    [[ "$got" == "$expect" ]] || fail "files differ from a release's:"$'\n'"$(diff <(echo "$expect") <(echo "$got") || true)"
     [[ "$(awk '{print $2}' SHA256SUMS | LC_ALL=C sort)" == "$(printf '%s\n' "${assets[@]}" | LC_ALL=C sort)" ]] \
         || fail "does not list exactly the binaries & rpms" SHA256SUMS
     sha256sum --quiet -c SHA256SUMS
@@ -503,8 +505,8 @@ release-dry-run:
     #!/usr/bin/env bash
     set -euo pipefail
     tag=v0.0.0-dryrun
-    mkdir -p "{{ dist }}"
-    work=$(mktemp -d "{{ dist }}/release-dry-run.XXXXXX") image=localhost/spawnah-release-dry-run:$$
+    # outside the checkout, as in CI: a recipe that runs just from the wrong directory fails here too
+    work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/release-dry-run.XXXXXX") image=localhost/spawnah-release-dry-run:$$
     trap 'rm -rf "$work"; podman rmi -f "$image" >/dev/null 2>&1 || true' EXIT
     just release-assets "$tag" "$work/assets"
     echo '{}' > "$work/provenance.json"
