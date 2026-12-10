@@ -5,9 +5,11 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/defrostediceman/spawnah/internal/console"
@@ -29,6 +31,7 @@ type apiEvent struct {
 }
 
 // states is each of the namespace's resources' state now, and the revision.
+// A resource's state is told again when its unit changes too.
 func (s *apiServer) states(ctx context.Context, ns string) (map[string]host.Existing, map[string]string, string, error) {
 	project, rec, err := s.project(ns)
 	if err != nil || rec == nil {
@@ -41,7 +44,7 @@ func (s *apiServer) states(ctx context.Context, ns string) (map[string]host.Exis
 	byID, states := map[string]host.Existing{}, map[string]string{}
 	for _, x := range existing {
 		byID[x.ID()] = x
-		states[x.ID()] = s.e.systemd.State(ctx, x.UnitName())
+		states[x.ID()] = s.e.systemd.State(ctx, x.UnitName()) + "\x00" + x.Hash + x.DiskHash + x.ImageDigest
 	}
 	return byID, states, apiRevision(existing), nil
 }
@@ -67,7 +70,10 @@ func (s *apiServer) watch(ctx context.Context, c *varlink.Call) (any, error) {
 	for {
 		byID, now, revision, err := s.states(ctx, p.Namespace)
 		if err != nil {
-			return nil, err
+			// A unit removed as it was read, most likely: tried again next
+			// time, as the connection is the caller's to end now.
+			fmt.Fprintf(s.e.stderr, "api: watch: %v\n", err)
+			now, byID = was, known
 		}
 		stamp := time.Now().UTC().Format(time.RFC3339)
 		ids := make([]string, 0, len(now))
@@ -80,7 +86,8 @@ func (s *apiServer) watch(ctx context.Context, c *varlink.Call) (any, error) {
 				continue
 			}
 			x := byID[id]
-			if err := c.Send(map[string]any{"event": apiEvent{id, kindWord(id), x.Name, now[id], revision, stamp}}); err != nil {
+			state, _, _ := strings.Cut(now[id], "\x00")
+			if err := c.Send(map[string]any{"event": apiEvent{id, kindWord(id), x.Name, state, revision, stamp}}); err != nil {
 				return nil, varlink.ErrHangUp
 			}
 		}
@@ -151,9 +158,10 @@ func (s *apiServer) afterAttach(_ context.Context, c *varlink.Call) error {
 	conn := s.console
 	defer conn.Close()
 	caller := c.Upgraded()
-	done := make(chan struct{}, 2)
+	done := make(chan struct{}, 3)
 	go func() {
 		_, _ = io.Copy(caller, conn)
+		done <- struct{}{}
 		done <- struct{}{}
 	}()
 	go func() {
@@ -164,11 +172,11 @@ func (s *apiServer) afterAttach(_ context.Context, c *varlink.Call) error {
 		_, _ = io.Copy(to, caller)
 		done <- struct{}{}
 	}()
-	// Either end closing ends both.
+	// Either end closing ends both; a caller that only reads may close its
+	// side of the connection, and goes on reading.
 	<-done
-	_ = conn.Close()
-	if cl, ok := caller.(interface{ CloseRead() error }); ok {
-		_ = cl.CloseRead()
+	if s.readOnly {
+		<-done
 	}
 	return nil
 }
