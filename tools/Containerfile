@@ -1,5 +1,5 @@
 # Image pins read by the justfile; Dependabot keeps them current.
 FROM docker.io/library/golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28 AS go
-FROM docker.io/commitlint/commitlint:21.2.3@sha256:33f225c84111a38ebac0c81fa21c488a79709b8a8e04056dfaaf4f80ef20be25 AS commitlint
+FROM docker.io/commitlint/commitlint:21.3.0@sha256:62fd292ea9765218ae76b2db37d61d58b97ed11f1e15bc75d5419376e051ac5a AS commitlint
 FROM ghcr.io/sigstore/cosign/cosign:v3.1.6@sha256:7d08ec40d6f6fd9ced81a498c367ee6d4dd90d73218f58a791f78661bdbef769 AS cosign
 FROM registry.fedoraproject.org/fedora:44@sha256:27aeac3935c2eb2649d7927563e637389a60b2b60d213348c00e0f933d10264a AS fedora
