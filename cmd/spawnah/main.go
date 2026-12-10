@@ -158,6 +158,8 @@ type env struct {
 	interact      func(args, environ []string, mode console.Mode) (int, error)
 	journal       func(ctx context.Context, args []string, stdout, stderr io.Writer) (int, error)
 	installUpdate func(source, target, checksum string) error
+	// consoleDir, if set, holds VMs' console sockets by machine name: tests.
+	consoleDir string
 	// netDown removes what a network's daemon may have left behind.
 	netDown func(bridge string) error
 	// failed, if set, is told of each action of a plan that fails.

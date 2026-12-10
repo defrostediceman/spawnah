@@ -100,14 +100,14 @@ From a platform that runs short-lived network labs for many users, each lab a se
 
 | Item | How it fits |
 |---|---|
-| A root Varlink service, `io.spawnah.Project`, socket-activated | systemd's own IPC. Callers are identified by `SO_PEERCRED` against a policy file per client |
-| `Plan` and `Apply` of a whole project spec, with an expected revision | The revision is a hash of what the project's units record, so it describes the host and there is still no state file. After a partial `Apply` it is the host as left, returned with the errors. A caller that goes away never means "empty" |
-| `List`, `Get`, `Start`, `Stop`, `Restart`, `Reset`, `Destroy` and an event stream | The commands spawnah has, scoped to the caller's projects. `Reset` replaces a VM's disk, firmware variables and TPM, and needs leave to lose data |
-| A console stream, then a vsock channel to the guest | The console socket already exists; the vsock relay is new |
-| Disks only from the caller's import directory | `ImportDisk` copies a file from there into a store kept by digest, and a VM names it with `disk_import = "sha256:…"`. A caller never names a host path. Credential commands, binds, host bridges and host NICs are refused through the API |
-| A network that is only a switch | `mode = "switch"`: a bridge with no host address, subnet, DHCP or guard, for routers and firewalls in the guests. Two such networks may carry the same addresses |
-| Each network's bridge and each card's tap in `inspect` | For a separate capture tool |
-| Ceilings per caller: VMs, memory, processors, disk, networks | Defence in depth for the host; the platform keeps its own quotas |
+| A root Varlink service, `io.spawnah.Project`, socket-activated | Built. `spawnah api enable`. systemd's own IPC. Callers are identified by `SO_PEERCRED` against a policy file per client |
+| `Plan` and `Apply` of a whole project spec, with an expected revision | Built. The revision is a hash of what the project's units record, so it describes the host. Beside each project the service keeps only the namespace and the spec last applied, for `List`. After a partial `Apply` it is the host as left, returned with the errors. A caller that goes away never means "empty" |
+| `List`, `Get`, `Start`, `Stop`, `Restart`, `Reset`, `Destroy` and an event stream | Built. The commands spawnah has, scoped to the caller's projects. `Reset` replaces a VM's disk, firmware variables and TPM, and needs leave to lose data |
+| A console stream, then a vsock channel to the guest | The console is built, as `AttachConsole`; the vsock relay is to come |
+| Disks only from the caller's import directory | Built. `ImportDisk` copies a file from there into a store kept by digest, and a VM names it with `disk_import = "sha256:…"`. A caller never names a host path. Credential commands, binds, host bridges and host NICs are refused through the API |
+| A network that is only a switch | Built. `mode = "switch"`: a bridge with no host address, subnet, DHCP or guard, for routers and firewalls in the guests. Two such networks may carry the same addresses |
+| Each network's bridge and each card's tap in `inspect` | Built. For a separate capture tool |
+| Ceilings per caller: VMs, memory, processors, disk, networks | Built. Defence in depth for the host; the platform keeps its own quotas |
 
 ### Later
 
