@@ -357,6 +357,41 @@ release-assets tag out=(dist / "release"):
     (cd "$out" && sha256sum spawnah-linux-amd64 spawnah-linux-arm64 spawnah-*.rpm > SHA256SUMS)
     cat "$out/SHA256SUMS"
 
+# Signs & pushes the tag of the release PR merged last (run by the maintainer)
+[group('release')]
+release-tag:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    git fetch -q origin main --tags
+    commit=$(git log -1 --format=%H origin/main -- .release-please-manifest.json)
+    [[ -n "$commit" ]] || { echo "no release PR has been merged" >&2; exit 1; }
+    version=$(git show "$commit:.release-please-manifest.json" | jq -er '."."')
+    tag=v$version
+    just release-check-tag "$tag"
+    subject=$(git log -1 --format=%s "$commit")
+    [[ "$subject" == "chore(release): $tag" ]] || { echo "$commit is not the release commit of $tag: $subject" >&2; exit 1; }
+    ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null || { echo "$tag exists" >&2; exit 1; }
+    git tag -s "$tag" -m "$tag" "$commit"
+    git push origin "refs/tags/$tag"
+    echo "pushed $tag ($commit); the Release workflow publishes it"
+
+# Marks the release PR of TAG tagged, so that Release PR opens the next one
+[group('release')]
+[positional-arguments]
+release-mark-tagged tag:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # CI only
+    tag=$1
+    just release-check-tag "$tag"
+    prs=$(gh pr list --repo "$GITHUB_REPOSITORY" --state merged --label "autorelease: pending" --json number,title \
+        | jq -r --arg t "chore(release): $tag" '.[] | select(.title == $t) | .number')
+    for n in $prs; do
+        gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$n/labels/autorelease:%20pending" >/dev/null
+        gh api "repos/$GITHUB_REPOSITORY/issues/$n/labels" -f "labels[]=autorelease: tagged" >/dev/null
+        echo "PR #$n: autorelease: tagged"
+    done
+
 [group('release')]
 [positional-arguments]
 release-verify-tag tag:

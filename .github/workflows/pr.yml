@@ -3,12 +3,14 @@ name: PR
 on:
   pull_request:
     branches: [main]
+  # the release PR's checks, which Release PR starts
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: pr-${{ github.event.pull_request.number }}
+  group: pr-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -25,7 +27,9 @@ jobs:
       - env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: just commitlint "$BASE_SHA" "$HEAD_SHA"
+        run: |
+          if [[ -z "$BASE_SHA" ]]; then HEAD_SHA=$GITHUB_SHA BASE_SHA=$(git merge-base origin/main "$GITHUB_SHA"); fi
+          just commitlint "$BASE_SHA" "$HEAD_SHA"
 
   ci:
     name: just ci

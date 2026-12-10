@@ -70,7 +70,9 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      issues: write
       packages: read
+      pull-requests: write
     steps:
       - uses: defrostediceman/actions/checkout@20ec79442ed24b2cc11a0568f344b99fe631a7a1 # main
       - uses: defrostediceman/actions/setup-just@20ec79442ed24b2cc11a0568f344b99fe631a7a1 # main
@@ -79,3 +81,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REF: ${{ needs.build.outputs.ref }}
         run: just release-publish "$TAG" "$REF"
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: just release-mark-tagged "$TAG"

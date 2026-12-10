@@ -1,0 +1,41 @@
+name: Release PR
+
+# Keeps a "chore(release): vX.Y.Z" PR open with the next version & changelog,
+# from the conventional commits since the last release. Merging it tags
+# nothing: the maintainer signs the tag (just release-tag).
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-pr
+  cancel-in-progress: false
+
+jobs:
+  release-pr:
+    name: Release PR
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - id: release
+        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+        with:
+          token: ${{ github.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          skip-github-release: true
+      # A PR this workflow's token pushes starts no workflow; the checks branch
+      # protection needs are started by hand, on the PR's head
+      - if: steps.release.outputs.prs_created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ fromJSON(steps.release.outputs.pr).headBranchName }}
+        run: gh workflow run pr.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
