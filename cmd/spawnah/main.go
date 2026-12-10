@@ -145,19 +145,23 @@ type env struct {
 	// policyDir holds the API's policies, one per client.
 	policyDir string
 	// policyOwner owns the policies: root, but for tests.
-	policyOwner    uint32
-	authPlain      string
-	systemd        state
-	run            image.Runner
-	bin            string
-	checkBin       func(path string) error
-	digest         func(ctx context.Context, image, authFile string) (string, error)
-	root           bool
-	proc           string
-	cgroup         string
-	interact       func(args, environ []string, mode console.Mode) (int, error)
-	journal        func(ctx context.Context, args []string, stdout, stderr io.Writer) (int, error)
-	installUpdate  func(source, target, checksum string) error
+	policyOwner   uint32
+	authPlain     string
+	systemd       state
+	run           image.Runner
+	bin           string
+	checkBin      func(path string) error
+	digest        func(ctx context.Context, image, authFile string) (string, error)
+	root          bool
+	proc          string
+	cgroup        string
+	interact      func(args, environ []string, mode console.Mode) (int, error)
+	journal       func(ctx context.Context, args []string, stdout, stderr io.Writer) (int, error)
+	installUpdate func(source, target, checksum string) error
+	// netDown removes what a network's daemon may have left behind.
+	netDown func(bridge string) error
+	// failed, if set, is told of each action of a plan that fails.
+	failed         func(id string, err error)
 	onConsole      func(ctx context.Context, socket, command string, out io.Writer) (int, error)
 	running        bool
 	statsEvery     time.Duration
@@ -213,6 +217,7 @@ func main() {
 		onConsole:     runOnConsole,
 		journal:       runJournal,
 		installUpdate: installUpdate,
+		netDown:       network.Down,
 
 		stdoutTerminal: isTerminal(os.Stdout),
 	}
@@ -830,7 +835,7 @@ func (e env) applier(cfg *config.Config) *apply.Applier {
 			_, err := e.run(ctx, "qemu-img", "convert", "-q", "-f", format, "-O", "raw", src, dst)
 			return err
 		},
-		NetDown:  network.Down,
+		NetDown:  e.netDown,
 		IsBridge: network.IsBridge,
 		SafeProgram: func(path string) error {
 			if e.checkBin == nil {
@@ -858,6 +863,7 @@ func (e env) applier(cfg *config.Config) *apply.Applier {
 		Logf:         logf,
 		Root:         e.dataRoot,
 		LeaveStopped: e.leaveStopped,
+		Failed:       e.failed,
 	}
 }
 
