@@ -10,6 +10,7 @@ commitlint_image := shell(_pin, root / "tools/Containerfile", "commitlint")
 cosign_image := shell(_pin, root / "tools/Containerfile", "cosign")
 go_volume := "spawnah-go"
 tool := "go tool -modfile=tools/go.mod"
+nfpm := "go tool -modfile=tools/nfpm/go.mod nfpm"
 
 _lib := '''
 version() {
@@ -150,6 +151,7 @@ mod:
     just go go mod tidy -diff
     just go go mod verify
     just go sh -c 'cd tools && go mod tidy -diff && go mod verify'
+    just go sh -c 'cd tools/nfpm && go mod tidy -diff && go mod verify'
 
 [group('ci')]
 test:
@@ -222,19 +224,25 @@ rpm dir=dist:
     set -euo pipefail
     {{ _lib }}
     dir=$(realpath "${1:-{{ dist }}}") v=$(version)
+    # substituted into sed and YAML below
+    [[ "$dir" =~ ^[A-Za-z0-9._/+-]+$ ]] || { echo "rpm: $dir: use a plainer path" >&2; exit 1; }
     v=${v#v}
-    [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || v=0.0.0-dev
+    if ! [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+        [[ -z "${RELEASE_TAG:-}" ]] || { echo "rpm: no RPM version for $RELEASE_TAG" >&2; exit 1; }
+        v=0.0.0-dev
+    fi
     epoch=$(git log -1 --format=%ct 2>/dev/null || echo 0)
     for arch in amd64 arm64; do
         case $arch in
-            amd64) rpmarch=x86_64 firmware=edk2-ovmf ;;
-            arm64) rpmarch=aarch64 firmware=edk2-aarch64 ;;
+            amd64) rpmarch=x86_64 firmware=edk2-ovmf recommends="swtpm-tools, seabios-bin" ;;
+            arm64) rpmarch=aarch64 firmware=edk2-aarch64 recommends="swtpm-tools" ;;
         esac
         conf="$dir/.nfpm-$arch.yaml"
-        sed -e "s|@ARCH@|$arch|" -e "s|@VERSION@|$v|" -e "s|@BIN@|$dir/spawnah-linux-$arch|" -e "s|@FIRMWARE@|$firmware|" \
-            packaging/nfpm.yaml > "$conf"
+        sed -e "s|@ARCH@|$arch|" -e "s|@VERSION@|$v|" -e "s|@BIN@|$dir/spawnah-linux-$arch|" \
+            -e "s|@FIRMWARE@|$firmware|" -e "s|@RECOMMENDS@|$recommends|" packaging/nfpm.yaml > "$conf"
+        # the file's name keeps the tag's "-": GitHub renames a "~"
         GO_OUT="$dir" just go env SOURCE_DATE_EPOCH="$epoch" \
-            {{ tool }} nfpm package -f "$conf" -p rpm -t "$dir/spawnah-${v//-/\~}-1.$rpmarch.rpm"
+            {{ nfpm }} package -f "$conf" -p rpm -t "$dir/spawnah-$v-1.$rpmarch.rpm"
         rm "$conf"
     done
     ls "$dir"/*.rpm
@@ -271,8 +279,10 @@ reproducible:
     mkdir -p "{{ dist }}"
     a=$(mktemp -d "{{ dist }}/repro-a.XXXXXX") b=$(mktemp -d "{{ dist }}/repro-b.XXXXXX")
     trap 'rm -rf "$a" "$b"' EXIT
-    just build "$a" && just rpm "$a"
-    GO_FRESH_CACHE=1 just build "$b" && just rpm "$b"
+    just build "$a"
+    just rpm "$a"
+    GO_FRESH_CACHE=1 just build "$b"
+    just rpm "$b"
     diff -r "$a" "$b"
     echo "reproducible: $(ls "$a" | wc -l) binaries & rpms byte-identical"
 

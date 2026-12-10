@@ -5,7 +5,7 @@ in the pinned golang image (`just go <cmd>`), so every machine and CI build
 with the same Go.
 
 ```bash
-just ci                  # what every PR must pass: lint, gosec, govulncheck, tests, race, reproducible build
+just ci                  # what every PR must pass: lint, gosec, govulncheck, tests, race, reproducible binaries & RPMs
 just test-e2e            # needs sudo: a real bridge, firewall table and DHCP exchange on this host
 just install             # build and install to /usr/local/bin (or `just install <dir>`)
 just --list
@@ -31,8 +31,8 @@ Conventional `fix` commits call for a patch release, `feat` for a minor release,
 and a `!` or `BREAKING CHANGE` for a major release. The chosen tag remains an
 explicit maintainer decision. Both binaries are stamped with that SemVer tag
 and commit SHA. The workflow publishes the binaries, an RPM for each
-(`spawnah-VERSION-1.x86_64.rpm` and `.aarch64.rpm`, with `~` for a
-prerelease's `-`), `SHA256SUMS`, a GitHub
+(`spawnah-VERSION-1.x86_64.rpm` and `.aarch64.rpm`, VERSION being the tag
+without its `v`), `SHA256SUMS`, a GitHub
 build-provenance attestation, and keyless Sigstore bundles. A tag with a
 prerelease part makes a prerelease. Tests run in a job of their own; only the
 job that builds may sign, and it hands the files to the one that publishes as
