@@ -13,7 +13,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"os"
 	"os/signal"
@@ -86,11 +85,13 @@ Commands:
             the journal: spawnah logs [--follow] [-n LINES] [--since TIME] NAME
   images    List the disks built from images and kept for making VMs;
             "spawnah images prune" removes those no VM was made from,
-            "spawnah images rm DISK..." the ones named; podman's
-            "image ls", "image rm", "rmi" and "image prune -a" do the same
+            "spawnah images rm NAME..." the disks, unpacked images or
+            imports named; podman's "image ls", "image rm", "rmi" and
+            "image prune -a" do the same. Imports go only with images rm
   import    Take a raw or qcow2 disk file in, by its sha256, for a VM's
-            disk_import: spawnah import [--digest sha256:HEX] [--size BYTES] FILE
-  check    Check that this host has what spawnah needs
+            disk_import: spawnah import [--digest sha256:HEX]
+            [--size BYTES] [--json] FILE
+  check     Check that this host has what spawnah needs
   update    Download the latest release with gh, verify its provenance and
             Sigstore signature, and replace this binary
   version   Print the version
@@ -537,35 +538,66 @@ func cmdSpec(e env, name string, args []string) int {
 	return code
 }
 
-// diskFormat refuses a qcow2 with a backing or external data file: copied as
-// root, that other file would end up in the VM's disk.
+// diskFormat is raw or qcow2, read from the file's own header, which refuses
+// a qcow2 that reads another file or is encrypted: copied as root, that other
+// file would end up in the VM's disk.
 func diskFormat(ctx context.Context, run image.Runner, path string) (string, error) {
-	out, err := run(ctx, "qemu-img", "info", "--output=json", path)
+	f, err := os.Open(path) //nolint:gosec // a disk file the spec or the store names
 	if err != nil {
 		return "", err
 	}
-	var info struct {
-		Format   string `json:"format"`
-		Backing  string `json:"backing-filename"`
-		Specific struct {
+	format, err := image.HeaderFormat(f)
+	_ = f.Close()
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", path, err)
+	}
+	return format, checkFormat(ctx, run, path, format)
+}
+
+// checkFormat asks qemu-img, told the format, for what the header check may
+// have missed. A raw file is also probed, only to refuse one that looks like
+// another format.
+func checkFormat(ctx context.Context, run image.Runner, path, format string) error {
+	type info struct {
+		Format    string `json:"format"`
+		Backing   string `json:"backing-filename"`
+		Encrypted bool   `json:"encrypted"`
+		Specific  struct {
 			Data struct {
 				DataFile string `json:"data-file"`
 			} `json:"data"`
 		} `json:"format-specific"`
 	}
-	if err := json.Unmarshal(out, &info); err != nil {
-		return "", fmt.Errorf("qemu-img info: %w", err)
+	read := func(args ...string) (info, error) {
+		var i info
+		out, err := run(ctx, "qemu-img", append([]string{"info", "--output=json"}, args...)...)
+		if err != nil {
+			return i, err
+		}
+		if err := json.Unmarshal(out, &i); err != nil {
+			return i, fmt.Errorf("qemu-img info: %w", err)
+		}
+		return i, nil
+	}
+	i, err := read("-f", format, path)
+	if err != nil {
+		return err
 	}
 	switch {
-	case info.Format != "raw" && info.Format != "qcow2":
-		return "", fmt.Errorf("%s is a %q disk; spawnah copies raw and qcow2", path, info.Format)
-	case info.Backing != "":
-		return "", hint.New(fmt.Sprintf("%s reads a backing file, %s", path, info.Backing),
+	case i.Backing != "":
+		return hint.New(fmt.Sprintf("%s reads a backing file, %s", path, i.Backing),
 			"flatten it into a file of its own first: qemu-img convert -O qcow2 %s FLAT.qcow2", path)
-	case info.Specific.Data.DataFile != "":
-		return "", fmt.Errorf("%s keeps its data in another file, %s; flatten it first", path, info.Specific.Data.DataFile)
+	case i.Specific.Data.DataFile != "":
+		return fmt.Errorf("%s keeps its data in another file, %s; flatten it first", path, i.Specific.Data.DataFile)
+	case i.Encrypted:
+		return fmt.Errorf("%s is encrypted; decrypt it first", path)
+	case format != "raw":
+		return nil
 	}
-	return info.Format, nil
+	if probed, err := read(path); err == nil && probed.Format != "raw" {
+		return fmt.Errorf("%s is a %q disk; spawnah copies raw and qcow2", path, probed.Format)
+	}
+	return nil
 }
 
 type names []string
@@ -772,12 +804,14 @@ func (e env) applier(cfg *config.Config) *apply.Applier {
 		},
 		TreeDir:  filepath.Join(e.cacheDir, image.TreeDir),
 		CacheDir: e.cacheDir,
-		Convert: func(ctx context.Context, src, dst string) error {
-			format, err := diskFormat(ctx, e.run, src)
-			if err != nil {
-				return err
+		Convert: func(ctx context.Context, src, format, dst string) error {
+			if format == "" {
+				var err error
+				if format, err = diskFormat(ctx, e.run, src); err != nil {
+					return err
+				}
 			}
-			_, err = e.run(ctx, "qemu-img", "convert", "-q", "-f", format, "-O", "raw", src, dst)
+			_, err := e.run(ctx, "qemu-img", "convert", "-q", "-f", format, "-O", "raw", src, dst)
 			return err
 		},
 		NetDown:  network.Down,
@@ -816,13 +850,13 @@ func cmdPlan(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 	if err != nil {
 		return exitError, err
 	}
-	if err := e.imports(cfg); err != nil {
-		return exitError, err
-	}
 	desired, unchecked := e.resolved(ctx, cfg, resource.KindVM, resource.KindContainer)
 	e.builtHere(cfg, existing)
 	actions, held, err := e.diff(cfg, desired, existing)
 	if err != nil {
+		return exitError, err
+	}
+	if err := e.imports(actions); err != nil {
 		return exitError, err
 	}
 	e.noteUnrecorded(desired, existing)
@@ -833,20 +867,20 @@ func cmdPlan(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 	return exitOK, nil
 }
 
-// imports refuses a spec whose VMs name a disk that has not been imported.
-// Only root can see the store.
-func (e env) imports(cfg *config.Config) error {
-	for _, name := range slices.Sorted(maps.Keys(cfg.VMs)) {
-		d := cfg.VMs[name].DiskImport
-		if d == "" {
+// imports refuses a plan that makes a VM's disk from an import that is not
+// there. Only root can see the store.
+func (e env) imports(actions []plan.Action) error {
+	for _, a := range actions {
+		if a.Desired == nil || a.Desired.VM == nil || a.Desired.VM.DiskImport == "" || (a.Op != plan.Create && a.Op != plan.Replace) {
 			continue
 		}
+		d := a.Desired.VM.DiskImport
 		if !e.root {
-			fmt.Fprintf(e.stderr, "note: vm.%s: whether %s has been imported is for root to see; run it with sudo\n", name, d)
+			fmt.Fprintf(e.stderr, "note: %s: whether %s has been imported is for root to see; run it with sudo\n", a.ID(), d)
 			continue
 		}
 		if _, err := image.Find(e.cacheDir, d); err != nil {
-			return fmt.Errorf("vm.%s: %w", name, err)
+			return fmt.Errorf("%s: %w", a.ID(), err)
 		}
 	}
 	return nil
@@ -1053,9 +1087,6 @@ func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error
 	if err != nil {
 		return exitError, err
 	}
-	if err := e.imports(cfg); err != nil {
-		return exitError, err
-	}
 	desired, unchecked := e.resolved(ctx, cfg, resource.KindVM, resource.KindContainer)
 	// A spec with nothing in it is far more often a wrong or half-written
 	// file than a wish to remove everything, and destroy exists for that.
@@ -1067,6 +1098,9 @@ func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error
 	e.builtHere(cfg, existing)
 	actions, held, err := e.diff(cfg, desired, existing)
 	if err != nil {
+		return exitError, err
+	}
+	if err := e.imports(actions); err != nil {
 		return exitError, err
 	}
 	e.noteUnrecorded(desired, existing)

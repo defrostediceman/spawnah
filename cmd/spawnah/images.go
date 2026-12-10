@@ -26,9 +26,9 @@ func cmdImages(e env, args []string) int {
 	rm := len(args) > 0 && args[0] == "rm"
 	switch {
 	case rm && len(args) == 1:
-		return e.fail(hint.New("images rm needs the disks or unpacked images to remove", "name them as spawnah images lists them, or by the start of the name"))
+		return e.fail(hint.New("images rm needs the disks, unpacked images or imports to remove", "name them as spawnah images lists them, or by the start of the name"))
 	case len(args) > 0 && !prune && !rm:
-		return e.fail(hint.New(fmt.Sprintf("unexpected argument %q", args[0]), "spawnah images, spawnah images prune, or spawnah images rm DISK..."))
+		return e.fail(hint.New(fmt.Sprintf("unexpected argument %q", args[0]), "spawnah images, spawnah images prune, or spawnah images rm NAME... for disks, unpacked images and imports"))
 	}
 	if !e.root {
 		return e.fail(hint.New("images must be run as root", "run it with sudo"))
@@ -186,18 +186,6 @@ func cmdImages(e env, args []string) int {
 			freed += t.OnDisk
 			nt++
 		}
-		ni := 0
-		for _, i := range imports {
-			if len(users[importName(i.Digest)]) > 0 {
-				continue
-			}
-			if err := image.RemoveImport(e.cacheDir, i.Digest); err != nil {
-				return e.fail(err)
-			}
-			fmt.Fprintf(e.stdout, "removed %s  imported %s\n", importName(i.Digest), config.Size(i.Size))
-			freed += i.OnDisk
-			ni++
-		}
 		left, err := image.Leftovers(e.cacheDir)
 		if err != nil {
 			return e.fail(err)
@@ -207,7 +195,7 @@ func cmdImages(e env, args []string) int {
 			fmt.Fprintf(e.stdout, "%d unpacked image(s) removed; %d kept.\n", nt, len(trees)-nt)
 		}
 		if len(imports) > 0 {
-			fmt.Fprintf(e.stdout, "%d imported disk(s) removed; %d kept.\n", ni, len(imports)-ni)
+			fmt.Fprintf(e.stdout, "%d imported disk(s) kept: they cannot be made again, and go only with images rm.\n", len(imports))
 		}
 		if left > 0 {
 			fmt.Fprintf(e.stdout, "%d leftover(s) of builds that did not finish removed.\n", left)

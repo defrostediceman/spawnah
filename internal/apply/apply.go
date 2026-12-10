@@ -45,8 +45,9 @@ type Applier struct {
 	// Tree pulls a container's image and returns it unpacked, and the
 	// directory the container runs from.
 	Tree func(ctx context.Context, image string, mustPull bool) (tree image.Tree, root string, err error)
-	// Convert writes a raw copy of the disk file src, raw or qcow2, to dst.
-	Convert func(ctx context.Context, src, dst string) error
+	// Convert writes a raw copy of the disk file src to dst. format is raw or
+	// qcow2, as recorded at import; empty, src is examined to find it.
+	Convert func(ctx context.Context, src, format, dst string) error
 	// NetDown removes what a network's daemon may have left behind.
 	NetDown func(bridge string) error
 	// IsBridge reports an error unless the host has a bridge of that name.
@@ -218,8 +219,12 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 	case plan.Replace:
 		// The new base disk first: if the image cannot be had, the VM and
 		// its old disk are left as they were.
-		if from := a.diskSource(act.Desired.VM); from != "" {
-			if _, err := os.Stat(from); err != nil {
+		if noImage(act.Desired.VM) {
+			src, _, err := a.diskSource(act.Desired.VM)
+			if err != nil {
+				return err
+			}
+			if _, err := os.Stat(src); err != nil {
 				return err
 			}
 		} else if _, err := a.Base(ctx, act.Desired.VM, act.Desired.ImageDigest != ""); err != nil {
@@ -267,7 +272,7 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 	if r.Kind == resource.KindVM {
 		// Which cached disk the VM's own came from is recorded likewise: the
 		// one just copied, or for a disk that is kept the one on record.
-		if act.Existing != nil && a.diskSource(r.VM) == "" {
+		if act.Existing != nil && !noImage(r.VM) {
 			r.Base = act.Existing.Base
 		}
 		from, digest, err := a.prepareVM(ctx, r, act.Desired.ImageDigest != "")
@@ -534,9 +539,13 @@ func sortedNames[V any](m map[string]V) []string {
 func (a *Applier) prepareVM(ctx context.Context, r resource.Resource, lookedUp bool) (from, digest string, err error) {
 	dir := a.path(resource.VMDir(r.Project, r.Name))
 	disk := filepath.Join(dir, "disk.raw")
-	if _, err := os.Stat(disk); errors.Is(err, os.ErrNotExist) && a.diskSource(r.VM) != "" {
-		if err := a.copyDisk(ctx, a.diskSource(r.VM), r.VM.Disk, dir, disk); err != nil {
-			return "", "", fmt.Errorf("copying %s: %w", a.diskSource(r.VM), err)
+	if _, err := os.Stat(disk); errors.Is(err, os.ErrNotExist) && noImage(r.VM) {
+		src, format, err := a.diskSource(r.VM)
+		if err != nil {
+			return "", "", err
+		}
+		if err := a.copyDisk(ctx, src, format, r.VM.Disk, dir, disk); err != nil {
+			return "", "", fmt.Errorf("copying %s: %w", src, err)
 		}
 	} else if errors.Is(err, os.ErrNotExist) {
 		// The base disk first: if the image cannot be had, nothing of the
@@ -561,21 +570,25 @@ func (a *Applier) prepareVM(ctx context.Context, r resource.Resource, lookedUp b
 	return from, digest, a.prepareFiles(r, dir)
 }
 
-// diskSource is the file a VM's disk is a copy of, for one with no image.
-func (a *Applier) diskSource(v *resource.VM) string {
-	if v.DiskImport != "" {
-		return a.path(image.ImportPath(a.CacheDir, v.DiskImport))
+func noImage(v *resource.VM) bool { return v.DiskFrom != "" || v.DiskImport != "" }
+
+// diskSource is the file a VM with no image has its disk copied from, and
+// for an import the format recorded when it was taken in.
+func (a *Applier) diskSource(v *resource.VM) (src, format string, err error) {
+	if v.DiskImport == "" {
+		return v.DiskFrom, "", nil
 	}
-	return v.DiskFrom
+	i, err := image.Find(a.path(a.CacheDir), v.DiskImport)
+	return i.Path, i.Format, err
 }
 
-func (a *Applier) copyDisk(ctx context.Context, src string, size uint64, dir, disk string) error {
+func (a *Applier) copyDisk(ctx context.Context, src, format string, size uint64, dir, disk string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	tmp := disk + ".tmp"
 	_ = os.Remove(tmp)
-	if err := a.Convert(ctx, src, tmp); err != nil {
+	if err := a.Convert(ctx, src, format, tmp); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
