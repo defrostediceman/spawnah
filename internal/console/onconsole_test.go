@@ -4,6 +4,7 @@
 package console
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -202,6 +204,58 @@ func TestRunOnConsoleBusy(t *testing.T) {
 	}
 	if _, _, err := runOn(t, socket, strings.Repeat("x", MaxConsoleCommand+1)); err == nil || !strings.Contains(err.Error(), "longer than") {
 		t.Errorf("long: %v", err)
+	}
+}
+
+// fakeConsole answers RunOnConsole as a shell would, each reply in one write:
+// first, then the prompt after a pause, then the marker, the output and the
+// end together, as a busy host's console often delivers them.
+func fakeConsole(t *testing.T, first string, pause time.Duration) string {
+	t.Helper()
+	socket := filepath.Join(t.TempDir(), "console")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = conn.Write([]byte(first))
+		time.Sleep(pause)
+		_, _ = conn.Write([]byte("[root@vm ~]# "))
+		typed := bufio.NewReader(conn)
+		ready, _ := typed.ReadString('\r')
+		m := regexp.MustCompile(`SPAWNAH-READY- ([0-9a-f]{32})`).FindStringSubmatch(ready)
+		if m == nil {
+			return
+		}
+		_, _ = conn.Write([]byte("\r\nSPAWNAH-READY-" + m[1] + "\r\n"))
+		_, _ = typed.ReadString('\r')
+		_, _ = conn.Write([]byte("\r\nSPAWNAH-OUT-" + m[1] + "\r\nhello\r\n\r\nSPAWNAH-END-" + m[1] + " 7\r\n[root@vm ~]# "))
+	}()
+	return socket
+}
+
+// Output in the same read as the marker before it is kept, and a prompt that
+// comes a moment after the last command's end is waited for.
+func TestRunOnConsoleTiming(t *testing.T) {
+	for name, c := range map[string]struct {
+		first string
+		pause time.Duration
+	}{
+		"one read":    {"", 0},
+		"late prompt": {"\r\nSPAWNAH-END-x 0\r\n", 700 * time.Millisecond},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, out, err := runOn(t, fakeConsole(t, c.first, c.pause), "echo hello; exit 7")
+			if err != nil || code != 7 || out != "hello\n" {
+				t.Errorf("code %d, err %v, out %q", code, err, out)
+			}
+		})
 	}
 }
 
