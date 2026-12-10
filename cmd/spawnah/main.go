@@ -652,7 +652,7 @@ func (e env) picked(cfg *config.Config, kind resource.Kind, name string) bool {
 	}
 	for _, vm := range vmNames(cfg) {
 		v := cfg.VMs[vm]
-		if v.Matches(e.selector) && slices.Contains(v.Networks, name) {
+		if v.Matches(e.selector) && slices.ContainsFunc(v.NetCards(), func(c config.Card) bool { return c.Network == name }) {
 			return true
 		}
 	}
@@ -1266,6 +1266,16 @@ func (e env) statusRows(ctx context.Context, cfg *config.Config) []statusRow {
 			row.awaited = row.Address == ""
 		case r.VM.HostBridge != "":
 			row.MAC = r.VM.MAC
+			// The first card on one of the spec's networks is the one with an
+			// address spawnah knows.
+			if i := slices.IndexFunc(r.VM.NICs, func(n resource.NIC) bool { return n.Network != "" }); i >= 0 {
+				nic := r.VM.NICs[i]
+				row.MAC = nic.MAC
+				if st == "active" {
+					row.Address = leasedAddress(r.Project, nic.Network, nic.MAC)
+					row.awaited = row.Address == ""
+				}
+			}
 		}
 		rows = append(rows, row)
 	}

@@ -300,6 +300,36 @@ func TestSeveralCardsUnit(t *testing.T) {
 	}
 }
 
+// Cards as listed: two of the host's bridges, one first, and a network card
+// with its own address.
+func TestCardListUnit(t *testing.T) {
+	c, err := config.Parse("project = \"lab\"\n[network.lan]\nsubnet = \"10.9.0.0/24\"\n[vm.a]\nimage = \"os:1\"\n"+
+		"[[vm.a.cards]]\nbridge = \"br0\"\nmac = \"52:54:00:65:86:61\"\n"+
+		"[[vm.a.cards]]\nbridge = \"br1\"\nmac = \"52:54:00:65:86:62\"\n"+
+		"[[vm.a.cards]]\nnetwork = \"lan\"\nmac = \"52:54:00:65:86:63\"\nip = \"10.9.0.20\"\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs := resource.FromConfig(c)
+	r := rs[len(rs)-1]
+	if r.VM.HostBridge != "br0" || r.VM.MAC != "52:54:00:65:86:61" || r.VM.Network != "" || len(r.VM.NICs) != 2 {
+		t.Fatalf("vm = %+v", r.VM)
+	}
+	br1, lan := r.VM.NICs[0], r.VM.NICs[1]
+	if br1.HostBridge != "br1" || br1.MAC != "52:54:00:65:86:62" || lan.Network != "lan" || lan.MAC != "52:54:00:65:86:63" || lan.IP != "10.9.0.20" {
+		t.Fatalf("nics = %+v", r.VM.NICs)
+	}
+	wantAll(t, "card list", render(r, opts(t)).Content,
+		"Requires=spawnah-lab-net-lan.service\nAfter=spawnah-lab-net-lan.service\nAfter=network-online.target\n",
+		"Environment=SYSTEMD_VMSPAWN_NETWORK_MAC=52:54:00:65:86:61\n",
+		"-netdev tap,id=nic1,ifname="+br1.Tap+",script=no,downscript=no -device virtio-net-pci,netdev=nic1,mac=52:54:00:65:86:62 "+
+			"-netdev tap,id=nic2,ifname="+lan.Tap+",script=no,downscript=no -device virtio-net-pci,netdev=nic2,mac=52:54:00:65:86:63\"\n",
+		"tap-attach --tap "+br1.Tap+" --bridge br1 --timeout 30s\n",
+		"tap-attach --tap "+lan.Tap+" --bridge "+lan.Bridge+" --timeout 30s\n",
+		"tap-attach --tap vt-lab-a --bridge br0 --timeout 30s\n",
+		"--network-tap")
+}
+
 func TestContainerUnit(t *testing.T) {
 	c, err := config.Parse(`project = "lab"
 [vm.web]

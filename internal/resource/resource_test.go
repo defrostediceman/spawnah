@@ -105,6 +105,26 @@ func TestVMAddresses(t *testing.T) {
 	}
 }
 
+// A VM given as cards is the VM networks, bridge, mac and ip gave: moving a
+// spec to cards restarts nothing.
+func TestCardsKeepHash(t *testing.T) {
+	bare := strings.Replace(spec, "networks = [\"lan\"]\n", "", 1)
+	old := load(t, bare+"networks = [\"lan\", \"dmz\"]\nbridge = \"br0\"\nmac = \"52:54:00:aa:bb:cc\"\nip = \"10.50.0.10\"\n")[2]
+	moved := load(t, bare+
+		"[[vm.web.cards]]\nnetwork = \"lan\"\nmac = \"52:54:00:aa:bb:cc\"\nip = \"10.50.0.10\"\n"+
+		"[[vm.web.cards]]\nnetwork = \"dmz\"\n[[vm.web.cards]]\nbridge = \"br0\"\n")[2]
+	if old.Hash != moved.Hash || old.SpecJSON() != moved.SpecJSON() {
+		t.Errorf("networks gave\n%s\ncards\n%s", old.SpecJSON(), moved.SpecJSON())
+	}
+	// A reserved address on a card after the first is the VM's, and changes it.
+	fixed := load(t, bare+
+		"[[vm.web.cards]]\nnetwork = \"lan\"\nmac = \"52:54:00:aa:bb:cc\"\nip = \"10.50.0.10\"\n"+
+		"[[vm.web.cards]]\nnetwork = \"dmz\"\nip = \"10.60.0.9\"\n[[vm.web.cards]]\nbridge = \"br0\"\n")[2]
+	if fixed.VM.NICs[0].IP != "10.60.0.9" || fixed.Hash == old.Hash || fixed.DiskHash != old.DiskHash {
+		t.Errorf("nics %+v; hash moved %v; disk hash moved %v", fixed.VM.NICs, fixed.Hash != old.Hash, fixed.DiskHash != old.DiskHash)
+	}
+}
+
 func TestHashes(t *testing.T) {
 	base := load(t, spec)[2]
 	same := load(t, spec)[2]

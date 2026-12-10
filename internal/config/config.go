@@ -90,6 +90,11 @@ type VM struct {
 	ExtraMACs []string `toml:"-"`
 	// IP is the address the VM's network always leases to it.
 	IP string `toml:"ip"`
+	// Cards are the VM's network cards in the guest's order, in place of
+	// networks, bridge, mac and ip.
+	Cards []Card `toml:"cards"`
+	// derived marks the cards whose MAC Load derived.
+	derived []bool
 	// LogConsole copies the VM's console to the host's journal, so a failed
 	// boot can be read afterwards.
 	LogConsole bool `toml:"log_console"`
@@ -273,23 +278,28 @@ func Parse(data, baseDir string) (*Config, error) {
 		for _, err := range v.validate(c.Networks, baseDir) {
 			errs = append(errs, fmt.Errorf("vm.%s: %w", name, err))
 		}
-		switch {
-		case v.MAC != "" || !v.connected():
-		case v.Bridge != "":
-			// The host's bridge is likely on a network other hosts are on,
-			// and the same spec on two of them must not give one address.
-			v.MAC = deriveMAC(c.Project, name, hostID())
-		default:
-			v.MAC = deriveMAC(c.Project, name, "")
-		}
 		v.ExtraMACs = nil
-		if cards := v.Cards(); len(cards) > 1 {
-			for _, card := range cards[1:] {
-				host := ""
-				if card.Bridge != "" {
-					host = hostID()
+		if len(v.Cards) > 0 {
+			// The first card's address is salted when any card is on the
+			// host's bridge, as it was with bridge, so a spec moved to cards
+			// keeps it.
+			anyBridge := slices.ContainsFunc(v.Cards, func(c Card) bool { return c.Bridge != "" })
+			v.derived = make([]bool, len(v.Cards))
+			for i, card := range v.Cards {
+				if card.MAC == "" {
+					v.Cards[i].MAC = cardMAC(c.Project, name, i, card, card.Bridge != "" || i == 0 && anyBridge)
+					v.derived[i] = true
 				}
-				v.ExtraMACs = append(v.ExtraMACs, deriveMAC(c.Project, name+" card "+card.Network+card.Bridge, host))
+			}
+			c.VMs[name] = v
+			continue
+		}
+		if v.MAC == "" && v.connected() {
+			v.MAC = cardMAC(c.Project, name, 0, Card{}, v.Bridge != "")
+		}
+		if cards := v.NetCards(); len(cards) > 1 {
+			for i, card := range cards[1:] {
+				v.ExtraMACs = append(v.ExtraMACs, cardMAC(c.Project, name, i+1, card, card.Bridge != ""))
 			}
 		}
 		c.VMs[name] = v
@@ -560,6 +570,9 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 		}
 		v.SecureBootVars, v.SecureBootVarsSum = path, sum
 	}
+	if len(v.Cards) > 0 {
+		errs = append(errs, v.validateCards(nets)...)
+	}
 	errs = append(errs, checkNetworks(v.Networks, nets)...)
 	switch {
 	case v.Bridge == "":
@@ -777,16 +790,28 @@ func checkCredentialName(name string) error {
 // maxNetworks leaves room among the 26 PCI slots vmspawn's machine has.
 const maxNetworks = 16
 
+// maxCards leaves the slots past it for disks: 26 cards in all was measured
+// with vmspawn's own devices and nothing else.
+const maxCards = 20
+
 // Card is one of a VM's network cards: on one of the spec's networks, or on
 // a bridge of the host's.
 type Card struct {
-	Network string
-	Bridge  string
+	Network string `toml:"network"`
+	Bridge  string `toml:"bridge"`
+	// MAC is derived from the names when the spec gives none; set by Load.
+	MAC string `toml:"mac"`
+	// IP is the address the card's network always leases to it.
+	IP string `toml:"ip"`
 }
 
-// Cards are the VM's network cards in the order the guest is given them:
-// the spec's networks as listed, then the host's bridge.
-func (v *VM) Cards() []Card {
+// NetCards are the VM's network cards in the order the guest is given them,
+// each with its MAC once loaded: cards as listed, or else the spec's
+// networks as listed, then the host's bridge.
+func (v VM) NetCards() []Card {
+	if len(v.Cards) > 0 {
+		return v.Cards
+	}
 	var out []Card
 	for _, n := range v.Networks {
 		out = append(out, Card{Network: n})
@@ -794,7 +819,80 @@ func (v *VM) Cards() []Card {
 	if v.Bridge != "" {
 		out = append(out, Card{Bridge: v.Bridge})
 	}
+	for i := range out {
+		switch {
+		case i == 0:
+			out[i].MAC = v.MAC
+			if out[i].Network != "" {
+				out[i].IP = v.IP
+			}
+		case i-1 < len(v.ExtraMACs):
+			out[i].MAC = v.ExtraMACs[i-1]
+		}
+	}
 	return out
+}
+
+// cardMAC is a card's address when the spec gives none. One salted with the
+// host is for a host's bridge, likely on a network other hosts are on: the
+// same spec on two of them must not give one address.
+func cardMAC(project, vm string, i int, card Card, salted bool) string {
+	host := ""
+	if salted {
+		host = hostID()
+	}
+	if i == 0 {
+		return deriveMAC(project, vm, host)
+	}
+	return deriveMAC(project, vm+" card "+card.Network+card.Bridge, host)
+}
+
+func (v *VM) validateCards(nets map[string]Network) []error {
+	var errs []error
+	if len(v.Networks) > 0 || v.Bridge != "" || v.MAC != "" || v.IP != "" {
+		errs = append(errs, errors.New("cards: in place of networks, bridge, mac and ip; use one or the other"))
+	}
+	if len(v.Cards) > maxCards {
+		errs = append(errs, fmt.Errorf("cards: at most %d", maxCards))
+	}
+	var networks []string
+	for i, card := range v.Cards {
+		where := fmt.Sprintf("cards[%d]", i)
+		switch {
+		case (card.Network == "") == (card.Bridge == ""):
+			errs = append(errs, fmt.Errorf("%s: give network or bridge, one of them", where))
+		case card.Network != "":
+			networks = append(networks, card.Network)
+		case !bridgeRe.MatchString(card.Bridge):
+			errs = append(errs, fmt.Errorf("%s: bridge %q: not an interface name", where, card.Bridge))
+		case strings.HasPrefix(card.Bridge, "sp-"):
+			errs = append(errs, fmt.Errorf(`%s: bridge %q: names starting "sp-" are spawnah's own networks; use network for one of this spec's`, where, card.Bridge))
+		case slices.ContainsFunc(v.Cards[:i], func(c Card) bool { return c.Bridge == card.Bridge }):
+			errs = append(errs, fmt.Errorf("%s: bridge %q listed twice", where, card.Bridge))
+		}
+		if card.MAC != "" {
+			mac, err := checkMAC(card.MAC)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", where, err))
+			}
+			v.Cards[i].MAC = mac
+		}
+		switch {
+		case card.IP == "":
+		case card.Network == "":
+			errs = append(errs, fmt.Errorf("%s: ip: spawnah gives out no addresses on a bridge of the host's; reserve it where that network's addresses come from", where))
+		default:
+			ip, err := checkIP(card.IP, card.Network, nets)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", where, err))
+			}
+			v.Cards[i].IP = ip
+		}
+	}
+	for _, err := range checkNetworks(networks, nets) {
+		errs = append(errs, fmt.Errorf("cards: %w", err))
+	}
+	return errs
 }
 
 // Starts reports whether the VM is started at boot and by `up`.
@@ -827,7 +925,7 @@ func labelErrors(labels map[string]string) []error {
 	return errs
 }
 
-func (v *VM) connected() bool { return len(v.Networks) > 0 || v.Bridge != "" }
+func (v *VM) connected() bool { return len(v.Networks) > 0 || v.Bridge != "" || len(v.Cards) > 0 }
 
 func (v *VM) validateIP(nets map[string]Network) []error {
 	if len(v.Networks) == 0 {
@@ -924,7 +1022,20 @@ func addressClashes(vms map[string]VM, cts map[string]Container) []error {
 	var all []cards
 	for _, name := range sortedKeys(vms) {
 		v := vms[name]
-		all = append(all, cards{"vm." + name, v.MAC, v.IP, v.ExtraMACs, v.Networks})
+		if len(v.Cards) == 0 {
+			all = append(all, cards{"vm." + name, v.MAC, v.IP, v.ExtraMACs, v.Networks})
+			continue
+		}
+		for i, card := range v.Cards {
+			c := cards{who: "vm." + name, mac: card.MAC, ip: card.IP}
+			if i < len(v.derived) && v.derived[i] {
+				c.mac, c.extra = "", []string{card.MAC}
+			}
+			if card.Network != "" {
+				c.networks = []string{card.Network}
+			}
+			all = append(all, c)
+		}
 	}
 	for _, name := range sortedKeys(cts) {
 		ct := cts[name]

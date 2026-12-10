@@ -191,11 +191,14 @@ func reservedAddresses(unitDir, project, name string) (map[string]netip.Addr, er
 		if e.Kind != resource.KindVM || json.Unmarshal([]byte(e.Spec), &vm) != nil {
 			continue
 		}
-		ip, err := netip.ParseAddr(vm.IP)
-		if err != nil || vm.Network != name || vm.MAC == "" {
-			continue
+		if ip, err := netip.ParseAddr(vm.IP); err == nil && vm.Network == name && vm.MAC != "" {
+			out[vm.MAC] = ip
 		}
-		out[vm.MAC] = ip
+		for _, n := range vm.NICs {
+			if ip, err := netip.ParseAddr(n.IP); err == nil && n.Network == name && n.MAC != "" {
+				out[n.MAC] = ip
+			}
+		}
 	}
 	return out, nil
 }

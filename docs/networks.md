@@ -90,6 +90,33 @@ ip       = "10.50.0.20"   # on lan, the first
 - Each network with a way out gives the guest a default route, so a VM on
   two `nat` networks has two. Make the second network `isolated` when it is
   only for reaching other VMs.
-- Adding or taking away a card restarts the VM. The first card is made by
-  `systemd-vmspawn` and the others are asked of QEMU directly, which is why
-  the first is the only one whose address can be set.
+- Adding or taking away a card restarts the VM.
+
+For more than one of the host's bridges, a card on a bridge before one on a
+network, or an address on every card, list the cards instead:
+
+```toml
+[[vm.db.cards]]
+bridge = "br0"
+mac    = "52:54:00:65:86:61"
+
+[[vm.db.cards]]
+bridge = "br0.22"
+
+[[vm.db.cards]]
+network = "lan"
+mac     = "52:54:00:65:86:62"
+ip      = "10.50.0.20"
+```
+
+- Each card is on a `network` of the spec's or a `bridge` of the host's. Up
+  to 20, 16 of them on networks.
+- Each card sits at the same place on the guest's bus at every start. The
+  first is `systemd-vmspawn`'s own card; the rest follow it in order, so a
+  Fedora guest names these three `enp2s0`, `enp0s4` and `enp0s5`.
+- `mac` and, on a network, `ip` are that card's. A card with no `mac` has
+  one derived from the names, as above, so `networks` and `bridge` moved to
+  cards keep their addresses and the VM is not restarted.
+- `cards` is in place of `networks`, `bridge`, `mac` and `ip`.
+- `status` shows the first card on a network; `inspect` shows every card,
+  with its tap and the bridge it is on.

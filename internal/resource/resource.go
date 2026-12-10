@@ -163,7 +163,9 @@ type NIC struct {
 	Bridge     string `json:"bridge,omitempty"`
 	HostBridge string `json:"host_bridge,omitempty"`
 	MAC        string `json:"mac"`
-	Tap        string `json:"tap"`
+	// IP is omitempty so that cards with none keep their VM's hash.
+	IP  string `json:"ip,omitempty"`
+	Tap string `json:"tap"`
 	// Switch is a card on a network that gives out no addresses.
 	Switch bool `json:"switch,omitempty"`
 }
@@ -361,22 +363,22 @@ func FromConfig(c *config.Config) []Resource {
 				Composefs: in.Composefs, KernelArgs: in.KernelArgs,
 			}
 		}
-		for i, card := range v.Cards() {
+		for i, card := range v.NetCards() {
 			switch {
 			case i == 0 && card.Bridge != "":
 				spec.HostBridge = card.Bridge
-				spec.MAC = v.MAC
+				spec.MAC = card.MAC
 			case i == 0:
 				spec.Network = card.Network
 				spec.Bridge = BridgeName(c.Project, card.Network)
-				spec.MAC = v.MAC
-				spec.IP = v.IP
+				spec.MAC = card.MAC
+				spec.IP = card.IP
 			case card.Bridge != "":
-				spec.NICs = append(spec.NICs, NIC{HostBridge: card.Bridge, MAC: v.ExtraMACs[i-1],
+				spec.NICs = append(spec.NICs, NIC{HostBridge: card.Bridge, MAC: card.MAC,
 					Tap: ExtraTap(c.Project, name, "bridge "+card.Bridge)})
 			default:
 				spec.NICs = append(spec.NICs, NIC{Network: card.Network, Bridge: BridgeName(c.Project, card.Network),
-					MAC: v.ExtraMACs[i-1], Tap: ExtraTap(c.Project, name, "network "+card.Network)})
+					MAC: card.MAC, IP: card.IP, Tap: ExtraTap(c.Project, name, "network "+card.Network)})
 			}
 		}
 		out = append(out, Resource{
