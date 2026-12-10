@@ -134,7 +134,7 @@ func (s *apiServer) openOwn(project, name string) (capture.Source, error) {
 }
 
 // hostCaptures is how many captures may run together, all clients' counted:
-// each may hold some 24 MiB.
+// each may hold some 32 MiB, half of it the kernel's.
 const hostCaptures = 16
 
 // captureSlot takes one of the client's slots for a capture and one of the
@@ -144,11 +144,11 @@ func (s *apiServer) captureSlot(slots int) (func(), error) {
 	if s.e.lockDir == "" {
 		return func() {}, nil
 	}
-	client, err := s.lockSlot(".capture-"+s.pol.Name, slots)
+	client, err := s.lockSlot("captures", ".capture-"+s.pol.Name, slots)
 	if err != nil {
 		return nil, err
 	}
-	all, err := s.lockSlot(".captures", hostCaptures)
+	all, err := s.lockSlot("host_captures", ".captures", hostCaptures)
 	if err != nil {
 		client()
 		return nil, err
@@ -156,8 +156,8 @@ func (s *apiServer) captureSlot(slots int) (func(), error) {
 	return func() { all(); client() }, nil
 }
 
-// lockSlot takes one of the slots named.
-func (s *apiServer) lockSlot(prefix string, slots int) (func(), error) {
+// lockSlot takes one of the slots of what, whose files start with prefix.
+func (s *apiServer) lockSlot(what, prefix string, slots int) (func(), error) {
 	if err := os.MkdirAll(s.e.lockDir, 0o700); err != nil {
 		return nil, err
 	}
@@ -176,7 +176,7 @@ func (s *apiServer) lockSlot(prefix string, slots int) (func(), error) {
 			return nil, err
 		}
 	}
-	return nil, ceilingExceeded("captures", int64(slots), int64(slots)+1)
+	return nil, ceilingExceeded(what, int64(slots), int64(slots)+1)
 }
 
 // afterCapture streams the capture to the caller once it has its reply,
@@ -193,6 +193,7 @@ func (s *apiServer) afterCapture(ctx context.Context, c *varlink.Call) error {
 		_, _ = io.Copy(io.Discard, caller)
 		close(gone)
 	}()
+	fmt.Fprintf(s.e.stderr, "api: %s is capturing %s\n", s.pol.Name, cp.id)
 	st, err := capture.Stream(ctx, cp.src, caller, cp.limits, gone)
 	msg := fmt.Sprintf("api: %s captured %s: %d frames, %d bytes, %d dropped as the caller read too slowly, %d by the kernel; ended by %s",
 		s.pol.Name, cp.id, st.Frames, st.Bytes, st.Dropped, st.Kernel, st.Ended)

@@ -675,12 +675,15 @@ func TestAPICaptureNetwork(t *testing.T) {
 	f.applied("lb0", "lab-a", apiSpec)
 	var opened []string
 	var src *fakeCapture
+	owner, replaced := resource.BridgeOwner("lb0", "seg"), false
 	f.env.openCapture = func(bridge string) (capture.Source, error) {
 		opened = append(opened, bridge)
+		if replaced {
+			owner = resource.BridgeOwner("lb9", "other")
+		}
 		src = &fakeCapture{}
 		return src, nil
 	}
-	owner := resource.BridgeOwner("lb0", "seg")
 	f.env.bridgeOwner = func(string) (string, error) { return owner, nil }
 	upgradeCall := func(params map[string]any) (string, error) {
 		call, _ := json.Marshal(map[string]any{"method": "io.spawnah.Project.CaptureNetwork", "parameters": params, "upgrade": true})
@@ -761,7 +764,12 @@ func TestAPICaptureNetwork(t *testing.T) {
 			t.Errorf("bridge labelled %q: %q, closed %v", owner, out, src.closed.Load())
 		}
 	}
-	owner = resource.BridgeOwner("lb0", "seg")
+	// Its own when the capture was asked for, another's by when it opened.
+	owner, replaced = resource.BridgeOwner("lb0", "seg"), true
+	if out, _ := upgradeCall(map[string]any{"namespace": "lab-a", "network": "seg", "max_bytes": 100}); !strings.Contains(out, "HostError") || !src.closed.Load() {
+		t.Errorf("bridge replaced: %q", out)
+	}
+	owner, replaced = resource.BridgeOwner("lb0", "seg"), false
 
 	// One capture at a time, by default: a second waits for none.
 	release, err := (&apiServer{e: f.env, pol: &iapi.Policy{Name: "lab"}}).captureSlot(1)

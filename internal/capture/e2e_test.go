@@ -8,6 +8,7 @@ package capture
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"net"
 	"os"
 	"testing"
@@ -67,6 +68,8 @@ func TestE2ECapture(t *testing.T) {
 	// A frame from one guest to another: neither MAC is the bridge's.
 	payload := []byte("spawnah capture e2e")
 	frame := append([]byte{0x52, 0x54, 0x00, 0xaa, 0xbb, 0x02, 0x52, 0x54, 0x00, 0xaa, 0xbb, 0x01, 0x88, 0xb5}, payload...)
+	// And one on VLAN 42, as between routers that trunk over a switch.
+	tagged := append(append(append([]byte{}, frame[:12]...), 0x81, 0x00, 0x00, 0x2a), frame[12:]...)
 	gi, err := net.InterfaceByName(guest)
 	if err != nil {
 		t.Fatal(err)
@@ -78,7 +81,9 @@ func TestE2ECapture(t *testing.T) {
 	defer unix.Close(send)
 	go func() {
 		for range 20 {
-			_ = unix.Sendto(send, frame, 0, &unix.SockaddrLinklayer{Ifindex: gi.Index, Halen: 6})
+			for _, f := range [][]byte{frame, tagged} {
+				_ = unix.Sendto(send, f, 0, &unix.SockaddrLinklayer{Ifindex: gi.Index, Halen: 6})
+			}
 			time.Sleep(50 * time.Millisecond)
 		}
 	}()
@@ -88,8 +93,12 @@ func TestE2ECapture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(out.Bytes(), payload) {
-		t.Fatalf("the frame between guests was not captured: %+v", st)
+	if !bytes.Contains(out.Bytes(), frame) {
+		t.Errorf("the frame between guests was not captured: %+v", st)
+	}
+	// Its length on the wire, which the record ends with, has its tag.
+	if !bytes.Contains(out.Bytes(), append(binary.LittleEndian.AppendUint32(nil, uint32(len(tagged))), tagged...)) {
+		t.Errorf("the frame on a VLAN was not captured whole: %+v", st)
 	}
 	t.Logf("%+v", st)
 

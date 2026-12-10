@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"sync"
 	"testing"
@@ -135,6 +136,26 @@ func TestStream(t *testing.T) {
 			t.Fatalf("%v %+v, deadline passed: %v", err, st, w.missed)
 		}
 		records(t, w.b.Bytes())
+	})
+	t.Run("a caller that reads nothing", func(t *testing.T) {
+		defer func(d time.Duration) { writeTimeout = d }(writeTimeout)
+		writeTimeout = 50 * time.Millisecond
+		caller, w := net.Pipe()
+		defer caller.Close()
+		st, err := Stream(context.Background(), &fakeSource{n: 1, size: 60}, w, Limits{Duration: time.Minute, Bytes: 1 << 20}, never)
+		if !errors.Is(err, os.ErrDeadlineExceeded) || st.Ended != "the caller stopped reading" {
+			t.Fatalf("%v %+v", err, st)
+		}
+	})
+	t.Run("the end goes before waiting frames", func(t *testing.T) {
+		// Each write outlasts the capture, and there is always a frame.
+		for range 20 {
+			w := &deadlineWriter{slow: 5 * time.Millisecond}
+			st, err := Stream(context.Background(), &fakeSource{n: 1 << 30, size: 60}, w, Limits{Duration: time.Millisecond, Bytes: 1 << 20}, never)
+			if err != nil || st.Ended != "max_seconds" || st.Frames > 1 {
+				t.Fatalf("%v %+v", err, st)
+			}
+		}
 	})
 }
 

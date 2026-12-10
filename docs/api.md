@@ -3,7 +3,8 @@
 The interface is
 [`api/io.spawnah.Project.varlink`](../api/io.spawnah.Project.varlink).
 `GetInfo`'s `capabilities` say what a host serves; any change to the
-interface comes with a new `api_version`.
+interface that could break a caller comes with a new `api_version`, and a
+method or field that is only added does not.
 
 The API lets a local program that is not root plan and apply whole projects,
 and run the commands spawnah has, within limits set by root. It takes a
@@ -46,7 +47,7 @@ networks = 32
 [capture]                     # leave it out to allow no capture
 max_seconds = 600             # each capture, at most; up to a day
 max_bytes   = "1G"
-at_once     = 2               # captures running together; 1 if not given
+at_once     = 2               # captures running together, 8 at most; 1 if not given
 ```
 
 - The files and the directory must be root's, and writable by nobody else.
@@ -148,12 +149,13 @@ into the disk store, and returns its digest, size and format for
 
 `CaptureNetwork(namespace, network)`, called with `upgrade`, makes the
 connection a pcap stream of what crosses the network's bridge once it has its
-reply: frames between its guests as well as those to and from the host, in
-Wireshark's and tcpdump's format, microsecond timestamps, Ethernet.
+reply: frames between its guests as well as those to and from the host, VLAN
+tags included, in Wireshark's and tcpdump's format, microsecond timestamps,
+Ethernet.
 
 ```sh
 # 30 seconds of the network seg; varlinkctl's stdin must stay open
-sleep 60 | varlinkctl call --upgrade /run/spawnah/io.spawnah.Project \
+sleep 31 | varlinkctl call --upgrade /run/spawnah/io.spawnah.Project \
     io.spawnah.Project.CaptureNetwork '{"namespace":"lab-a","network":"seg","max_seconds":30}' > seg.pcap
 tcpdump -nr seg.pcap
 ```
@@ -167,7 +169,7 @@ start: give it a pipe that stays open, or a terminal.
 - It ends at `max_seconds` or `max_bytes`, whichever comes first, or when the
   network goes down or restarts. Each limit defaults to the policy's, and
   asking for more is `CeilingExceeded`. `max_bytes` counts the pcap's headers
-  too.
+  too, and is at least 24, the first one's.
 - It also ends when the caller closes the connection, or only the side it
   sends on: keep that open, though there is nothing to send.
 - A limit never ends the stream partway through a frame. A caller that reads
@@ -182,8 +184,9 @@ start: give it a pipe that stays open, or a terminal.
   between guests. The kernel undoes that when the capture ends, however its
   process ends.
 - `at_once` captures may run together for a client; another is
-  `CeilingExceeded` with the resource `captures`, as is one more than the 16
-  that may run on the host.
+  `CeilingExceeded` with the resource `captures`. No more than 16 may run on
+  the host, all clients' together; its resource is `host_captures`.
+- A change to the policy does not end a capture that is already running.
 - A capture holds one of the 8 connections a user may have.
 
 ## Example

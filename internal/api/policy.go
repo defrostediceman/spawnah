@@ -60,6 +60,9 @@ const MinCaptureBytes = 24
 // maxCaptureSeconds is a day.
 const maxCaptureSeconds = 24 * 60 * 60
 
+// maxCaptures is as many as the connections a user may hold.
+const maxCaptures = 8
+
 // Allowed reports whether the policy lets the client capture at all.
 func (c Capture) Allowed() bool { return c.MaxSeconds > 0 }
 
@@ -104,6 +107,9 @@ func LoadPolicies(dir string, owner uint32) ([]Policy, error) {
 		}
 		if keys := md.Undecoded(); len(keys) > 0 {
 			return nil, fmt.Errorf("%s: unknown key %q", path, keys[0].String())
+		}
+		if md.IsDefined("capture") && p.Capture == (Capture{}) {
+			return nil, fmt.Errorf("%s: capture: max_seconds and max_bytes are required", path)
 		}
 		p.Name = strings.TrimSuffix(filepath.Base(path), ".toml")
 		if !clientRe.MatchString(p.Name) {
@@ -155,8 +161,8 @@ func (p *Policy) validate() error {
 		if cp.MaxBytes < MinCaptureBytes || cp.MaxBytes > math.MaxInt64 {
 			errs = append(errs, fmt.Errorf("capture: max_bytes is required, from %d", MinCaptureBytes))
 		}
-		if cp.AtOnce < 0 || cp.AtOnce > 16 {
-			errs = append(errs, errors.New("capture: at_once is 1 to 16 if given"))
+		if cp.AtOnce < 0 || cp.AtOnce > maxCaptures {
+			errs = append(errs, fmt.Errorf("capture: at_once is 1 to %d if given", maxCaptures))
 		}
 	}
 	return errors.Join(errs...)

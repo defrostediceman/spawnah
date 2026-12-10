@@ -44,7 +44,7 @@ const MaxSnaplen = 262144
 type Stats struct {
 	Frames  uint64
 	Bytes   int64
-	Dropped uint64 // here, because the caller read too slowly
+	Dropped uint64 // here, unsent as the caller read too slowly
 	Kernel  uint64 // by the kernel, before they could be read
 	// Ended says why it ended.
 	Ended string
@@ -136,6 +136,20 @@ func Stream(ctx context.Context, src Source, w io.Writer, l Limits, hangUp <-cha
 	timer := time.NewTimer(l.Duration)
 	defer timer.Stop()
 	for {
+		// With a frame waiting too, the select below may take either: what
+		// ends the capture goes first.
+		select {
+		case <-ctx.Done():
+			stop("the server stopped")
+			return st, nil
+		case <-hangUp:
+			stop("the caller hung up")
+			return st, nil
+		case <-timer.C:
+			stop("max_seconds")
+			return st, nil
+		default:
+		}
 		select {
 		case <-ctx.Done():
 			stop("the server stopped")
@@ -150,6 +164,7 @@ func Stream(ctx context.Context, src Source, w io.Writer, l Limits, hangUp <-cha
 			// The reader stopped on its own: the interface went.
 			stopped = true
 			stop("the network went down")
+			st.Dropped += uint64(len(frames))
 			return st, readerErr
 		case rec := <-frames:
 			queued.Add(-int64(len(rec)))
