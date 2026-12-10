@@ -284,8 +284,17 @@ func TestAPIPolicies(t *testing.T) {
 func TestAPIEnable(t *testing.T) {
 	f := newFixture(t)
 	f.env.root = true
+	old := apiRunDir
+	t.Cleanup(func() { apiRunDir = old })
+	apiRunDir = filepath.Join(f.dir, "run")
+	if err := os.Mkdir(apiRunDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if code := run(f.env, []string{"api", "enable"}); code != exitOK {
 		t.Fatalf("enable: %s", f.out)
+	}
+	if st, err := os.Stat(apiRunDir); err != nil || st.Mode().Perm() != 0o755 {
+		t.Errorf("run dir: %v %v", err, st.Mode())
 	}
 	data, err := os.ReadFile(filepath.Join(f.env.unitDir, "spawnah-api@.service"))
 	if err != nil || !strings.Contains(string(data), "ExecStart=/usr/local/bin/spawnah internal api") {
