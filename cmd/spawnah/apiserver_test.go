@@ -379,8 +379,16 @@ func TestAPILifecycle(t *testing.T) {
 	if r := f.call(1000, "Reset", map[string]any{"namespace": "lab-new", "name": "r1", "allow_data_loss": true}); errorOf(r) != "NotFound" {
 		t.Errorf("reset in a namespace never applied: %v", r)
 	}
-	if got := withoutPaths("truncate -s 4G /var/lib/storage/spawnah-lb0-r1.volume: permission denied"); got != "truncate -s 4G spawnah-lb0-r1.volume: permission denied" {
-		t.Errorf("paths: %q", got)
+	for in, want := range map[string]string{
+		"truncate -s 4G /var/lib/storage/spawnah-lb0-r1.volume: permission denied": "truncate -s 4G spawnah-lb0-r1.volume: permission denied",
+		`open "/var/lib/spawnah/lb0/api.json"`:                                     `open "api.json"`,
+		"/run/spawnah/x/console: gone":                                             "console: gone",
+		"pull quay.io/fedora/fedora-bootc:42: not found":                           "pull quay.io/fedora/fedora-bootc:42: not found",
+		`Get "https://quay.io/v2/fedora/manifests/42": EOF`:                        `Get "https://quay.io/v2/fedora/manifests/42": EOF`,
+	} {
+		if got := withoutPaths(in); got != want {
+			t.Errorf("paths: %q, not %q", got, want)
+		}
 	}
 	if r := f.call(1000, "Reset", map[string]any{"namespace": "lab-a", "name": "nope", "allow_data_loss": true}); errorOf(r) != "NotFound" {
 		t.Errorf("reset missing: %v", r)

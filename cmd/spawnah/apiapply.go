@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"syscall"
 
 	"github.com/defrostediceman/spawnah/internal/config"
@@ -29,10 +30,14 @@ type resourceError struct {
 
 // hostPathRe is an absolute path of the host's, which a caller is told only
 // the last part of.
-var hostPathRe = regexp.MustCompile(`(/[A-Za-z0-9._@+-]+){2,}`)
+// It starts a word, so an image's name or a URL is left whole.
+var hostPathRe = regexp.MustCompile(`(^|[\s"'(=])((?:/[A-Za-z0-9._@+-]+){2,})`)
 
 func withoutPaths(s string) string {
-	return hostPathRe.ReplaceAllStringFunc(s, filepath.Base)
+	return hostPathRe.ReplaceAllStringFunc(s, func(m string) string {
+		at := strings.Index(m, "/")
+		return m[:at] + filepath.Base(m[at:])
+	})
 }
 
 func toResourceErrors(failed []failure) []resourceError {
