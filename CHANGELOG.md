@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.3](https://github.com/defrostediceman/spawnah/compare/v0.1.2...v0.1.3) (2026-12-10)
+
+
+### Bug Fixes
+
+* **deps:** go 1.27.5, for its standard library's security fixes ([6a806a2](https://github.com/defrostediceman/spawnah/commit/6a806a20f8055589f47c81feb2fbbcc2d2026409))
+* **deps:** update x/net for security fixes ([e73020e](https://github.com/defrostediceman/spawnah/commit/e73020ee32133d38f16aece8d26281204c0b6ed9))
+
 ## [0.1.2](https://github.com/defrostediceman/spawnah/compare/v0.1.1...v0.1.2) (2026-12-10)
 
 
