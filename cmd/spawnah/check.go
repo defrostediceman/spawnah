@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -127,7 +128,10 @@ func firewalldZones(ctx context.Context, e env) (string, error) {
 		if errors.As(err, &ce) && ce.output != "" {
 			err = errors.New(ce.output)
 		}
-		return warning{fmt.Errorf("could not ask firewalld (%v); as root it can be asked", err)}
+		if strings.Contains(strings.ToLower(err.Error()), "authoriz") {
+			return warning{fmt.Errorf("could not ask firewalld (%v); run check as root", err)}
+		}
+		return warning{fmt.Errorf("could not ask firewalld: %v", err)}
 	}
 	def, err := e.run(ctx, "firewall-cmd", "--get-default-zone")
 	if err != nil {
@@ -168,23 +172,30 @@ func firewalldZones(ctx context.Context, e env) (string, error) {
 		if z == "" {
 			z = defZone
 		}
-		if up == "" || z != up {
+		// With the uplink in none, the default zone is the one to share.
+		if want := cmp.Or(up, defZone); z != want {
 			astray = append(astray, n.Bridge)
 		}
 	}
 	if len(bridges) == 0 {
 		return fmt.Sprintf("no nat or routed network here; %s, the uplink, is in %s", uplink, orNone(up)), nil
 	}
-	if len(astray) == 0 {
-		return fmt.Sprintf("%s, the uplink, and every nat or routed network's bridge are in %s", uplink, up), nil
+	if up != "" && len(astray) == 0 {
+		return fmt.Sprintf("%s, the uplink, and every nat or routed network's bridge are in %s (a bridge in no zone is in the default zone, %s)",
+			uplink, up, defZone), nil
 	}
-	want, these := up, astray
+	fix := func(zone string, devs []string) string {
+		return fmt.Sprintf("firewall-cmd --permanent --zone=%s --change-interface=%s, then firewall-cmd --reload", zone, strings.Join(devs, " --change-interface="))
+	}
 	if up == "" {
-		want, these = defZone, append([]string{uplink}, astray...)
+		return "", warning{fmt.Errorf("%s, the uplink, is in no zone: guests may have no way out; %s", uplink, fix(defZone, append([]string{uplink}, astray...)))}
 	}
-	return "", warning{fmt.Errorf("%s, the uplink, is in %s, and %s in another: guests on them may have no way out; "+
-		"put them in one zone with firewall-cmd --permanent --zone=%s --change-interface=%s, then firewall-cmd --reload",
-		uplink, orNone(up), strings.Join(astray, ", "), want, strings.Join(these, " --change-interface="))}
+	are := "are"
+	if len(astray) == 1 {
+		are = "is"
+	}
+	return "", warning{fmt.Errorf("%s %s in another zone than %s, the uplink %s's: guests on them may have no way out; %s",
+		strings.Join(astray, ", "), are, up, uplink, fix(up, astray))}
 }
 
 func orNone(zone string) string {

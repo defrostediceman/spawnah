@@ -1634,7 +1634,7 @@ func TestFirewalldZones(t *testing.T) {
 	f := newFixture(t)
 	f.writeSpec(spec + "\n[network.out]\nsubnet = \"10.51.0.0/24\"\n\n[network.seg]\nmode = \"switch\"\n")
 	f.install()
-	lan, out := resource.BridgeName("lab", "lan"), resource.BridgeName("lab", "out")
+	lan := resource.BridgeName("lab", "lan")
 	zones := map[string]string{"eth0": "FedoraServer"}
 	firewalld, route, denied := "active\n", `[{"dst":"default","gateway":"192.0.2.1","dev":"eth0"}]`, false
 	f.env.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
@@ -1660,17 +1660,17 @@ func TestFirewalldZones(t *testing.T) {
 	check := func() (string, error) { return firewalldZones(context.Background(), f.env) }
 
 	// In no zone, the bridges are in the default zone, the uplink's.
-	if got, err := check(); err != nil || got != "eth0, the uplink, and every nat or routed network's bridge are in FedoraServer" {
+	if got, err := check(); err != nil || !strings.HasPrefix(got, "eth0, the uplink, and every nat or routed network's bridge are in FedoraServer (") {
 		t.Errorf("default zone: %q %v", got, err)
 	}
 	zones[lan] = "trusted"
-	if _, err := check(); !errors.As(err, new(warning)) || !strings.Contains(err.Error(), "eth0, the uplink, is in FedoraServer, and "+lan+" in another") ||
+	if _, err := check(); !errors.As(err, new(warning)) || !strings.Contains(err.Error(), lan+" is in another zone than FedoraServer, the uplink eth0's") ||
 		!strings.Contains(err.Error(), "--zone=FedoraServer --change-interface="+lan+", then") {
 		t.Errorf("one astray: %v", err)
 	}
 	delete(zones, "eth0")
-	if _, err := check(); err == nil || !strings.Contains(err.Error(), "eth0, the uplink, is in no zone, and "+lan+", "+out+" in another") ||
-		!strings.Contains(err.Error(), "--zone=FedoraServer --change-interface=eth0 --change-interface="+lan+" --change-interface="+out) {
+	if _, err := check(); !errors.As(err, new(warning)) || !strings.Contains(err.Error(), "eth0, the uplink, is in no zone: guests may have no way out") ||
+		!strings.Contains(err.Error(), "--zone=FedoraServer --change-interface=eth0 --change-interface="+lan+", then") {
 		t.Errorf("uplink in none: %v", err)
 	}
 	// A multipath default route names its uplink in its next hops.
@@ -1680,8 +1680,18 @@ func TestFirewalldZones(t *testing.T) {
 	if got, err := check(); err != nil || !strings.HasPrefix(got, "eth1, the uplink") {
 		t.Errorf("multipath: %q %v", got, err)
 	}
+	f.writeSpec(spec)
+	if err := os.Remove(filepath.Join(f.env.unitDir, "spawnah-lab-net-out.service")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(f.env.unitDir, "spawnah-lab-net-lan.service")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := check(); err != nil || got != "no nat or routed network here; eth1, the uplink, is in FedoraServer" {
+		t.Errorf("none: %q %v", got, err)
+	}
 	denied = true
-	if _, err := check(); !errors.As(err, new(warning)) || !strings.Contains(err.Error(), "could not ask firewalld (Authorization failed.)") {
+	if _, err := check(); !errors.As(err, new(warning)) || !strings.Contains(err.Error(), "could not ask firewalld (Authorization failed.); run check as root") {
 		t.Errorf("denied: %v", err)
 	}
 	firewalld = "inactive\n"

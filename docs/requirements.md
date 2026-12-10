@@ -14,7 +14,8 @@ no rootless mode.
 `spawnah check` reports each of these as ok or failed, and the two that only
 some VMs need (Secure Boot firmware and `swtpm`) as ok or missing. Where
 firewalld runs, it also says whether the uplink and the bridges of `nat` and
-`routed` networks share a zone, without which guests may have no way out.
+`routed` networks share a zone, without which guests may have no way out,
+and warns if not.
 
 What a VM can be depends on the options this host's `systemd-vmspawn` has,
 which spawnah reads from its `--help`. `check` lists each kind of VM as ok or
