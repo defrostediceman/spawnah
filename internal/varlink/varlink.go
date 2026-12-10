@@ -14,10 +14,11 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 )
 
 // MaxMessage is the largest request read.
-const MaxMessage = 16 << 20
+const MaxMessage = 1 << 20
 
 // Call is one request.
 type Call struct {
@@ -34,6 +35,8 @@ type Call struct {
 type Error struct {
 	Name       string
 	Parameters any
+	// Final ends the connection once the reply is sent.
+	Final bool
 }
 
 func (e *Error) Error() string {
@@ -44,7 +47,7 @@ func (e *Error) Error() string {
 // InvalidParameter is the standard error for a parameter that is missing,
 // unknown or of the wrong type.
 func InvalidParameter(name string) *Error {
-	return &Error{"org.varlink.service.InvalidParameter", map[string]string{"parameter": name}}
+	return &Error{Name: "org.varlink.service.InvalidParameter", Parameters: map[string]string{"parameter": name}}
 }
 
 // Decode reads the call's parameters into v, refusing any it does not know.
@@ -100,6 +103,8 @@ type Service struct {
 	// After, if set, is run once a call called with upgrade has its reply,
 	// and the connection is then left to it.
 	After map[string]func(ctx context.Context, c *Call) error
+	// Idle, if set, is how long a caller may take to send its next call.
+	Idle time.Duration
 }
 
 type reply struct {
@@ -150,7 +155,13 @@ func (c *conn) read() ([]byte, error) {
 // a call is upgraded.
 func (s *Service) Serve(ctx context.Context, rw io.ReadWriter) error {
 	c := &conn{r: bufio.NewReader(rw), w: rw}
+	deadline, _ := rw.(interface{ SetReadDeadline(time.Time) error })
 	for {
+		if s.Idle > 0 && deadline != nil {
+			if err := deadline.SetReadDeadline(time.Now().Add(s.Idle)); err != nil {
+				return err
+			}
+		}
 		msg, err := c.read()
 		if errors.Is(err, io.EOF) {
 			return nil
@@ -177,6 +188,14 @@ func (s *Service) Serve(ctx context.Context, rw io.ReadWriter) error {
 		}
 		if err != nil {
 			return err
+		}
+		if verr != nil && verr.Final {
+			return nil
+		}
+		if s.Idle > 0 && deadline != nil {
+			if err := deadline.SetReadDeadline(time.Time{}); err != nil {
+				return err
+			}
 		}
 		if after := s.After[call.Method]; after != nil && call.Upgrade && verr == nil {
 			return after(ctx, call)
@@ -205,16 +224,16 @@ func (s *Service) dispatch(ctx context.Context, c *Call) (any, error) {
 		case "org.varlink.service":
 			return map[string]string{"description": serviceDescription}, nil
 		}
-		return nil, &Error{"org.varlink.service.InterfaceNotFound", map[string]string{"interface": p.Interface}}
+		return nil, &Error{Name: "org.varlink.service.InterfaceNotFound", Parameters: map[string]string{"interface": p.Interface}}
 	case iface != s.Interface:
-		return nil, &Error{"org.varlink.service.InterfaceNotFound", map[string]string{"interface": iface}}
+		return nil, &Error{Name: "org.varlink.service.InterfaceNotFound", Parameters: map[string]string{"interface": iface}}
 	}
 	m, ok := s.Methods[name]
 	if !ok {
-		return nil, &Error{"org.varlink.service.MethodNotFound", map[string]string{"method": c.Method}}
+		return nil, &Error{Name: "org.varlink.service.MethodNotFound", Parameters: map[string]string{"method": c.Method}}
 	}
 	if c.Upgrade && s.After[c.Method] == nil {
-		return nil, &Error{"org.varlink.service.InvalidParameter", map[string]string{"parameter": "upgrade"}}
+		return nil, &Error{Name: "org.varlink.service.InvalidParameter", Parameters: map[string]string{"parameter": "upgrade"}}
 	}
 	return m(ctx, c)
 }

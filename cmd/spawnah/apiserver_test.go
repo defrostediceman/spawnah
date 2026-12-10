@@ -22,6 +22,7 @@ import (
 const testPolicy = `uid = 1000
 namespaces = "lab-"
 project_prefix = "lb"
+images = ["quay.io/fedora/", "quay.io/a/"]
 
 [ceilings]
 vms = 2
@@ -125,6 +126,9 @@ func TestAPIPlan(t *testing.T) {
 		{`{"vm": {"r1": {"image": "quay.io/a/b:1", "cpus": "two"}}}`, "", "cpus"},
 		{`{"vm": {"r1": {"image": "quay.io/a/b:1", "networks": ["nope"]}}}`, "vm.r1", "nope"},
 		{`[1]`, "", "not a JSON object"},
+		{`{"vm": {"r1": {"image": "docker.io/evil/root:1"}}}`, "vm.r1", "not among the images this client may use"},
+		{`{"vm": {"r1": {"image": "quay.io/fedora.evil/x:1"}}}`, "vm.r1", "not among the images"},
+		{`{"vm": {"r1": {"image": "quay.io/a/b:1", "labels": {"k": null}}}}`, "vm.r1", "null"},
 	} {
 		r := f.call(1000, "Plan", map[string]any{"namespace": "lab-a", "spec": json.RawMessage(c.spec)})
 		msg, _ := param(r, "message").(string)
@@ -132,6 +136,18 @@ func TestAPIPlan(t *testing.T) {
 		if errorOf(r) != "InvalidSpec" || id != c.id || !strings.Contains(msg, c.says) {
 			t.Errorf("%s: %v", c.spec, r)
 		}
+	}
+
+	// Sums that would wrap round are as large as can be.
+	wrap := `{"vm": {"a": {"image": "quay.io/a/b:1", "memory": "8388608T"}, "b": {"image": "quay.io/a/b:1", "memory": "8388608T"}}}`
+	if r := f.call(1000, "Plan", map[string]any{"namespace": "lab-a", "spec": json.RawMessage(wrap)}); errorOf(r) != "CeilingExceeded" || param(r, "resource") != "memory" {
+		t.Errorf("wrapped memory: %v", r)
+	}
+	if r := f.call(1000, "Apply", map[string]any{"namespace": "lab-a"}); r["error"] != "org.varlink.service.MethodNotImplemented" {
+		t.Errorf("apply: %v", r)
+	}
+	if r := f.call(1000, "Plan", map[string]any{"namespace": "lab-a", "spec": spec, "allow_data_loss": true}); r["error"] != "org.varlink.service.InvalidParameter" {
+		t.Errorf("plan's allow_data_loss: %v", r)
 	}
 
 	big := `{"vm": {"a": {"image": "quay.io/a/b:1", "memory": "6G"}, "b": {"image": "quay.io/a/b:1", "memory": "6G"}}}`
@@ -253,8 +269,8 @@ func TestAPIPolicies(t *testing.T) {
 	if _, err := iapi.LoadPolicies(dir, owner); err == nil || !strings.Contains(err.Error(), "overlaps") {
 		t.Errorf("overlap: %v", err)
 	}
-	write("b.toml", "uid = 1001\nproject_prefix = \"x\"\n")
-	if _, err := iapi.LoadPolicies(dir, owner); err == nil || !strings.Contains(err.Error(), "ceilings") {
+	write("b.toml", "uid = 1001\nproject_prefix = \"x\"\nimages = [\"quay.io/a\"]\n")
+	if _, err := iapi.LoadPolicies(dir, owner); err == nil || !strings.Contains(err.Error(), "ceilings") || !strings.Contains(err.Error(), "ending in /") {
 		t.Errorf("no ceilings: %v", err)
 	}
 	if err := os.Chmod(filepath.Join(dir, "a.toml"), 0o666); err != nil {

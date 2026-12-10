@@ -2,7 +2,7 @@
 # runs the commands spawnah has, within the namespaces its policy allows.
 # A namespace is the caller's own opaque name; spawnah derives the project.
 # A string that can be empty means none when "".
-# Every method can also return PolicyDenied.
+# Every method can also return PolicyDenied and HostError.
 interface io.spawnah.Project
 
 type Kind (vm, container, network)
@@ -175,6 +175,9 @@ method ImportDisk(
 error RevisionConflict (current: string)
 
 error PolicyDenied (reason: string)
+
+# Something on the host failed; the host's journal says what.
+error HostError ()
 
 error NotFound (id: string)
 
