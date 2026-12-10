@@ -17,14 +17,17 @@ What a VM can be depends on the options this host's `systemd-vmspawn` has,
 which spawnah reads from its `--help`. `check` lists each kind of VM as ok or
 missing, with the systemd release that brings it:
 
-| VMs | Need | systemd |
-|---|---|---|
-| Any | `--keep-unit` | 258 |
-| UEFI, the default | `--efi-nvram-state` | 261 |
-| BIOS | `--firmware=bios` | 261 |
-| Ephemeral | `--ephemeral` | 260 |
-| With a data disk | `--bind-volume` | 261 |
-| With Secure Boot | `--firmware-features`, or `--efi-nvram-template` for your own keys | 261 |
+| VMs | Need | systemd | Before that |
+|---|---|---|---|
+| Any | `--keep-unit` | 258 | Refused |
+| UEFI, the default | `--efi-nvram-state` | 261 | Run, but firmware variables are not kept from one start to the next |
+| BIOS | `--firmware=bios` | 261 | Run on SeaBIOS (`seabios-bin`), which spawnah describes to vmspawn as firmware |
+| Ephemeral | `--ephemeral` | 260 | Run with QEMU's `-snapshot`, as systemd 260's `--ephemeral` does |
+| With a data disk | `--bind-volume` | 261 | Attached by spawnah through QEMU, as `--bind-volume` attaches it |
+| With Secure Boot | `--firmware-features`, or `--efi-nvram-template` for your own keys | 261 | Refused |
+
+The choice is made each time a VM starts, so a host whose systemd is upgraded
+uses the newer options at the next start, with no change to the VM's unit.
 
 `check` fails when neither UEFI nor BIOS VMs can run. `--help` does not always
 list `--firmware`'s values; where it does not, BIOS is judged by the release.
