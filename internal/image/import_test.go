@@ -155,12 +155,28 @@ func TestImport(t *testing.T) {
 	}
 }
 
-// A raw disk whose first bytes look like a qcow2's is still raw once
-// imported: what was recorded is what is used.
+// The header decides the format, recorded once at import.
 func TestHeaderFormat(t *testing.T) {
-	for b, want := range map[string]string{"": "raw", "QF": "raw", "boot": "raw", string(qcow2(0, 0, 0)): "qcow2"} {
+	dirtyCorrupt := string(qcow2(0, 0, 1<<0|1<<1|1<<3|1<<4))
+	for b, want := range map[string]string{"": "raw", "QF": "raw", "boot": "raw", string(qcow2(0, 0, 0)): "qcow2", dirtyCorrupt: "qcow2"} {
 		if got, err := HeaderFormat(bytes.NewReader([]byte(b))); err != nil || got != want {
 			t.Errorf("%q: %s, %v", b[:min(len(b), 4)], got, err)
+		}
+	}
+	vdi := make([]byte, 512)
+	copy(vdi[0x40:], "\x7f\x10\xda\xbe")
+	for name, b := range map[string][]byte{
+		"vmdk sparse":     []byte("KDMV\x01\x00\x00\x00"),
+		"vmdk descriptor": []byte("# Disk DescriptorFile\nRW 8 FLAT \"/dev/sda\" 0\n"),
+		"vhd":             []byte("conectix"),
+		"vhdx":            []byte("vhdxfile"),
+		"qed":             []byte("QED\x00"),
+		"luks":            []byte("LUKS\xba\xbe\x00\x01"),
+		"vdi":             vdi,
+		"unknown feature": qcow2(0, 0, 1<<5),
+	} {
+		if got, err := HeaderFormat(bytes.NewReader(b)); err == nil {
+			t.Errorf("%s: taken as %s", name, got)
 		}
 	}
 }

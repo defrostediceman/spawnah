@@ -301,7 +301,8 @@ disk_import = "sha256:3f2a…"
 - Its format, raw or qcow2, is read from its header when it is taken in and
   kept with it; the copy is checked, so the file cannot change between the
   check and its use. A qcow2 that reads another file or is encrypted is
-  refused.
+  refused, and so is a file that starts as another format, such as VMDK or
+  VHD; qemu is never left to guess a format.
 - Importing a file that is already there changes nothing.
 - `plan` and `up` refuse a VM they would make from an import that is not
   there.

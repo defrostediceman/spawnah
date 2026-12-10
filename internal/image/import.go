@@ -54,13 +54,45 @@ func digestHex(digest string) (string, error) {
 	return h, nil
 }
 
+// otherFormats are the start of disk formats qemu reads that spawnah does
+// not, by offset. A file that starts as one of them is refused, never handed
+// to qemu to guess at: some name other files that qemu would open.
+var otherFormats = []struct {
+	at          int
+	magic, name string
+}{
+	{0, "KDMV", "vmdk"},
+	{0, "# Disk DescriptorFile", "vmdk"},
+	{0, "conectix", "vhd"},
+	{0, "vhdxfile", "vhdx"},
+	{0, "QED\x00", "qed"},
+	{0, "LUKS\xba\xbe", "luks"},
+	{0x40, "\x7f\x10\xda\xbe", "vdi"},
+	{0, "WithoutFreeSpace", "parallels"},
+	{0, "WithouFreSpacExt", "parallels"},
+	{0, "Bochs Virtual HD Image", "bochs"},
+	{0, "#!/bin/sh\n#V2.0 Format\nmodprobe cloop", "cloop"},
+}
+
+// qcowKnown are the qcow2 incompatible features qemu reads within the file
+// itself: dirty, corrupt, compression type and extended L2 entries. Bit 2,
+// an external data file, and any newer one are refused.
+const qcowKnown = 1<<0 | 1<<1 | 1<<3 | 1<<4
+
 // HeaderFormat reads a disk's first bytes: qcow2 if they say so, else raw. A
-// qcow2 that reads another file or is encrypted is refused.
+// qcow2 that reads another file, is encrypted or has a feature not known, and
+// a file that starts as another format, are refused.
 func HeaderFormat(r io.ReaderAt) (string, error) {
-	h := make([]byte, 104)
+	h := make([]byte, 512)
 	n, err := r.ReadAt(h, 0)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return "", err
+	}
+	h = h[:n]
+	for _, o := range otherFormats {
+		if len(h) >= o.at+len(o.magic) && string(h[o.at:o.at+len(o.magic)]) == o.magic {
+			return "", fmt.Errorf("a %s disk; spawnah takes raw and qcow2", o.name)
+		}
 	}
 	if n < 4 || !bytes.Equal(h[:4], qcowMagic) {
 		return "raw", nil
@@ -74,8 +106,13 @@ func HeaderFormat(r io.ReaderAt) (string, error) {
 		return "", hint.New("the qcow2 reads a backing file", "flatten it into a file of its own first: qemu-img convert -O qcow2 IN.qcow2 FLAT.qcow2")
 	case binary.BigEndian.Uint32(h[32:36]) != 0:
 		return "", errors.New("the qcow2 is encrypted; decrypt it first")
-	case version >= 3 && n >= 80 && binary.BigEndian.Uint64(h[72:80])&(1<<2) != 0:
+	case version < 3:
+	case n < 80:
+		return "", errors.New("a qcow2 header too short to read")
+	case binary.BigEndian.Uint64(h[72:80])&(1<<2) != 0:
 		return "", errors.New("the qcow2 keeps its data in another file; flatten it first")
+	case binary.BigEndian.Uint64(h[72:80])&^qcowKnown != 0:
+		return "", fmt.Errorf("the qcow2 uses features spawnah does not know (%#x)", binary.BigEndian.Uint64(h[72:80])&^qcowKnown)
 	}
 	return "qcow2", nil
 }
@@ -181,6 +218,11 @@ func openImport(src string) (*os.File, os.FileInfo, error) {
 	}
 	f, err := os.OpenFile("/proc/self/fd/"+strconv.Itoa(fd), os.O_RDONLY|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
+		return nil, nil, err
+	}
+	// Non-blocking only so that nothing could wait in the open itself.
+	if err := unix.SetNonblock(int(f.Fd()), false); err != nil { //nolint:gosec // a descriptor fits an int
+		_ = f.Close()
 		return nil, nil, err
 	}
 	info, err := f.Stat()

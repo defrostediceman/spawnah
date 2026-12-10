@@ -555,9 +555,15 @@ func diskFormat(ctx context.Context, run image.Runner, path string) (string, err
 	return format, checkFormat(ctx, run, path, format)
 }
 
+// qemu-img is only ever told the format, never left to guess it, and is
+// given no longer than these.
+const (
+	qemuInfoTimeout    = time.Minute
+	qemuConvertTimeout = 6 * time.Hour
+)
+
 // checkFormat asks qemu-img, told the format, for what the header check may
-// have missed. A raw file is also probed, only to refuse one that looks like
-// another format.
+// have missed.
 func checkFormat(ctx context.Context, run image.Runner, path, format string) error {
 	type info struct {
 		Format    string `json:"format"`
@@ -571,6 +577,8 @@ func checkFormat(ctx context.Context, run image.Runner, path, format string) err
 	}
 	read := func(args ...string) (info, error) {
 		var i info
+		ctx, cancel := context.WithTimeout(ctx, qemuInfoTimeout)
+		defer cancel()
 		out, err := run(ctx, "qemu-img", append([]string{"info", "--output=json"}, args...)...)
 		if err != nil {
 			return i, err
@@ -592,11 +600,6 @@ func checkFormat(ctx context.Context, run image.Runner, path, format string) err
 		return fmt.Errorf("%s keeps its data in another file, %s; flatten it first", path, i.Specific.Data.DataFile)
 	case i.Encrypted:
 		return fmt.Errorf("%s is encrypted; decrypt it first", path)
-	case format != "raw":
-		return nil
-	}
-	if probed, err := read(path); err == nil && probed.Format != "raw" {
-		return fmt.Errorf("%s is a %q disk; spawnah copies raw and qcow2", path, probed.Format)
 	}
 	return nil
 }
@@ -812,6 +815,8 @@ func (e env) applier(cfg *config.Config) *apply.Applier {
 					return err
 				}
 			}
+			ctx, cancel := context.WithTimeout(ctx, qemuConvertTimeout)
+			defer cancel()
 			_, err := e.run(ctx, "qemu-img", "convert", "-q", "-f", format, "-O", "raw", src, dst)
 			return err
 		},
