@@ -281,6 +281,22 @@ disk      = "40G"
 - The copy needs room for the whole disk, holes kept as holes, and
   `qemu-img`, which comes with QEMU.
 
+### Guests without systemd
+
+A guest that does not run systemd, such as Alpine with OpenRC, needs a few
+things of its image that a systemd guest has already:
+
+- Something that acts on the ACPI power button, such as `acpid` (busybox has
+  one). A stop asks the guest to power off by pressing it; a guest that
+  ignores it is killed after 90 seconds, every time.
+- A getty on `hvc0`, and `console=hvc0` on the kernel command line: the
+  console is a virtio console, so an image with only `ttyS0` shows nothing
+  on `spawnah exec --console` past the boot loader.
+- Something that reads what `inject` passes in, if it is to take effect.
+  The credentials arrive as SMBIOS type 11 strings, which can be read
+  without systemd from `/sys/firmware/dmi/entries/11-*/raw`; nothing in the
+  guest applies them unless the image does.
+
 ### Imported disks
 
 `spawnah import FILE` takes a raw or qcow2 file into spawnah's own store
