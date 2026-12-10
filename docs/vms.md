@@ -270,7 +270,8 @@ disk      = "40G"
   Naming another file is a replace too.
 - The guest has to boot as `systemd-vmspawn` runs it: with UEFI unless
   `firmware = "bios"`, from a virtio disk, with a virtio network card.
-  Credentials only take effect in a guest with systemd that reads them.
+  Credentials take effect only in a guest that reads them: one with systemd,
+  or an image that does so itself (see Guests without systemd below).
 - `install` keys are refused: there is no image to install. There is no
   image to look up either, so `refresh` has nothing to do for the VM.
 - A qcow2 file that reads another file, a backing file or an external data
@@ -289,9 +290,10 @@ things of its image that a systemd guest has already:
 - Something that acts on the ACPI power button, such as `acpid` (busybox has
   one). A stop asks the guest to power off by pressing it; a guest that
   ignores it is killed after 90 seconds, every time.
-- A getty on `hvc0`, and `console=hvc0` on the kernel command line: the
-  console is a virtio console, so an image with only `ttyS0` shows nothing
-  on `spawnah exec --console` past the boot loader.
+- A getty on `hvc0`: the console is a virtio console, so an image with a
+  getty on `ttyS0` only shows nothing on `spawnah exec --console` past the
+  boot loader. `console=hvc0` on the kernel command line adds the kernel's
+  own messages.
 - Something that reads what `inject` passes in, if it is to take effect.
   The credentials arrive as SMBIOS type 11 strings, which can be read
   without systemd from `/sys/firmware/dmi/entries/11-*/raw`; nothing in the
