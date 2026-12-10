@@ -38,35 +38,45 @@ A spec sent through the API may not use:
 - host bridges or host network cards;
 - `disk_from`, or any other host path.
 
-A VM's disk comes from an image or from `disk_import`.
+A VM's disk comes from an image or from `disk_import`, which must name a
+digest this same client imported. The first version does not limit which
+image registries a client may use.
 
 ## Revisions
 
 There is no state file, so a revision describes what is on the host: a hash
 of the spec each of the project's units records.
 
-- `Plan` and `Apply` check `expected_revision` against the host's revision now,
-  under the project's lock. A mismatch is `RevisionConflict`, with the current
-  revision.
+- A namespace with nothing in it has the revision `""`. Call `Plan` or `List`
+  first; the first `Apply` passes `""`.
+- `Plan` checks `expected_revision` when given, and `Apply` always, against
+  the host's revision now, under the project's lock. A mismatch is
+  `RevisionConflict`, with the current revision.
 - `Apply` returns the revision afterwards, also when some resources failed.
   Then `complete` is false and `errors` names them. Retry with the returned
   revision.
 - If the reply was lost, `List` returns the revision and `complete`.
 - A caller that disconnects, or sends nothing, never means "delete".
-- `Apply` that would lose data without `allow_data_loss` is
-  `DataLossRefused`, naming the resources.
+- `Apply`, `Reset` or `Destroy` that would lose data without
+  `allow_data_loss` is `DataLossRefused`, naming the resources.
+- `List` is not paged: the policy's ceilings bound its size.
 
 ## Imports
 
 `ImportDisk(name)` copies a file from beneath the client's import directory
-into the disk store, and returns its digest for `disk_import`.
+into the disk store, and returns its digest, size and format for
+`disk_import`. Importing a stored digest again gives the same answer.
 
-- The file is opened with the caller's own uid and groups, so the kernel checks
-  that the caller may read it.
+- `name` is opened beneath the import directory: an absolute path or `..` is
+  refused.
+- The service opens the file with the caller's own uid and groups, so the
+  kernel checks that the caller may read it. (`spawnah import` on the command
+  line runs as root.)
 - A symbolic link anywhere in the path, a file with more than one hard link,
   or anything but a regular file is refused.
-- Only raw and qcow2. The format is recorded at import, and a qcow2 with a
-  backing file, an external data file or encryption is refused.
+- Only raw and qcow2. The format is recorded at import. A raw file that starts
+  with another format's header is refused, as is a qcow2 with a backing file,
+  an external data file, encryption or features spawnah does not know.
 - With `expected_digest` or `expected_size`, a file that does not match is
   refused.
 

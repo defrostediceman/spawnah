@@ -24,8 +24,8 @@ type Method struct {
 	In, Out *Type
 }
 
-// Type is a Varlink type. Kind is bool, int, float, string, object, struct,
-// enum or ref (a named type); Elem is set for maybe, array and map.
+// Type is a Varlink type. Kind is bool, int, float, string, object, any,
+// struct, enum or ref (a named type); Elem is set for maybe, array and map.
 type Type struct {
 	Kind   string
 	Name   string
@@ -95,14 +95,14 @@ func Parse(src string) (*Interface, error) {
 			m.Out, err = p.structType()
 			in.Methods[name] = m
 		default:
-			return nil, fmt.Errorf("unexpected %q", kw)
+			return nil, fmt.Errorf("unexpected keyword %q: want type, method or error", kw)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 	}
-	if len(in.Methods) == 0 {
-		return nil, fmt.Errorf("no methods")
+	if len(seen) == 0 {
+		return nil, fmt.Errorf("no members")
 	}
 	return in, in.resolve()
 }
@@ -275,7 +275,7 @@ func (p *parser) vtype(maybe bool) (*Type, error) {
 			kind = "map"
 		}
 		return &Type{Kind: kind, Elem: e}, err
-	case tok == "bool" || tok == "int" || tok == "float" || tok == "string" || tok == "object":
+	case tok == "bool" || tok == "int" || tok == "float" || tok == "string" || tok == "object" || tok == "any":
 		p.next()
 		return &Type{Kind: tok}, nil
 	case nameRe.MatchString(tok):
