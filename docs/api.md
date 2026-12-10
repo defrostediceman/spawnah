@@ -42,6 +42,11 @@ cpus     = 64
 memory   = "128G"
 disk     = "2T"               # disks and data disks
 networks = 32
+
+[capture]                     # leave it out to allow no capture
+max_seconds = 600             # each capture, at most
+max_bytes   = "1G"
+at_once     = 2               # captures running together; 1 if not given
 ```
 
 - The files and the directory must be root's, and writable by nobody else.
@@ -136,6 +141,42 @@ into the disk store, and returns its digest, size and format for
   still keep its side open.
 - A `Watch` or console lasts as long as the caller keeps it, within the 8
   connections a user may hold and the 64 all users share.
+
+## Capturing a network
+
+`CaptureNetwork(namespace, network)`, called with `upgrade`, makes the
+connection a pcap stream of what crosses the network's bridge once it has its
+reply: frames between its guests as well as those to and from the host, in
+Wireshark's and tcpdump's format, microsecond timestamps, Ethernet.
+
+```sh
+# 30 seconds of the network seg; varlinkctl's stdin must stay open
+sleep 60 | varlinkctl call --upgrade /run/spawnah/io.spawnah.Project \
+    io.spawnah.Project.CaptureNetwork '{"namespace":"lab-a","network":"seg","max_seconds":30}' > seg.pcap
+tcpdump -nr seg.pcap
+```
+
+`varlinkctl --upgrade` (systemd 262's has it) writes the stream alone, with
+no reply before it. With its standard input at end of file it does not
+start: give it a pipe that stays open, or a terminal.
+
+- Only a client whose policy has a `[capture]` table may capture, only its
+  own namespaces' networks, and only while the network is up.
+- It ends at `max_seconds` or `max_bytes`, whichever comes first, or when the
+  caller closes the connection. Each defaults to the policy's, and asking
+  for more is `CeilingExceeded`. `max_bytes` counts the pcap's headers too;
+  the stream never ends partway through a frame.
+- `snaplen`, 1 to 262144 and 262144 if not given, is the most kept of each
+  frame. Frames longer than that keep their length on the wire.
+- Frames are dropped, not queued, while the caller reads too slowly: a
+  capture never holds the network back. The service logs how many it
+  dropped, and how many the kernel did, to the journal.
+- The bridge is promiscuous while a capture runs, which is how it sees frames
+  between guests. The kernel undoes that when the capture ends, however its
+  process ends.
+- `at_once` captures may run together for a client; another is
+  `CeilingExceeded` with the resource `captures`.
+- A capture holds one of the 8 connections a user may have.
 
 ## Example
 

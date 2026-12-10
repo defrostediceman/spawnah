@@ -39,7 +39,25 @@ type Policy struct {
 	// ImportDir is where ImportDisk reads from.
 	ImportDir string   `toml:"import_dir"`
 	Ceilings  Ceilings `toml:"ceilings"`
+	// Capture lets the client capture its networks' traffic; without it,
+	// it may not.
+	Capture Capture `toml:"capture"`
 }
+
+// Capture bounds a client's captures of its networks.
+type Capture struct {
+	// MaxSeconds and MaxBytes bound each capture.
+	MaxSeconds int         `toml:"max_seconds"`
+	MaxBytes   config.Size `toml:"max_bytes"`
+	// AtOnce is how many may run together, 1 if not given.
+	AtOnce int `toml:"at_once"`
+}
+
+// Allowed reports whether the policy lets the client capture at all.
+func (c Capture) Allowed() bool { return c.MaxSeconds > 0 }
+
+// Slots is how many captures may run together.
+func (c Capture) Slots() int { return max(c.AtOnce, 1) }
 
 // Ceilings bound all of a client's namespaces together.
 type Ceilings struct {
@@ -122,6 +140,9 @@ func (p *Policy) validate() error {
 	c := p.Ceilings
 	if c.VMs <= 0 || c.CPUs <= 0 || c.Memory == 0 || c.Disk == 0 || c.Networks < 0 {
 		errs = append(errs, errors.New("ceilings: vms, cpus, memory and disk are required, and networks may not be negative"))
+	}
+	if cp := p.Capture; cp != (Capture{}) && (cp.MaxSeconds <= 0 || cp.MaxBytes == 0 || cp.AtOnce < 0 || cp.AtOnce > 16) {
+		errs = append(errs, errors.New("capture: max_seconds and max_bytes are required, and at_once is 1 to 16 if given"))
 	}
 	return errors.Join(errs...)
 }

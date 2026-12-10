@@ -53,7 +53,7 @@ const (
 var apiRunDir = filepath.Dir(apiSocket)
 
 // apiCapabilities are what this build serves of the interface.
-var apiCapabilities = []string{"switch", "cards", "disk_import", "ephemeral", "console"}
+var apiCapabilities = []string{"switch", "cards", "disk_import", "ephemeral", "console", "capture"}
 
 type apiRecord struct {
 	Client    string          `json:"client"`
@@ -128,6 +128,8 @@ type apiServer struct {
 	// console is the VM's console that AttachConsole connected to.
 	console  net.Conn
 	readOnly bool
+	// capture is what CaptureNetwork set up.
+	capture *apiCapture
 	// denied says why a caller with no policy is refused.
 	denied string
 }
@@ -161,23 +163,27 @@ func (e env) apiService(s *apiServer) *varlink.Service {
 		"GetInfo": func(context.Context, *varlink.Call) (any, error) {
 			return map[string]any{"api_version": apiVersion, "capabilities": apiCapabilities}, nil
 		},
-		"Plan":          m(s.plan),
-		"List":          m(s.list),
-		"Get":           m(s.get),
-		"Apply":         m(s.apply),
-		"Start":         m(s.startStop("start")),
-		"Stop":          m(s.startStop("stop")),
-		"Restart":       m(s.startStop("restart")),
-		"Reset":         m(s.reset),
-		"Destroy":       m(s.destroy),
-		"ImportDisk":    m(s.importDisk),
-		"Watch":         m(s.watch),
-		"AttachConsole": m(s.attachConsole),
+		"Plan":           m(s.plan),
+		"List":           m(s.list),
+		"Get":            m(s.get),
+		"Apply":          m(s.apply),
+		"Start":          m(s.startStop("start")),
+		"Stop":           m(s.startStop("stop")),
+		"Restart":        m(s.startStop("restart")),
+		"Reset":          m(s.reset),
+		"Destroy":        m(s.destroy),
+		"ImportDisk":     m(s.importDisk),
+		"Watch":          m(s.watch),
+		"AttachConsole":  m(s.attachConsole),
+		"CaptureNetwork": m(s.captureNetwork),
 	}
 	svc := &varlink.Service{
 		Vendor: "spawnah", Product: "spawnah", Version: version, URL: "https://github.com/defrostediceman/spawnah",
 		Interface: apiInterface, Description: api.IDL, Methods: methods, Idle: apiIdle,
-		After: map[string]func(context.Context, *varlink.Call) error{apiInterface + ".AttachConsole": s.afterAttach},
+		After: map[string]func(context.Context, *varlink.Call) error{
+			apiInterface + ".AttachConsole":  s.afterAttach,
+			apiInterface + ".CaptureNetwork": s.afterCapture,
+		},
 	}
 	if s.pol == nil {
 		svc.Idle, svc.Lifetime = apiIdleDenied, apiIdleDenied

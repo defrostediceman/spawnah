@@ -73,7 +73,7 @@ type Event (
   time: string
 )
 
-# capabilities: switch, cards, disk_import, ephemeral, console.
+# capabilities: switch, cards, disk_import, ephemeral, console, capture.
 # org.varlink.service.GetInfo gives the product and version.
 method GetInfo() -> (
   api_version: int,
@@ -157,6 +157,24 @@ method Watch(namespace: string) -> (event: Event)
 # typed to the guest.
 # Errors: NotFound, and InvalidSpec for a VM that is not running.
 method AttachConsole(namespace: string, name: string, read_only: ?bool) -> ()
+
+# Call with upgrade: after the reply the connection carries what crosses the
+# network's bridge, between its guests as well as to and from the host, as a
+# pcap stream (microseconds, Ethernet), until max_seconds or max_bytes is
+# reached or the caller closes the connection. Each defaults to, and may not
+# exceed, the client's policy; a policy without a [capture] table allows no
+# capture. snaplen (default and most 262144) is the most kept of each frame.
+# Frames are dropped, not queued, while the caller reads too slowly, so the
+# capture never holds the network back.
+# Errors: NotFound, InvalidSpec for a network that is not up, and
+# CeilingExceeded for limits past the policy's or too many captures at once.
+method CaptureNetwork(
+  namespace: string,
+  network: string,
+  snaplen: ?int,
+  max_seconds: ?int,
+  max_bytes: ?int
+) -> ()
 
 # Copies name, beneath the caller's import directory, into the disk store.
 # format is raw or qcow2. A VM then names it with disk_import = digest.
