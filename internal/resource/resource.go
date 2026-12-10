@@ -33,6 +33,9 @@ const (
 	// or that are ephemeral.
 	credSchema      = "2"
 	ephemeralSchema = "2"
+	// cardSchema applies only to VMs with a network card: 2 puts each at a PCI
+	// address of spawnah's.
+	cardSchema = "2"
 )
 
 const (
@@ -457,6 +460,9 @@ func vmVersion(v *VM) string {
 	}
 	if v.Ephemeral {
 		version += "+e" + ephemeralSchema
+	}
+	if v.Bridge != "" || v.HostBridge != "" || len(v.NICs) > 0 {
+		version += "+c" + cardSchema
 	}
 	return version
 }

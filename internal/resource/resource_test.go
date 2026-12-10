@@ -232,12 +232,21 @@ func TestNetworkHashIsNotMovedByVMSchema(t *testing.T) {
 // restarted for it: only a VM that has one carries that version in its hash.
 func TestCredentialSchemaOnlyTouchesVMsWithCommands(t *testing.T) {
 	plain := load(t, spec)[2]
-	if plain.Hash != hash(vmSchema, plain.VM) {
+	if plain.Hash != hash(vmSchema+"+c"+cardSchema, plain.VM) {
 		t.Error("a VM with no credential command has the credential schema in its hash")
 	}
 	with := load(t, spec+"[vm.web.inject.credential_commands]\nt = [\"/bin/true\"]\n")[2]
-	if with.Hash != hash(vmSchema+"+"+credSchema, with.VM) {
+	if with.Hash != hash(vmSchema+"+"+credSchema+"+c"+cardSchema, with.VM) {
 		t.Error("a VM with a credential command lacks the credential schema in its hash")
+	}
+}
+
+// Only a VM with a network card is restarted for a change to how cards are
+// made.
+func TestCardSchemaOnlyTouchesVMsWithCards(t *testing.T) {
+	rs := load(t, "project = \"lab\"\n[vm.solo]\nimage = \"x\"\n")
+	if solo := rs[len(rs)-1]; solo.Hash != hash(vmSchema, solo.VM) {
+		t.Error("a VM with no card has the card schema in its hash")
 	}
 }
 

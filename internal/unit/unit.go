@@ -155,14 +155,21 @@ func vmService(r resource.Resource, o Options) string {
 		run = append(run, "--log-console")
 		restart += "\nLogRateLimitIntervalSec=0"
 	}
-	if v.MAC != "" {
-		mac = "Environment=SYSTEMD_VMSPAWN_NETWORK_MAC=" + v.MAC + "\n"
-	}
-	// Every card but the first is one QEMU is asked for outright, with a tap
-	// of a name spawnah chose: vmspawn makes one card and no more.
+	// Every card is one QEMU is asked for outright, with a tap of a name
+	// spawnah chose, at a PCI address of its own, so the guest names it the
+	// same whatever systemd-vmspawn puts where.
 	var extra []string
 	var attaches [][]string
 	hostBridge := v.HostBridge != ""
+	cards := len(v.NICs)
+	if v.Bridge != "" || v.HostBridge != "" {
+		cards++
+	}
+	card := func(i int, tap, mac string) {
+		id := fmt.Sprintf("nic%d", i)
+		extra = append(extra, "-netdev", "tap,id="+id+",ifname="+tap+",script=no,downscript=no",
+			"-device", "virtio-net-pci,netdev="+id+",mac="+mac+","+CardAddr(i, cards))
+	}
 	for _, name := range append([]string{v.Network}, nicNetworks(v.NICs)...) {
 		if name == "" {
 			continue
@@ -170,10 +177,13 @@ func vmService(r resource.Resource, o Options) string {
 		netUnit := resource.UnitName(r.Project, resource.KindNetwork, name)
 		deps += fmt.Sprintf("Requires=%s\nAfter=%s\n", netUnit, netUnit)
 	}
+	first := 0
+	if v.Bridge != "" || v.HostBridge != "" {
+		card(0, TapName(v.Machine), v.MAC)
+		first = 1
+	}
 	for i, n := range v.NICs {
-		id := fmt.Sprintf("nic%d", i+1)
-		extra = append(extra, "-netdev", "tap,id="+id+",ifname="+n.Tap+",script=no,downscript=no",
-			"-device", "virtio-net-pci,netdev="+id+",mac="+n.MAC)
+		card(first+i, n.Tap, n.MAC)
 		to := n.Bridge
 		if n.HostBridge != "" {
 			to, hostBridge = n.HostBridge, true
@@ -297,8 +307,24 @@ func nicNetworks(nics []resource.NIC) []string {
 	return out
 }
 
-// TapName is the interface systemd-vmspawn creates for --network-tap.
+// TapName is the host's interface for a VM's first card.
 func TapName(machine string) string { return "vt-" + machine }
+
+// cardSlot is the first PCI device number of the cards: above where
+// systemd-vmspawn's own devices go, and below its root ports at 0x10.
+const cardSlot = 0x0c
+
+// CardAddr is the PCI address of the i-th of n cards, eight to a device
+// number. A device number with one card is not multifunction, so the guest
+// names it enp0s12, not enp0s12f0.
+func CardAddr(i, n int) string {
+	slot, fn := cardSlot+i/8, i%8
+	addr := fmt.Sprintf("addr=0x%x.%d", slot, fn)
+	if fn == 0 && n-i > 1 {
+		addr += ",multifunction=on"
+	}
+	return addr
+}
 
 const (
 	CredSSHKeys  = "ssh.authorized_keys.root"
@@ -392,9 +418,6 @@ func vmSpawnArgs(v *resource.VM, dir, volume string) []string {
 	// cannot write read-only.
 	if v.Data > 0 && volume != "" {
 		args = append(args, "--bind-volume=fs:"+volume+"::read-only=no")
-	}
-	if v.Bridge != "" || v.HostBridge != "" {
-		args = append(args, "--network-tap")
 	}
 	if v.TPM {
 		args = append(args, "--tpm=yes", "--tpm-state="+filepath.Join(dir, "tpm"))
