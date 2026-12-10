@@ -4,7 +4,10 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,6 +16,8 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/defrostediceman/spawnah/internal/config"
+	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/resource"
 	"github.com/defrostediceman/spawnah/internal/unit"
 	"github.com/defrostediceman/spawnah/internal/vmspawn"
@@ -82,6 +87,7 @@ func prerequisites() []prerequisite {
 			}
 			return "", fmt.Errorf("no firmware with enrolled keys: vms with secure_boot = true and no secure_boot_vars will not start")
 		}},
+		{"firewalld zones", false, firewalldZones},
 		{"swtpm", false, func(context.Context, env) (string, error) {
 			path, err := exec.LookPath("swtpm")
 			if err != nil {
@@ -91,6 +97,116 @@ func prerequisites() []prerequisite {
 		}},
 	}
 }
+
+// firewalldZones finds what has kept guests from the outside on hosts with
+// firewalld: the uplink in no zone, or the bridge of a network with a way out
+// in another zone than the uplink's. A bridge in no zone is in the default
+// zone.
+func firewalldZones(ctx context.Context, e env) (string, error) {
+	if out, err := e.run(ctx, "systemctl", "is-active", "firewalld"); err != nil || strings.TrimSpace(string(out)) != "active" {
+		return "firewalld is not running", nil
+	}
+	out, err := e.run(ctx, "ip", "-j", "route", "show", "default")
+	var routes []struct {
+		Dev      string `json:"dev"`
+		Nexthops []struct {
+			Dev string `json:"dev"`
+		} `json:"nexthops"`
+	}
+	uplink := ""
+	if err == nil && json.Unmarshal(out, &routes) == nil && len(routes) > 0 {
+		uplink = routes[0].Dev
+		if uplink == "" && len(routes[0].Nexthops) > 0 {
+			uplink = routes[0].Nexthops[0].Dev
+		}
+	}
+	if uplink == "" {
+		return "no IPv4 default route", nil
+	}
+	cannot := func(err error) error {
+		var ce *commandError
+		if errors.As(err, &ce) && ce.output != "" {
+			err = errors.New(ce.output)
+		}
+		if strings.Contains(strings.ToLower(err.Error()), "authoriz") {
+			return warning{fmt.Errorf("could not ask firewalld (%v); run check as root", err)}
+		}
+		return warning{fmt.Errorf("could not ask firewalld: %v", err)}
+	}
+	def, err := e.run(ctx, "firewall-cmd", "--get-default-zone")
+	if err != nil {
+		return "", cannot(err)
+	}
+	defZone := strings.TrimSpace(string(def))
+	// "" for no zone: firewall-cmd says so on its error output.
+	zone := func(dev string) (string, error) {
+		out, err := e.run(ctx, "firewall-cmd", "--get-zone-of-interface="+dev)
+		var ce *commandError
+		if errors.As(err, &ce) && strings.Contains(ce.output, "no zone") {
+			return "", nil
+		}
+		if err != nil {
+			return "", cannot(err)
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
+	up, err := zone(uplink)
+	if err != nil {
+		return "", err
+	}
+	nets, err := host.DiscoverNetworks(e.unitDir)
+	if err != nil {
+		return "", err
+	}
+	var bridges, astray []string
+	for _, x := range nets {
+		var n resource.Network
+		if json.Unmarshal([]byte(x.Spec), &n) != nil || (n.Mode != config.ModeNAT && n.Mode != config.ModeRouted) {
+			continue
+		}
+		z, err := zone(n.Bridge)
+		if err != nil {
+			return "", err
+		}
+		bridges = append(bridges, n.Bridge)
+		if z == "" {
+			z = defZone
+		}
+		// With the uplink in none, the default zone is the one to share.
+		if want := cmp.Or(up, defZone); z != want {
+			astray = append(astray, n.Bridge)
+		}
+	}
+	if len(bridges) == 0 {
+		return fmt.Sprintf("no nat or routed network here; %s, the uplink, is in %s", uplink, orNone(up)), nil
+	}
+	if up != "" && len(astray) == 0 {
+		return fmt.Sprintf("%s, the uplink, and every nat or routed network's bridge are in %s (a bridge in no zone is in the default zone, %s)",
+			uplink, up, defZone), nil
+	}
+	fix := func(zone string, devs []string) string {
+		return fmt.Sprintf("firewall-cmd --permanent --zone=%s --change-interface=%s, then firewall-cmd --reload", zone, strings.Join(devs, " --change-interface="))
+	}
+	if up == "" {
+		return "", warning{fmt.Errorf("%s, the uplink, is in no zone: guests may have no way out; %s", uplink, fix(defZone, append([]string{uplink}, astray...)))}
+	}
+	are := "are"
+	if len(astray) == 1 {
+		are = "is"
+	}
+	return "", warning{fmt.Errorf("%s %s in another zone than %s, the uplink %s's: guests on them may have no way out; %s",
+		strings.Join(astray, ", "), are, up, uplink, fix(up, astray))}
+}
+
+func orNone(zone string) string {
+	if zone == "" {
+		return "no zone"
+	}
+	return zone
+}
+
+// warning is what check reports as warn: something that may be wrong.
+type warning struct{ error }
 
 func firmware(ctx context.Context, e env) []string {
 	out, err := e.run(ctx, "systemd-vmspawn", "--firmware=list")
@@ -127,6 +243,8 @@ func cmdCheck(e env) int {
 		case required:
 			fmt.Fprintf(w, "failed\t%s\t%v\n", name, err)
 			code = exitError
+		case errors.As(err, new(warning)):
+			fmt.Fprintf(w, "warn\t%s\t%v\n", name, err)
 		default:
 			fmt.Fprintf(w, "missing\t%s\t%v\n", name, err)
 		}

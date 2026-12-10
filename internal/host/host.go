@@ -92,6 +92,11 @@ func DiscoverVMs(unitDir string) ([]Existing, error) {
 	return discoverKinds(unitDir, resource.KindVM)
 }
 
+// DiscoverNetworks returns every project's networks on this host.
+func DiscoverNetworks(unitDir string) ([]Existing, error) {
+	return discoverKinds(unitDir, resource.KindNetwork)
+}
+
 // DiscoverGuests is DiscoverVMs with every project's containers too.
 func DiscoverGuests(unitDir string) ([]Existing, error) {
 	return discoverKinds(unitDir, resource.KindVM, resource.KindContainer)
