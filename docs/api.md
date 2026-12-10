@@ -18,9 +18,11 @@ spec, not a second way to change resources.
   `spawnah api enable` installs and starts the socket; `spawnah api disable`
   removes it.
 - Callers are identified by `SO_PEERCRED`. A caller with no policy file is
-  refused, and the connection closed.
-- A connection that sends nothing for 5 minutes is closed. A call is at most
-  1 MiB, and one user may hold 8 connections.
+  refused, and its connection closed at its first refusal, or after 10
+  seconds.
+- A connection that sends nothing for 5 minutes, or reads no reply for a
+  minute, is closed. A call is at most 1 MiB, and one user may hold 8
+  connections.
 - Something that fails on the host, not in the call, is `HostError`; the
   host's journal says what.
 
@@ -68,15 +70,15 @@ name no host path and run no command of the client's on the host. Refused:
   `oci-archive:` or `localhost/`, or not in the policy's `images`;
 - `null` for any key: leave it out instead.
 
-A VM's disk comes from an image or from `disk_import`, which must name a
-digest this same client imported. The first version does not limit which
-registries a client may use.
+A VM's disk comes from an image in the policy's `images`, or from
+`disk_import`, which must name a digest this same client imported.
 
 ## Revisions
 
 A revision describes what is on the host: a hash of what each of the
-project's units records of its spec, its disk and its image. Beside the project, the service keeps the namespace
-it is for and the spec last applied, for `List` and `Get`.
+project's units records of its spec, its disk and its image. Beside the
+project, the service keeps the namespace it is for and the spec last
+applied, for `List` and `Get`.
 
 - A namespace with nothing in it has the revision `""`. Call `Plan` or `List`
   first; the first `Apply` passes `""`.

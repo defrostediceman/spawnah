@@ -126,8 +126,12 @@ type apiServer struct {
 	denied string
 }
 
-// apiIdle is how long a connection may wait between calls.
-const apiIdle = 5 * time.Minute
+// apiIdle is how long a connection may wait between calls; apiIdleDenied,
+// one with no policy.
+const (
+	apiIdle       = 5 * time.Minute
+	apiIdleDenied = 10 * time.Second
+)
 
 // apiLater are the interface's methods this build does not serve yet.
 var apiLater = []string{"Apply", "Start", "Stop", "Restart", "Reset", "Destroy", "Watch", "AttachConsole", "ImportDisk"}
@@ -163,10 +167,14 @@ func (e env) apiService(s *apiServer) *varlink.Service {
 			return nil, &varlink.Error{Name: "org.varlink.service.MethodNotImplemented", Parameters: map[string]string{"method": c.Method}}
 		})
 	}
-	return &varlink.Service{
+	svc := &varlink.Service{
 		Vendor: "spawnah", Product: "spawnah", Version: version, URL: "https://github.com/defrostediceman/spawnah",
 		Interface: apiInterface, Description: api.IDL, Methods: methods, Idle: apiIdle,
 	}
+	if s.pol == nil {
+		svc.Idle, svc.Lifetime = apiIdleDenied, apiIdleDenied
+	}
+	return svc
 }
 
 // internalAPI serves the caller on standard input: the socket's unit starts
@@ -442,7 +450,9 @@ func (s *apiServer) ceilings(ctx context.Context, project string, desired []reso
 		{"networks", uint64(max(c.Networks, 0)), u.networks},
 	} {
 		if check.requested > check.limit {
-			return apiError("CeilingExceeded", map[string]any{"resource": check.name, "limit": check.limit, "requested": check.requested})
+			// Varlink's int is 64 bits, signed.
+			return apiError("CeilingExceeded", map[string]any{"resource": check.name,
+				"limit": min(check.limit, math.MaxInt64), "requested": min(check.requested, math.MaxInt64)})
 		}
 	}
 	return nil
