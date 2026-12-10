@@ -11,7 +11,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -157,42 +157,70 @@ func firewalldZones(ctx context.Context, e env) (string, error) {
 // warning is what check reports as warn: something that may be wrong.
 type warning struct{ error }
 
-// Where SELinux says it is on, and how a file's label is read: tests change
-// them.
+// What SELinux is doing, "" when it is off, and how a file's label is
+// read: tests change them.
 var (
-	selinuxOn = func() bool { _, err := os.Stat("/sys/fs/selinux/enforce"); return err == nil }
-	fileLabel = func(path string) (string, error) {
-		buf := make([]byte, 256)
-		n, err := unix.Getxattr(path, "security.selinux", buf)
-		if err != nil {
-			return "", err
+	selinuxMode = func() string {
+		v, err := os.ReadFile("/sys/fs/selinux/enforce")
+		switch {
+		case err != nil:
+			return ""
+		case strings.TrimSpace(string(v)) == "1":
+			return "enforcing"
 		}
-		return strings.TrimRight(string(buf[:n]), "\x00"), nil
+		return "permissive"
+	}
+	fileLabel = func(path string) (string, error) {
+		for {
+			n, err := unix.Getxattr(path, "security.selinux", nil)
+			if err != nil {
+				return "", err
+			}
+			buf := make([]byte, n)
+			n, err = unix.Getxattr(path, "security.selinux", buf)
+			if errors.Is(err, unix.ERANGE) {
+				continue // it grew between the two
+			}
+			if err != nil {
+				return "", err
+			}
+			return strings.TrimRight(string(buf[:n]), "\x00"), nil
+		}
 	}
 )
 
-// binaryLabel warns of a spawnah binary that systemd, under SELinux, may
-// not run from the units: one under /var is var_lib_t, and its units fail
-// with status 203/EXEC.
+// binaryLabel warns of a spawnah binary that systemd, under SELinux, cannot
+// run from the units: one under /var/lib is var_lib_t, and its units fail
+// with status 203/EXEC. bin_t and usr_t both run as unconfined_service_t.
 func binaryLabel(_ context.Context, e env) (string, error) {
-	if !selinuxOn() {
+	mode := selinuxMode()
+	if mode == "" {
 		return "SELinux is off", nil
 	}
 	label, err := fileLabel(e.bin)
 	if err != nil {
 		return "", warning{fmt.Errorf("%s: its label could not be read: %w", e.bin, err)}
 	}
-	parts := strings.Split(label, ":")
+	// user:role:type:level, the level with colons of its own.
+	parts := strings.SplitN(label, ":", 4)
 	if len(parts) < 3 {
 		return "", warning{fmt.Errorf("%s is labelled %q", e.bin, label)}
 	}
-	if typ := parts[2]; typ != "bin_t" {
-		dir := filepath.Dir(e.bin)
-		return "", warning{fmt.Errorf("%s is %s, not bin_t: systemd may not run it from spawnah's units (status 203/EXEC); "+
-			"label it: semanage fcontext -a -t bin_t '%s(/.*)?' && restorecon -Rv %s", e.bin, typ, dir, dir)}
+	switch typ := parts[2]; typ {
+	case "bin_t", "usr_t":
+		return e.bin + ": " + typ, nil
+	default:
+		when := "systemd cannot run it from spawnah's units (status 203/EXEC)"
+		if mode == "permissive" {
+			when = "SELinux is permissive now, but enforcing, systemd could not run it from spawnah's units (status 203/EXEC)"
+		}
+		return "", warning{fmt.Errorf("%s is %s, not bin_t or usr_t: %s; label it: semanage fcontext -a -t bin_t %s && restorecon -v %s",
+			e.bin, typ, when, shQuote(regexp.QuoteMeta(e.bin)), shQuote(e.bin))}
 	}
-	return e.bin + ": bin_t", nil
 }
+
+// shQuote is s as one word for a shell.
+func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 func firmware(ctx context.Context, e env) []string {
 	out, err := e.run(ctx, "systemd-vmspawn", "--firmware=list")
