@@ -34,7 +34,7 @@ func (f Features) CanSeaBIOS() bool { return f.Has("--firmware") && runtime.GOAR
 func (f Features) Without(option string) string {
 	switch option {
 	case "--ephemeral":
-		// What --ephemeral itself does before systemd 262.
+		// What --ephemeral itself does before systemd 261.
 		return "QEMU's -snapshot"
 	case "--bind-volume":
 		return "attached by spawnah"

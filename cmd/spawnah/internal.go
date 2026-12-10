@@ -492,7 +492,7 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 			return err
 		}
 		// vmspawn makes its throwaway layer under $RUNTIME_DIRECTORY, and
-		// QEMU's snapshot, before systemd 262, under $TMPDIR, else /var/tmp,
+		// QEMU's snapshot, before systemd 261, under $TMPDIR, else /var/tmp,
 		// which the unit keeps in RAM.
 		for _, v := range []string{"RUNTIME_DIRECTORY", "TMPDIR"} {
 			if err := os.Setenv(v, *runtime); err != nil {
