@@ -93,6 +93,7 @@ it and only root can write.
 | [Images](docs/images.md) | bootc images, the disk cache, templates of your own |
 | [Credentials, files & secrets](docs/credentials.md) | What reaches the guest, and how |
 | [Requirements & limits](docs/requirements.md) | What the host needs |
+| [Local API](docs/api.md) | The planned Varlink interface, for programs that are not root |
 | [Development](docs/development.md) | `just`, CI, releases, code layout |
 | [Roadmap](docs/roadmap.md) | Scope, plans and what was turned down |
 | [vmspawn notes](docs/vmspawn-notes.md) | `systemd-vmspawn` behaviour, as measured |
