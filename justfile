@@ -362,15 +362,15 @@ release-assets tag out=(dist / "release"):
 release-tag:
     #!/usr/bin/env bash
     set -euo pipefail
-    git fetch -q origin main --tags
+    git fetch -q origin main
     commit=$(git log -1 --format=%H origin/main -- .release-please-manifest.json)
     [[ -n "$commit" ]] || { echo "no release PR has been merged" >&2; exit 1; }
-    version=$(git show "$commit:.release-please-manifest.json" | jq -er '."."')
-    tag=v$version
+    tag=v$(git show "$commit:.release-please-manifest.json" | sed -nE 's/^[[:space:]]*"\."[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p')
     just release-check-tag "$tag"
     subject=$(git log -1 --format=%s "$commit")
     [[ "$subject" == "chore(release): $tag" ]] || { echo "$commit is not the release commit of $tag: $subject" >&2; exit 1; }
-    ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null || { echo "$tag exists" >&2; exit 1; }
+    [[ -z "$(git ls-remote origin "refs/tags/$tag")" ]] || { echo "$tag exists on origin" >&2; exit 1; }
+    ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null || { echo "$tag exists here; git tag -d $tag first" >&2; exit 1; }
     git tag -s "$tag" -m "$tag" "$commit"
     git push origin "refs/tags/$tag"
     echo "pushed $tag ($commit); the Release workflow publishes it"

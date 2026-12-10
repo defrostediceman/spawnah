@@ -70,9 +70,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
-      issues: write
       packages: read
-      pull-requests: write
     steps:
       - uses: defrostediceman/actions/checkout@20ec79442ed24b2cc11a0568f344b99fe631a7a1 # main
       - uses: defrostediceman/actions/setup-just@20ec79442ed24b2cc11a0568f344b99fe631a7a1 # main
@@ -81,6 +79,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REF: ${{ needs.build.outputs.ref }}
         run: just release-publish "$TAG" "$REF"
+
+  # Its own job, so that a failure here can be re-run without publishing again
+  mark:
+    name: Mark the release PR tagged
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: defrostediceman/actions/checkout@20ec79442ed24b2cc11a0568f344b99fe631a7a1 # main
+      - uses: defrostediceman/actions/setup-just@20ec79442ed24b2cc11a0568f344b99fe631a7a1 # main
       - env:
           GH_TOKEN: ${{ github.token }}
         run: just release-mark-tagged "$TAG"
+      # opens the next release PR now, not at the next push to main
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run release-pr.yml --repo "$GITHUB_REPOSITORY" --ref main
