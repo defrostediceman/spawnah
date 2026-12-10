@@ -80,7 +80,7 @@ func Probe(ctx context.Context, run func(ctx context.Context, name string, args 
 	f.seaBIOS = err == nil
 	if !f.Has("--firmware-features") && f.Has("--firmware") {
 		if list, err := run(ctx, "systemd-vmspawn", "--firmware=list"); err == nil {
-			f.enrolled = findEnrolled(list)
+			f.enrolled = FindEnrolled(list)
 		}
 	}
 	return f, nil
@@ -123,6 +123,10 @@ func (f Features) Check(options []string) error {
 	if slices.Contains(missing, BIOS) && f.CanSeaBIOS() {
 		return hint.New(fmt.Sprintf("%s has no %s, and there is no %s", here, strings.Join(missing, ", "), SeaBIOS),
 			"install seabios-bin, or systemd %d or later; spawnah check lists what this host can run", Needs(missing))
+	}
+	if slices.Equal(missing, []string{"--firmware-features"}) && f.Has("--firmware") {
+		return hint.New(fmt.Sprintf("%s has no --firmware-features, and lists no firmware with vendor keys enrolled", here),
+			"install edk2-ovmf, or systemd %d or later; spawnah check lists what this host can run", Needs(missing))
 	}
 	return hint.New(fmt.Sprintf("%s has no %s", here, strings.Join(missing, ", ")),
 		"these need systemd %d or later; spawnah check lists what this host can run", Needs(missing))

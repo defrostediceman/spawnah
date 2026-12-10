@@ -71,7 +71,11 @@ func prerequisites() []prerequisite {
 			return strings.TrimSpace(string(out)), nil
 		}},
 		{"secure boot firmware", false, func(ctx context.Context, e env) (string, error) {
-			for _, f := range firmware(ctx, e) {
+			list := firmware(ctx, e)
+			if f := vmspawn.FindEnrolled([]byte(strings.Join(list, "\n"))); f != "" {
+				return f, nil
+			}
+			for _, f := range list {
 				if strings.Contains(f, "enrolled") {
 					return f, nil
 				}

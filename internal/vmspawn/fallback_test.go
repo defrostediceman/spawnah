@@ -36,19 +36,20 @@ func TestFindEnrolled(t *testing.T) {
 		}
 		return path
 	}
-	split := `{"device":"flash","mode":"split","nvram-template":{"filename":"/v.fd"}}`
+	split := `{"device":"flash","mode":"split","executable":{"filename":"/c.fd"},"nvram-template":{"filename":"/v.fd"}}`
 	sb := `["requires-smm","secure-boot"]`
 	enrolled := `["enrolled-keys","requires-smm","secure-boot"]`
 	list := strings.Join([]string{
 		filepath.Join(dir, "missing.json"),
 		write("bad.json", "", enrolled),
 		write("stateless.json", `{"device":"memory"}`, enrolled),
-		write("no-template.json", `{"device":"flash","mode":"split"}`, enrolled),
+		write("no-template.json", `{"device":"flash","mode":"split","executable":{"filename":"/c.fd"}}`, enrolled),
+		write("no-code.json", `{"device":"flash","mode":"split","nvram-template":{"filename":"/v.fd"}}`, enrolled),
 		write("setup-mode.json", split, sb),
 		write("enrolled.json", split, enrolled),
 		write("later.json", split, enrolled),
 	}, "\n")
-	if got := findEnrolled([]byte(list)); got != filepath.Join(dir, "enrolled.json") {
+	if got := FindEnrolled([]byte(list)); got != filepath.Join(dir, "enrolled.json") {
 		t.Errorf("got %q", got)
 	}
 }
