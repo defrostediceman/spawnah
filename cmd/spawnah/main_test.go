@@ -1629,3 +1629,42 @@ func TestOlderVMSpawn(t *testing.T) {
 		t.Errorf("no-op plan: code %d, %d probes\n%s", code, probes, f.out)
 	}
 }
+
+func TestFirewalldZones(t *testing.T) {
+	f := newFixture(t)
+	f.install()
+	zones := map[string]string{"eth0": "public"}
+	firewalld := "active\n"
+	f.env.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		switch name {
+		case "systemctl":
+			return []byte(firewalld), nil
+		case "ip":
+			return []byte(`[{"dst":"default","gateway":"192.0.2.1","dev":"eth0"}]`), nil
+		case "firewall-cmd":
+			if z, ok := zones[strings.TrimPrefix(args[0], "--get-zone-of-interface=")]; ok {
+				return []byte(z + "\n"), nil
+			}
+			return []byte("no zone\n"), errors.New("exit status 2")
+		}
+		return nil, errors.New("not found")
+	}
+	ctx := context.Background()
+	bridge := resource.BridgeName("lab", "lan")
+	if _, err := firewalldZones(ctx, f.env); err == nil || !strings.Contains(err.Error(), bridge+" are not in public, the uplink eth0's zone") ||
+		!strings.Contains(err.Error(), "--zone=public --add-interface="+bridge) {
+		t.Errorf("bridge astray: %v", err)
+	}
+	zones[bridge] = "public"
+	if got, err := firewalldZones(ctx, f.env); err != nil || got != "eth0, the uplink, and the bridges of 1 network(s) with a way out are in public" {
+		t.Errorf("all in public: %q %v", got, err)
+	}
+	delete(zones, "eth0")
+	if _, err := firewalldZones(ctx, f.env); err == nil || !strings.Contains(err.Error(), "eth0, the uplink, is in no zone") {
+		t.Errorf("uplink in none: %v", err)
+	}
+	firewalld = "inactive\n"
+	if got, err := firewalldZones(ctx, f.env); err != nil || got != "firewalld is not running" {
+		t.Errorf("not running: %q %v", got, err)
+	}
+}

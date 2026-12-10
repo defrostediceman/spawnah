@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,6 +14,8 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/defrostediceman/spawnah/internal/config"
+	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/resource"
 	"github.com/defrostediceman/spawnah/internal/unit"
 	"github.com/defrostediceman/spawnah/internal/vmspawn"
@@ -82,6 +85,7 @@ func prerequisites() []prerequisite {
 			}
 			return "", fmt.Errorf("no firmware with enrolled keys: vms with secure_boot = true and no secure_boot_vars will not start")
 		}},
+		{"firewalld zones", false, firewalldZones},
 		{"swtpm", false, func(context.Context, env) (string, error) {
 			path, err := exec.LookPath("swtpm")
 			if err != nil {
@@ -90,6 +94,62 @@ func prerequisites() []prerequisite {
 			return path, nil
 		}},
 	}
+}
+
+// firewalldZones finds what has kept guests from the outside on hosts with
+// firewalld: the uplink in no zone, or a bridge of a network with a way out
+// in another zone than the uplink's.
+func firewalldZones(ctx context.Context, e env) (string, error) {
+	if out, err := e.run(ctx, "systemctl", "is-active", "firewalld"); err != nil || strings.TrimSpace(string(out)) != "active" {
+		return "firewalld is not running", nil
+	}
+	out, err := e.run(ctx, "ip", "-j", "route", "show", "default")
+	var routes []struct {
+		Dev string `json:"dev"`
+	}
+	if err != nil || json.Unmarshal(out, &routes) != nil || len(routes) == 0 || routes[0].Dev == "" {
+		return "no default route", nil
+	}
+	uplink := routes[0].Dev
+	zone := func(dev string) string {
+		out, _ := e.run(ctx, "firewall-cmd", "--get-zone-of-interface="+dev)
+		if z := strings.TrimSpace(string(out)); z != "" && z != "no zone" && !strings.Contains(z, " ") {
+			return z
+		}
+		return ""
+	}
+	up := zone(uplink)
+	nets, err := host.DiscoverNetworks(e.unitDir)
+	if err != nil {
+		return "", err
+	}
+	var astray []string
+	withWayOut := 0
+	for _, x := range nets {
+		var n resource.Network
+		if json.Unmarshal([]byte(x.Spec), &n) != nil || (n.Mode != config.ModeNAT && n.Mode != config.ModeRouted) {
+			continue
+		}
+		withWayOut++
+		if z := zone(n.Bridge); up == "" || z != up {
+			astray = append(astray, n.Bridge)
+		}
+	}
+	switch {
+	case up == "" && len(astray) > 0:
+		return "", fmt.Errorf("%s, the uplink, is in no zone, nor are all of %s: their guests may have no way out; "+
+			"firewall-cmd --permanent --zone=public --add-interface=%s --add-interface=%s, then firewall-cmd --reload",
+			uplink, strings.Join(astray, " "), uplink, strings.Join(astray, " --add-interface="))
+	case len(astray) > 0:
+		return "", fmt.Errorf("%s are not in %s, the uplink %s's zone: their guests may have no way out; "+
+			"firewall-cmd --permanent --zone=%s --add-interface=%s, then firewall-cmd --reload",
+			strings.Join(astray, " "), up, uplink, up, strings.Join(astray, " --add-interface="))
+	case withWayOut == 0 && up == "":
+		return fmt.Sprintf("%s, the uplink, is in no zone; no network with a way out is here", uplink), nil
+	case withWayOut == 0:
+		return fmt.Sprintf("%s, the uplink, is in %s; no network with a way out is here", uplink, up), nil
+	}
+	return fmt.Sprintf("%s, the uplink, and the bridges of %d network(s) with a way out are in %s", uplink, withWayOut, up), nil
 }
 
 func firmware(ctx context.Context, e env) []string {

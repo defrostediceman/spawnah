@@ -334,3 +334,4 @@ disk_import = "sha256:3f2a…"
   each bridge (`sp-` and ten hex digits, as `spawnah inspect NETWORK` shows)
   in a zone that forwards, then `firewall-cmd --reload`:
   `firewall-cmd --permanent --zone=public --add-interface=eth0 --add-interface=sp-3fa9c1d0e2`.
+  `spawnah check` says whether they share one, and the command to run if not.
