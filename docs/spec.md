@@ -27,6 +27,7 @@ other key:
 | `vm.NAME.ip` | from the pool | An address on the VM's first network that is kept for it. Not for a VM whose only card is on `bridge` |
 | `vm.NAME.cards` | none | The VM's network cards in order, each on a `network` of the spec's or a host `bridge`, with its own `mac` and, on a network, `ip`. In place of `networks`, `bridge`, `mac` and `ip`. See [several network cards](networks.md#several-network-cards) |
 | `vm.NAME.log_console` | `false` | Keep what the VM prints on its console in the host's journal. See [the console](vms.md#console--exec) |
+| `vm.NAME.agent_channel` | `false` | A port from the host to a program of yours in the guest, through the local API. See [the agent channel](vms.md#a-channel-to-an-agent-in-the-guest) |
 | `vm.NAME.tpm` | `false` | A virtual TPM whose state is kept with the disk |
 | `vm.NAME.firmware` | `uefi` | `uefi` or `bios`. A BIOS has no Secure Boot. Changing it restarts the VM on the disk it has, so the image must boot either way: a stock fedora-bootc disk does |
 | `vm.NAME.secure_boot` | `false` | Boot with Secure Boot enforced, using the firmware's vendor keys |

@@ -285,6 +285,14 @@ func TestSeveralCardsUnit(t *testing.T) {
 		"ExecStartPost=/usr/local/bin/spawnah internal tap-attach --tap "+san.Tap+" --bridge "+san.Bridge+" --timeout 30s\n"+
 			"ExecStartPost=/usr/local/bin/spawnah internal tap-attach --tap "+br.Tap+" --bridge br0 --timeout 30s\n"+
 			"ExecStartPost=/usr/local/bin/spawnah internal tap-attach --tap vt-lab-a --bridge "+r.VM.Bridge+" --timeout 30s\n")
+	// An agent channel goes after the cards, below their address.
+	wantAll(t, "agent channel", render(parse("networks = [\"lan\"]\nagent_channel = true\n"), opts(t)).Content,
+		",addr=0xc.0,multifunction=on -chardev socket,id=spawnah-agent,path=/run/spawnah/lab-a/agent,server=on,wait=off"+
+			" -device virtio-serial-pci,id=spawnah-serial,addr=0x0b"+
+			" -device virtserialport,bus=spawnah-serial.0,chardev=spawnah-agent,name=io.spawnah.agent\"\n")
+	if strings.Contains(content, "spawnah-agent") {
+		t.Errorf("an agent channel that was not asked for:\n%s", content)
+	}
 	// A VM whose starts are slowed hears of every attach that fails, and is
 	// told it is attached once all of them are.
 	slowed := render(parse("networks = [\"lan\", \"san\"]\nbridge = \"br0\"\nephemeral = true\nhealthy_status = \"ok\"\n"), opts(t)).Content
