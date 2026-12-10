@@ -73,7 +73,7 @@ type Event (
   time: string
 )
 
-# capabilities: switch, cards, disk_import, ephemeral, console, capture.
+# capabilities: switch, cards, disk_import, ephemeral, console, capture, agent_channel.
 # org.varlink.service.GetInfo gives the product and version.
 method GetInfo() -> (
   api_version: int,
@@ -177,6 +177,14 @@ method CaptureNetwork(
   max_bytes: ?int
 ) -> ()
 
+# Call with upgrade: after the reply the connection carries the VM's agent
+# channel as raw bytes, to and from /dev/virtio-ports/io.spawnah.agent in
+# the guest, until either end closes. The VM needs agent_channel = true in
+# its spec, applied. One caller at a time.
+# Errors: NotFound, InvalidSpec for a VM that is not running or has no
+# channel, and ChannelBusy while another caller has it.
+method AttachChannel(namespace: string, name: string) -> ()
+
 # Copies name, beneath the caller's import directory, into the disk store.
 # format is raw or qcow2. A VM then names it with disk_import = digest.
 # Importing a stored digest again gives the same answer.
@@ -211,3 +219,6 @@ error CeilingExceeded (resource: string, limit: int, requested: int)
 error DataLossRefused (ids: []string)
 
 error ImportRefused (message: string, hint: string)
+
+# Another caller has the VM's agent channel.
+error ChannelBusy (id: string)

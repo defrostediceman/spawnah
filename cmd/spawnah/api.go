@@ -53,7 +53,7 @@ const (
 var apiRunDir = filepath.Dir(apiSocket)
 
 // apiCapabilities are what this build serves of the interface.
-var apiCapabilities = []string{"switch", "cards", "disk_import", "ephemeral", "console", "capture"}
+var apiCapabilities = []string{"switch", "cards", "disk_import", "ephemeral", "console", "capture", "agent_channel"}
 
 type apiRecord struct {
 	Client    string          `json:"client"`
@@ -130,6 +130,8 @@ type apiServer struct {
 	readOnly bool
 	// capture is what CaptureNetwork set up.
 	capture *apiCapture
+	// release gives back what AttachChannel holds.
+	release func()
 	// denied says why a caller with no policy is refused.
 	denied string
 }
@@ -176,6 +178,7 @@ func (e env) apiService(s *apiServer) *varlink.Service {
 		"Watch":          m(s.watch),
 		"AttachConsole":  m(s.attachConsole),
 		"CaptureNetwork": m(s.captureNetwork),
+		"AttachChannel":  m(s.attachChannel),
 	}
 	svc := &varlink.Service{
 		Vendor: "spawnah", Product: "spawnah", Version: version, URL: "https://github.com/defrostediceman/spawnah",
@@ -183,6 +186,7 @@ func (e env) apiService(s *apiServer) *varlink.Service {
 		After: map[string]func(context.Context, *varlink.Call) error{
 			apiInterface + ".AttachConsole":  s.afterAttach,
 			apiInterface + ".CaptureNetwork": s.afterCapture,
+			apiInterface + ".AttachChannel":  s.afterAttach,
 		},
 	}
 	if s.pol == nil {
