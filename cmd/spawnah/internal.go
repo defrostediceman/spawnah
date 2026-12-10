@@ -31,6 +31,7 @@ import (
 	"github.com/defrostediceman/spawnah/internal/resource"
 	"github.com/defrostediceman/spawnah/internal/unit"
 	"github.com/defrostediceman/spawnah/internal/vmctl"
+	"github.com/defrostediceman/spawnah/internal/vmspawn"
 )
 
 // cmdInternal runs the commands spawnah's own systemd units call.
@@ -405,6 +406,37 @@ func writeTmpfiles(path string, files map[string]string) error {
 	return os.Rename(tmp.Name(), path) //nolint:gosec // checked above to be a VM's, under spawnah's own directory
 }
 
+// vmspawnFallback fits the unit's systemd-vmspawn command line to this host's
+// vmspawn, which may lack options the unit passes. It writes nothing.
+func (e env) vmspawnFallback(argv []string) (vmspawn.Plan, error) {
+	if e.run == nil || filepath.Base(argv[0]) != "systemd-vmspawn" {
+		return vmspawn.Plan{Argv: argv}, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	f, err := vmspawn.Probe(ctx, e.run)
+	if err != nil {
+		// vmspawn says itself what it does not know.
+		fmt.Fprintf(e.stderr, "could not read systemd-vmspawn's options: %v\n", err)
+		return vmspawn.Plan{Argv: argv}, nil
+	}
+	return f.Fallback(argv)
+}
+
+// prepare makes ready what the plan needs before vmspawn starts.
+func prepare(p vmspawn.Plan) error {
+	if p.SeaBIOS {
+		if err := vmspawn.WriteSeaBIOS(); err != nil {
+			return err
+		}
+	}
+	if len(p.QEMU) == 0 {
+		return nil
+	}
+	extra := strings.TrimSpace(os.Getenv("SYSTEMD_VMSPAWN_QEMU_EXTRA") + " " + strings.Join(p.QEMU, " "))
+	return os.Setenv("SYSTEMD_VMSPAWN_QEMU_EXTRA", extra)
+}
+
 func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 	socket := fs.String("socket", "", "unix socket to serve the console on")
 	logConsole := fs.Bool("log-console", false, "copy what the VM prints on its console to stderr, a line at a time")
@@ -430,6 +462,14 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 	if *socket == "" || fs.NArg() == 0 {
 		return fmt.Errorf("--socket and a command are required")
 	}
+	// Refused before anything is emptied or written.
+	plan, err := e.vmspawnFallback(fs.Args())
+	if err != nil {
+		if *state != "" {
+			noteTrouble(e, *state, func(t *trouble) { t.went(time.Now(), err.Error()) })
+		}
+		return err
+	}
 	// RuntimeDirectory= is for the console socket: vmspawn gets the variable only
 	// when the unit names one, or vm-poweroff could not find its control socket.
 	if err := os.Unsetenv("RUNTIME_DIRECTORY"); err != nil {
@@ -451,8 +491,13 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 			}
 			return err
 		}
-		if err := os.Setenv("RUNTIME_DIRECTORY", *runtime); err != nil {
-			return err
+		// vmspawn makes its throwaway layer under $RUNTIME_DIRECTORY, and
+		// QEMU's snapshot, before systemd 262, under $TMPDIR, else /var/tmp,
+		// which the unit keeps in RAM.
+		for _, v := range []string{"RUNTIME_DIRECTORY", "TMPDIR"} {
+			if err := os.Setenv(v, *runtime); err != nil {
+				return err
+			}
 		}
 	}
 	if *next != "" {
@@ -471,11 +516,17 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 			return err
 		}
 	}
+	if err := prepare(plan); err != nil {
+		if *state != "" {
+			noteTrouble(e, *state, func(t *trouble) { t.went(time.Now(), err.Error()) })
+		}
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	s := &console.Server{
 		Socket: *socket,
-		Argv:   fs.Args(),
+		Argv:   plan.Argv,
 		Logf:   func(format string, a ...any) { fmt.Fprintf(e.stderr, format+"\n", a...) },
 	}
 	if *logConsole {

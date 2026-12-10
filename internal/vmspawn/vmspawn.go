@@ -8,6 +8,7 @@ package vmspawn
 import (
 	"context"
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -32,6 +33,7 @@ type Features struct {
 	// Version is systemd's release number; 0 if it could not be read.
 	Version int
 	options map[string]bool
+	seaBIOS bool
 }
 
 // Only at an option's own indent: a wrapped description may begin with one.
@@ -71,6 +73,8 @@ func Probe(ctx context.Context, run func(ctx context.Context, name string, args 
 	if !f.Has("--image") {
 		return Features{}, fmt.Errorf("systemd-vmspawn --help lists no --image")
 	}
+	_, err = os.Stat(SeaBIOS)
+	f.seaBIOS = err == nil
 	return f, nil
 }
 
@@ -97,15 +101,20 @@ func Needs(options []string) int {
 	return n
 }
 
-// Check is an error, with a hint, unless every one of the options is accepted.
+// Check is an error, with a hint, unless vmspawn accepts each of the options
+// or can do without it.
 func (f Features) Check(options []string) error {
-	missing := f.Missing(options)
+	missing := f.Unmet(options)
 	if len(missing) == 0 {
 		return nil
 	}
 	here := "this host's systemd-vmspawn"
 	if f.Version > 0 {
 		here = fmt.Sprintf("this host's systemd-vmspawn (systemd %d)", f.Version)
+	}
+	if slices.Contains(missing, BIOS) && f.CanSeaBIOS() {
+		return hint.New(fmt.Sprintf("%s has no %s, and there is no %s", here, strings.Join(missing, ", "), SeaBIOS),
+			"install seabios-bin, or systemd %d or later; spawnah check lists what this host can run", Needs(missing))
 	}
 	return hint.New(fmt.Sprintf("%s has no %s", here, strings.Join(missing, ", ")),
 		"these need systemd %d or later; spawnah check lists what this host can run", Needs(missing))
