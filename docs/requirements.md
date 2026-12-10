@@ -8,6 +8,7 @@ no rootless mode.
 
 - systemd with `systemd-vmspawn`, and the QEMU, UEFI firmware and `swtpm` it runs
 - KVM
+- `ssh-keygen` (openssh-clients), which vmspawn runs at every start
 - podman, to pull images and run `bootc install`; its `pull` must have `--policy` (6.1 is what is tested)
 
 `spawnah check` reports each of these as ok or failed, and the two that only
