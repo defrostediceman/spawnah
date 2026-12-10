@@ -166,7 +166,14 @@ func (s *apiServer) afterAttach(ctx context.Context, c *varlink.Call) error {
 	if s.release != nil {
 		defer s.release()
 	}
-	defer conn.Close()
+	defer func() {
+		// Wakes waitHangUp, which would hold up the close, and so the
+		// channel's next caller.
+		if u, ok := conn.(*net.UnixConn); ok {
+			_ = u.CloseRead()
+		}
+		_ = conn.Close()
+	}()
 	caller := c.Upgraded()
 	done := make(chan struct{}, 2)
 	go func() {
