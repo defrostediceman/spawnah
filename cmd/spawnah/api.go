@@ -600,6 +600,7 @@ Description=spawnah's local API
 ListenStream=` + apiSocket + `
 DirectoryMode=0755
 SocketMode=0666
+RemoveOnStop=yes
 Accept=yes
 MaxConnections=64
 MaxConnectionsPerSource=8
@@ -640,6 +641,14 @@ func cmdAPI(e env, args []string) int {
 		}
 		if err := e.systemd.DaemonReload(ctx); err != nil {
 			return e.fail(err)
+		}
+		// One an older unit left behind, without RemoveOnStop: a client
+		// would be refused at it, and take the API for on but broken.
+		listen := filepath.Join(apiRunDir, apiInterface)
+		if st, err := os.Lstat(listen); err == nil && st.Mode()&os.ModeSocket != 0 {
+			if err := os.Remove(listen); err != nil {
+				return e.fail(err)
+			}
 		}
 		fmt.Fprintln(e.stdout, "The API is off.")
 		return exitOK
