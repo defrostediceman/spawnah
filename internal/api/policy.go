@@ -53,6 +53,7 @@ type Ceilings struct {
 var (
 	namespaceRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 	prefixRe    = regexp.MustCompile(`^[a-z]{1,4}$`)
+	clientRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 )
 
 // LoadPolicies reads every policy in dir. Each must be owner's, root in use,
@@ -80,6 +81,9 @@ func LoadPolicies(dir string, owner uint32) ([]Policy, error) {
 			return nil, fmt.Errorf("%s: unknown key %q", path, keys[0].String())
 		}
 		p.Name = strings.TrimSuffix(filepath.Base(path), ".toml")
+		if !clientRe.MatchString(p.Name) {
+			return nil, fmt.Errorf("%s: name a client's file with a-z, 0-9, '_' and '-', starting with a letter or digit", path)
+		}
 		if err := p.validate(); err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}

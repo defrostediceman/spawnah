@@ -1,7 +1,7 @@
 # Local API
 
-**Partly built:** all but `Watch`, `AttachConsole` and `ImportDisk`, which
-answer `MethodNotImplemented` for now. All of
+**Partly built:** all but `Watch` and `AttachConsole`, which answer
+`MethodNotImplemented` for now. All of
 [`api/io.spawnah.Project.varlink`](../api/io.spawnah.Project.varlink) is
 fixed, so a client can be written against it. `GetInfo`'s `capabilities` say
 what a host serves.
@@ -115,7 +115,9 @@ into the disk store, and returns its digest, size and format for
   with another format's header is refused, as is a qcow2 with a backing file,
   an external data file, encryption or features spawnah does not know.
 - With `expected_digest` or `expected_size`, a file that does not match is
-  refused.
+  refused, as is one larger than the client's `disk` ceiling.
+- A VM may name only a digest its own client imported. `spawnah images rm`
+  removes an import for every client.
 
 ## Example
 

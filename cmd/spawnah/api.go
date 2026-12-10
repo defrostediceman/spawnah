@@ -53,7 +53,7 @@ const (
 var apiRunDir = filepath.Dir(apiSocket)
 
 // apiCapabilities are what this build serves of the interface.
-var apiCapabilities = []string{"switch", "cards", "ephemeral"}
+var apiCapabilities = []string{"switch", "cards", "disk_import", "ephemeral"}
 
 type apiRecord struct {
 	Client    string          `json:"client"`
@@ -122,6 +122,8 @@ func specInvalid(err error) *varlink.Error {
 type apiServer struct {
 	e   env
 	pol *iapi.Policy
+	// uid and gid are the caller's.
+	uid, gid uint32
 	// denied says why a caller with no policy is refused.
 	denied string
 }
@@ -134,7 +136,7 @@ const (
 )
 
 // apiLater are the interface's methods this build does not serve yet.
-var apiLater = []string{"Watch", "AttachConsole", "ImportDisk"}
+var apiLater = []string{"Watch", "AttachConsole"}
 
 func (e env) apiService(s *apiServer) *varlink.Service {
 	m := func(f func(context.Context, *varlink.Call) (any, error)) varlink.Method {
@@ -158,15 +160,16 @@ func (e env) apiService(s *apiServer) *varlink.Service {
 		"GetInfo": func(context.Context, *varlink.Call) (any, error) {
 			return map[string]any{"api_version": apiVersion, "capabilities": apiCapabilities}, nil
 		},
-		"Plan":    m(s.plan),
-		"List":    m(s.list),
-		"Get":     m(s.get),
-		"Apply":   m(s.apply),
-		"Start":   m(s.startStop("start")),
-		"Stop":    m(s.startStop("stop")),
-		"Restart": m(s.startStop("restart")),
-		"Reset":   m(s.reset),
-		"Destroy": m(s.destroy),
+		"Plan":       m(s.plan),
+		"List":       m(s.list),
+		"Get":        m(s.get),
+		"Apply":      m(s.apply),
+		"Start":      m(s.startStop("start")),
+		"Stop":       m(s.startStop("stop")),
+		"Restart":    m(s.startStop("restart")),
+		"Reset":      m(s.reset),
+		"Destroy":    m(s.destroy),
+		"ImportDisk": m(s.importDisk),
 	}
 	for _, name := range apiLater {
 		methods[name] = m(func(_ context.Context, c *varlink.Call) (any, error) {
@@ -198,35 +201,37 @@ func internalAPI(e env, fs *flag.FlagSet, args []string) error {
 	if !ok {
 		return errors.New("standard input is not a unix socket")
 	}
-	uid, err := peerUID(uc)
+	uid, gid, err := peer(uc)
 	if err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 	defer stop()
-	return e.apiService(e.apiServerFor(uid)).Serve(ctx, uc)
+	s := e.apiServerFor(uid)
+	s.gid = gid
+	return e.apiService(s).Serve(ctx, uc)
 }
 
-func peerUID(c *net.UnixConn) (uint32, error) {
+func peer(c *net.UnixConn) (uid, gid uint32, err error) {
 	raw, err := c.SyscallConn()
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	var cred *unix.Ucred
 	var cerr error
 	if err := raw.Control(func(fd uintptr) {
 		cred, cerr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED) //nolint:gosec // a descriptor fits an int
 	}); err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	if cerr != nil {
-		return 0, cerr
+		return 0, 0, cerr
 	}
-	return cred.Uid, nil
+	return cred.Uid, cred.Gid, nil
 }
 
 func (e env) apiServerFor(uid uint32) *apiServer {
-	s := &apiServer{e: e}
+	s := &apiServer{e: e, uid: uid, gid: uid}
 	policies, err := iapi.LoadPolicies(e.policyDir, e.policyOwner)
 	if err != nil {
 		fmt.Fprintf(e.stderr, "api: %v\n", err)
@@ -340,7 +345,9 @@ func (s *apiServer) config(raw json.RawMessage, project string) (*config.Config,
 				"the host's policy for this client allows images from: "+strings.Join(s.pol.Images, ", "))
 		}
 		if v.DiskImport != "" {
-			return nil, nil, invalidSpec("vm."+name, "vm."+name+".disk_import: ImportDisk is not served yet", "")
+			if err := s.checkImport(name, v.DiskImport); err != nil {
+				return nil, nil, err
+			}
 		}
 	}
 	return cfg, spec, nil

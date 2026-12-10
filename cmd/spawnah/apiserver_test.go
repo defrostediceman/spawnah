@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -406,5 +407,78 @@ func TestAPILifecycle(t *testing.T) {
 	if r := f.call(1000, "Stop", map[string]any{"namespace": "lab-a", "names": []string{"r1"}}); errorOf(r) != "" || len(param(r, "errors").([]any)) != 0 ||
 		!slices.Contains(sd.calls, "stop spawnah-lb0-vm-r1.service") {
 		t.Errorf("stop: %v %v", r, sd.calls)
+	}
+}
+
+func TestAPIImportDisk(t *testing.T) {
+	f := apiFixture(t)
+	me := uint32(os.Getuid()) //nolint:gosec // a uid fits
+	imports := filepath.Join(f.dir, "imports")
+	policy := strings.Replace(testPolicy, "uid = 1000", fmt.Sprintf("uid = %d\nimport_dir = %q", me, imports), 1)
+	if err := os.WriteFile(filepath.Join(f.env.policyDir, "lab.toml"), []byte(policy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.env.cacheDir = filepath.Join(f.dir, "cache")
+	f.env.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if name == "qemu-img" {
+			return []byte(`{"format": "raw"}`), nil
+		}
+		return nil, fmt.Errorf("%s: not here", name)
+	}
+	if err := os.MkdirAll(filepath.Join(imports, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	disk := filepath.Join(imports, "sub", "r1.raw")
+	if err := os.WriteFile(disk, make([]byte, 4096), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := f.call(me, "ImportDisk", map[string]any{"name": "sub/r1.raw", "expected_size": 4096})
+	digest, _ := param(r, "digest").(string)
+	if errorOf(r) != "" || !strings.HasPrefix(digest, "sha256:") || param(r, "format") != "raw" || param(r, "size") != float64(4096) {
+		t.Fatalf("import: %v", r)
+	}
+	if r := f.call(me, "ImportDisk", map[string]any{"name": "sub/r1.raw", "expected_digest": digest}); param(r, "digest") != digest {
+		t.Errorf("again: %v", r)
+	}
+
+	outside := filepath.Join(f.dir, "secret.raw")
+	if err := os.WriteFile(outside, make([]byte, 512), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(imports, "link.raw")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(disk, filepath.Join(imports, "hard.raw")); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"../secret.raw": "ImportRefused",
+		outside:         "ImportRefused",
+		"link.raw":      "ImportRefused",
+		"hard.raw":      "ImportRefused",
+		"sub":           "ImportRefused",
+		"nope.raw":      "NotFound",
+	} {
+		if r := f.call(me, "ImportDisk", map[string]any{"name": name}); errorOf(r) != want {
+			t.Errorf("%s: %v", name, r)
+		}
+	}
+	if r := f.call(me, "ImportDisk", map[string]any{"name": "sub/r1.raw", "expected_digest": "sha256:" + strings.Repeat("0", 64)}); errorOf(r) != "ImportRefused" {
+		t.Errorf("wrong digest: %v", r)
+	}
+
+	// A VM may name it; a digest another client imported, or none did, is
+	// refused.
+	spec := func(d string) json.RawMessage {
+		return json.RawMessage(`{"vm": {"r1": {"disk_import": "` + d + `", "firmware": "bios"}}}`)
+	}
+	if r := f.call(me, "Plan", map[string]any{"namespace": "lab-a", "spec": spec(digest)}); errorOf(r) != "" {
+		t.Errorf("plan: %v", r)
+	}
+	if err := os.Remove(filepath.Join(f.env.cacheDir, apiImportsDir, "lab", strings.TrimPrefix(digest, "sha256:"))); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.call(me, "Plan", map[string]any{"namespace": "lab-a", "spec": spec(digest)}); errorOf(r) != "InvalidSpec" {
+		t.Errorf("not this client's: %v", r)
 	}
 }

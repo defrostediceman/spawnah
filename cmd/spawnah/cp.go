@@ -61,13 +61,17 @@ func (s cpSide) skip(where string, err error) error {
 
 // asUser runs f with this thread's file access that of uid and gid, with no
 // supplementary groups or file capabilities.
-func asUser(uid, gid int, f func() error) error {
+func asUser(uid, gid int, f func() error) error { return asUserGroups(uid, gid, nil, f) }
+
+// asUserGroups is asUser with those supplementary groups. The caller holds
+// its thread locked.
+func asUserGroups(uid, gid int, with []int, f func() error) error {
 	groups, err := unix.Getgroups()
 	if err != nil {
 		return err
 	}
-	if err := unix.Setgroups(nil); err != nil && os.Geteuid() == 0 {
-		return fmt.Errorf("dropping groups: %w", err)
+	if err := unix.Setgroups(with); err != nil && os.Geteuid() == 0 {
+		return fmt.Errorf("setting groups: %w", err)
 	}
 	prevGID, _ := unix.SetfsgidRetGid(gid)
 	prevUID, _ := unix.SetfsuidRetUid(uid)
