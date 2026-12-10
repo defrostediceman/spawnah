@@ -40,6 +40,11 @@ spawnah serves DHCP on a packet socket, so a host firewall cannot block it.
   VMs that only the host can open connections to. A network that cannot
   install these rules does not start. Only VMs' own taps are kept apart:
   an interface someone attaches to the bridge by hand is not.
+- With `default_route = false` on a `nat` or `routed` network, DHCP gives
+  an address and the resolvers but no router, so a guest with another card
+  keeps its default route there. The network is still on-link, and the host
+  still forwards what a guest routes to it. Changing it restarts the network
+  and the VMs on it.
 - A VM's `ip` reaches it by DHCP, so the guest must ask for an address in
   the usual way. Giving a running VM an `ip` restarts it.
 - Choose an `ip` nothing is using. A VM that already leased it from the pool

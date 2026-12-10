@@ -27,7 +27,9 @@ type Config struct {
 	Guests func() ([]Guest, error)
 	// IsolateGuests keeps the VMs on the network from reaching each other.
 	IsolateGuests bool
-	Logf          func(format string, args ...any)
+	// NoDefaultRoute leaves the router out of DHCP offers.
+	NoDefaultRoute bool
+	Logf           func(format string, args ...any)
 }
 
 // Mode is what a network's guests reach beyond it, and what reaches them.
@@ -107,7 +109,7 @@ func Run(ctx context.Context, c Config) error {
 	if c.IsolateGuests && !g.working() {
 		return fmt.Errorf("network %s: the rules that keep its guests apart could not be installed", c.Bridge)
 	}
-	dhcp := newDHCPServer(pool, c.Mode != Isolated, c.Logf)
+	dhcp := newDHCPServer(pool, c.Mode != Isolated, !c.NoDefaultRoute, c.Logf)
 	dhcp.granted = func() { g.sync(false) }
 	srv, stopped, err := dhcp.serve(c.Bridge)
 	if err != nil {

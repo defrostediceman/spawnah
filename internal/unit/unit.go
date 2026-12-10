@@ -113,6 +113,9 @@ func netdArgs(r resource.Resource, o Options) []string {
 	if n.IsolateGuests {
 		args = append(args, "--isolate-guests")
 	}
+	if n.NoDefaultRoute {
+		args = append(args, "--no-default-route")
+	}
 	return args
 }
 

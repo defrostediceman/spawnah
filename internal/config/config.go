@@ -56,6 +56,9 @@ type Network struct {
 	// IsolateGuests keeps the VMs on the network from reaching each other:
 	// each still reaches the host, and through it whatever the mode allows.
 	IsolateGuests bool `toml:"isolate_guests"`
+	// DefaultRoute, unset meaning true, has DHCP offer the host as the guests'
+	// router.
+	DefaultRoute *bool `toml:"default_route"`
 
 	// Prefix is Subnet parsed; set by Load.
 	Prefix netip.Prefix `toml:"-"`
@@ -433,8 +436,13 @@ func (n *Network) validate() error {
 			return errors.New(`subnet: a switch has none; the guests use whatever addresses they are given`)
 		case n.IsolateGuests:
 			return errors.New(`isolate_guests: a switch has no guard to keep guests apart`)
+		case n.DefaultRoute != nil:
+			return errors.New(`default_route: a switch serves no DHCP`)
 		}
 		return nil
+	}
+	if n.Mode == ModeIsolated && n.DefaultRoute != nil {
+		return errors.New(`default_route: an isolated network gives no default route already`)
 	}
 	p, err := netip.ParsePrefix(n.Subnet)
 	if err != nil {

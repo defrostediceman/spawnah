@@ -316,6 +316,9 @@ func TestSwitchNetworks(t *testing.T) {
 	for name, rest := range map[string]struct{ spec, want string }{
 		"subnet":    {"[network.s]\nmode=\"switch\"\nsubnet=\"10.2.0.0/24\"\n", "subnet: a switch has none"},
 		"apart":     {"[network.s]\nmode=\"switch\"\nisolate_guests=true\n", "isolate_guests: a switch"},
+		"route":     {"[network.s]\nmode=\"switch\"\ndefault_route=false\n", "default_route: a switch"},
+		"isolated":  {"[network.s]\nmode=\"isolated\"\nsubnet=\"10.3.0.0/24\"\ndefault_route=false\n", "default_route: an isolated"},
+		"no route":  {"[network.s]\nsubnet=\"10.3.0.0/24\"\ndefault_route=false\n", ""},
 		"vm ip":     {"[vm.r]\nimage=\"x\"\nnetworks=[\"left\"]\nip=\"10.1.0.5\"\n", "left is a switch"},
 		"ct ip":     {"[container.c]\nimage=\"x\"\nnetworks=[\"left\"]\nip=\"10.1.0.5\"\n", "left is a switch"},
 		"lan ip ok": {"[vm.r]\nimage=\"x\"\nnetworks=[\"lan\",\"left\"]\nip=\"10.1.0.5\"\n", ""},

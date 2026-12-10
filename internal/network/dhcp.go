@@ -22,7 +22,8 @@ import (
 type dhcpServer struct {
 	pool *Pool
 	mask net.IPMask
-	// router and dns are advertised only on networks with a way out.
+	// router and dns are advertised only on networks with a way out, and the
+	// router only where the guests' default route is wanted.
 	router bool
 	dns    []net.IP
 	logf   func(format string, args ...any)
@@ -35,11 +36,11 @@ type dhcpServer struct {
 	granted func()
 }
 
-func newDHCPServer(pool *Pool, out bool, logf func(string, ...any)) *dhcpServer {
+func newDHCPServer(pool *Pool, out, route bool, logf func(string, ...any)) *dhcpServer {
 	s := &dhcpServer{
 		pool:   pool,
 		mask:   net.CIDRMask(pool.subnet.Bits(), 32),
-		router: out,
+		router: out && route,
 		logf:   logf,
 		busy:   make(chan struct{}, 8),
 	}
