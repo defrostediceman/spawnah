@@ -26,6 +26,33 @@ func fakeSeaBIOS(t *testing.T) {
 	FirmwareDir = filepath.Join(t.TempDir(), "firmware")
 }
 
+func TestFindEnrolled(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, mapping, features string) string {
+		path := filepath.Join(dir, name)
+		doc := `{"interface-types":["uefi"],"mapping":` + mapping + `,"targets":[{"architecture":"x86_64"},{"architecture":"aarch64"}],"features":` + features + `}`
+		if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	split := `{"device":"flash","mode":"split","nvram-template":{"filename":"/v.fd"}}`
+	sb := `["requires-smm","secure-boot"]`
+	enrolled := `["enrolled-keys","requires-smm","secure-boot"]`
+	list := strings.Join([]string{
+		filepath.Join(dir, "missing.json"),
+		write("bad.json", "", enrolled),
+		write("stateless.json", `{"device":"memory"}`, enrolled),
+		write("no-template.json", `{"device":"flash","mode":"split"}`, enrolled),
+		write("setup-mode.json", split, sb),
+		write("enrolled.json", split, enrolled),
+		write("later.json", split, enrolled),
+	}, "\n")
+	if got := findEnrolled([]byte(list)); got != filepath.Join(dir, "enrolled.json") {
+		t.Errorf("got %q", got)
+	}
+}
+
 func TestFallback(t *testing.T) {
 	fakeSeaBIOS(t)
 	f259 := Parse("systemd 259 (259.10-1.fc44)", help(t, "help-259.txt"))
@@ -96,11 +123,26 @@ func TestFallback(t *testing.T) {
 		t.Errorf("vars: %v", err)
 	}
 
-	// Secure Boot cannot be done without.
-	_, err = f259.Fallback(strings.Fields("/usr/bin/systemd-vmspawn --secure-boot=yes --firmware-features=enrolled-keys --efi-nvram-state=/d/v"))
+	// Secure Boot needs firmware described with vendor keys enrolled, and
+	// own keys need --efi-nvram-template.
+	sb := strings.Fields("/usr/bin/systemd-vmspawn --secure-boot=yes --firmware-features=enrolled-keys --efi-nvram-state=/d/v")
+	_, err = f259.Fallback(sb)
 	if err == nil || !strings.Contains(err.Error(), "has no --firmware-features") || strings.Contains(err.Error(), "efi-nvram-state") {
 		t.Errorf("secure boot: %v", err)
 	}
+	f259.enrolled = "/usr/share/qemu/firmware/31-sb-enrolled.json"
+	if got, err := f259.Fallback(sb); err != nil || !slices.Equal(got.Argv, strings.Fields("/usr/bin/systemd-vmspawn --secure-boot=yes --firmware="+f259.enrolled)) {
+		t.Errorf("secure boot: %v %v", err, got)
+	}
+	if got := f259.Notes([]string{"--firmware-features"}); !slices.Equal(got, []string{"vendor keys from 31-sb-enrolled.json (systemd 261 has --firmware-features)"}) {
+		t.Errorf("notes %v", got)
+	}
+	for _, a := range []string{"--firmware-features=enrolled-keys,secure-boot", "--efi-nvram-template=/k.qcow2"} {
+		if _, err := f259.Fallback([]string{"/usr/bin/systemd-vmspawn", "--secure-boot=yes", a}); err == nil {
+			t.Errorf("%s: not refused", a)
+		}
+	}
+	f259.enrolled = ""
 
 	// Without SeaBIOS, BIOS VMs are refused with what to install.
 	f259.seaBIOS = false

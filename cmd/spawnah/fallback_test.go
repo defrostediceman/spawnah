@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -18,12 +19,15 @@ func TestVMSpawnFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := newFixture(t)
+	firmware := "\n"
 	f.env.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
 		switch {
 		case name == "systemd-vmspawn" && args[0] == "--version":
 			return []byte("systemd 259 (259.10-1.fc44)\n"), nil
 		case name == "systemd-vmspawn" && args[0] == "--help":
 			return help, nil
+		case name == "systemd-vmspawn" && args[0] == "--firmware=list":
+			return []byte(firmware), nil
 		}
 		return nil, errors.New("not found")
 	}
@@ -39,8 +43,20 @@ func TestVMSpawnFallback(t *testing.T) {
 	}
 
 	// What cannot be done without is refused before vmspawn is started.
-	if _, err := f.env.vmspawnFallback(strings.Fields("/usr/bin/systemd-vmspawn --secure-boot=yes --firmware-features=enrolled-keys")); err == nil {
-		t.Error("secure boot on 259 not refused")
+	sb := strings.Fields("/usr/bin/systemd-vmspawn --secure-boot=yes --firmware-features=enrolled-keys --efi-nvram-state=/d/v")
+	if _, err := f.env.vmspawnFallback(sb); err == nil {
+		t.Error("secure boot on 259 without enrolled firmware not refused")
+	}
+	// Vendor keys come from firmware the host describes with them enrolled.
+	enrolled := filepath.Join(t.TempDir(), "31-sb-enrolled.json")
+	if err := os.WriteFile(enrolled, []byte(`{"interface-types":["uefi"],"mapping":{"device":"flash","mode":"split",
+		"nvram-template":{"filename":"/v.fd"}},"targets":[{"architecture":"x86_64"},{"architecture":"aarch64"}],
+		"features":["enrolled-keys","requires-smm","secure-boot"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	firmware = "/nowhere.json\n" + enrolled + "\n"
+	if got, err := f.env.vmspawnFallback(sb); err != nil || strings.Join(got.Argv, " ") != "/usr/bin/systemd-vmspawn --secure-boot=yes --firmware="+enrolled {
+		t.Errorf("secure boot: %v %v", err, got)
 	}
 
 	// Another command, or a vmspawn that cannot be asked, is left as it is.

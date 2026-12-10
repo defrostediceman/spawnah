@@ -84,7 +84,9 @@ run VMs.
 
 `secure_boot = true` boots the VM with Secure Boot enforced by the keys the
 host's firmware ships with: Microsoft's and the distribution's, which is what
-a stock image is signed for.
+a stock image is signed for. Before systemd 261 the variables are new at every
+start, so boot entries the guest adds are lost; shim's fallback still finds
+the boot loader on a bootc image.
 
 For an image signed with your own keys, give the VM a file of firmware
 variables that has those keys enrolled:
