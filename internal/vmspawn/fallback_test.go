@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -90,6 +91,12 @@ func TestFallback(t *testing.T) {
 			Argv: strings.Fields("/usr/bin/systemd-vmspawn --machine=m --image=/d/disk.raw --ephemeral --tpm=no"),
 			QEMU: data}},
 	} {
+		if c.want.SeaBIOS && runtime.GOARCH != "amd64" {
+			if _, err := c.f.Fallback(strings.Fields(c.argv)); err == nil {
+				t.Errorf("%s: SeaBIOS accepted on %s", c.name, runtime.GOARCH)
+			}
+			continue
+		}
 		got, err := c.f.Fallback(strings.Fields(c.argv))
 		if err != nil || !slices.Equal(got.Argv, c.want.Argv) || !slices.Equal(got.QEMU, c.want.QEMU) || got.SeaBIOS != c.want.SeaBIOS {
 			t.Errorf("%s: %v\n got %+v\nwant %+v", c.name, err, got, c.want)
@@ -147,8 +154,10 @@ func TestFallback(t *testing.T) {
 
 	// Without SeaBIOS, BIOS VMs are refused with what to install.
 	f259.seaBIOS = false
-	if err := f259.Check([]string{"--image", BIOS}); err == nil || !strings.Contains(hint.Of(err), "seabios-bin") {
-		t.Errorf("no seabios: %v", err)
+	if err := f259.Check([]string{"--image", BIOS}); err == nil {
+		t.Error("no seabios: accepted")
+	} else if mentionsSeaBIOS := strings.Contains(hint.Of(err), "seabios-bin"); mentionsSeaBIOS != (runtime.GOARCH == "amd64") {
+		t.Errorf("no seabios on %s: %v", runtime.GOARCH, err)
 	}
 	if got := f259.Unmet([]string{"--image", "--ephemeral", "--bind-volume", "--efi-nvram-state"}); len(got) != 0 {
 		t.Errorf("unmet %v", got)

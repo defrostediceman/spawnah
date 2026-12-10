@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -1586,10 +1587,14 @@ func TestOlderVMSpawn(t *testing.T) {
 	if strings.Contains(f.out.String(), "vm firmware") {
 		t.Errorf("check:\n%s", f.out)
 	}
+	biosWant := "missing  bios vms              needs --firmware=bios (systemd 261 or later)"
+	if runtime.GOARCH == "amd64" {
+		biosWant += ", or " + vmspawn.SeaBIOS + " from seabios-bin"
+	}
 	for _, want := range []string{
 		"ok       vmspawn options       --machine --image",
 		"ok       uefi vms              variables not kept (systemd 261 keeps them)",
-		"missing  bios vms              needs --firmware=bios (systemd 261 or later), or " + vmspawn.SeaBIOS + " from seabios-bin",
+		biosWant,
 		"ok       ephemeral vms         --ephemeral",
 		"ok       data disks            attached by spawnah (systemd 261 has --bind-volume)",
 		"missing  secure boot           needs --firmware-features (systemd 261 or later)",
