@@ -143,7 +143,9 @@ func Run(ctx context.Context, c Config) error {
 	case <-ctx.Done():
 		stopWatch()
 		_ = srv.Close()
-		return Down(c.Bridge, c.Owner)
+		// A daemon of an older unit, with no owner, took only a bridge with
+		// no label: one labelled since is not its own.
+		return down(c.Bridge, c.Owner, false)
 	case err := <-stopped:
 		// The bridge and rules are left for the restarted daemon to adopt,
 		// so running VMs stay connected.
@@ -176,7 +178,7 @@ func runSwitch(ctx context.Context, c Config) error {
 	<-ctx.Done()
 	close(watch)
 	<-watched
-	return Down(c.Bridge, c.Owner)
+	return down(c.Bridge, c.Owner, false)
 }
 
 // Down removes a network's firewall rules and bridge.
@@ -184,14 +186,24 @@ func runSwitch(ctx context.Context, c Config) error {
 // with this network's, and it is that network's. With owner "", any is
 // taken down.
 func Down(bridge, owner string) error {
-	if owner != "" {
-		got, err := BridgeOwner(bridge)
-		if err != nil {
-			return err
-		}
-		if got != "" && got != owner {
-			return nil
-		}
+	return down(bridge, owner, owner == "")
+}
+
+// down takes the network down unless its bridge is labelled another's; with
+// owner "", any label is another's unless anyLabel. Under the bridge's lock,
+// so that it does not find unlabelled a bridge another daemon is labelling.
+func down(bridge, owner string, anyLabel bool) error {
+	unlock, err := lockBridge(bridge)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	got, err := BridgeOwner(bridge)
+	if err != nil {
+		return err
+	}
+	if got != "" && got != owner && !anyLabel {
+		return nil
 	}
 	return errors.Join(unbindZone(bridge), removeFirewall(bridge), removeGuard(bridge), deleteBridge(bridge), releaseForwarding(bridge))
 }
