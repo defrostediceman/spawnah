@@ -283,6 +283,22 @@ func TestCheck(t *testing.T) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}
 	}
+
+	for version, want := range map[string]string{
+		"systemd 259 (259.3)\n": "failed   systemd-vmspawn       systemd 259 (259.3): spawnah needs systemd 261 or later",
+		"weird\n":               "failed   systemd-vmspawn       weird: spawnah needs systemd 261",
+	} {
+		f.out.Reset()
+		f.env.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if name == "systemd-vmspawn" && args[0] == "--version" {
+				return []byte(version), nil
+			}
+			return nil, errors.New("not found")
+		}
+		if code := cmdCheck(f.env); code != exitError || !strings.Contains(f.out.String(), want) {
+			t.Errorf("%q: code %d\n%s", version, code, f.out)
+		}
+	}
 }
 
 func TestConsoleArguments(t *testing.T) {

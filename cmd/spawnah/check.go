@@ -19,6 +19,8 @@ type prerequisite struct {
 	probe    func(ctx context.Context, e env) (string, error)
 }
 
+const minSystemd = 261
+
 func prerequisites() []prerequisite {
 	return []prerequisite{
 		{"kvm", true, func(context.Context, env) (string, error) {
@@ -33,6 +35,10 @@ func prerequisites() []prerequisite {
 				return "", fmt.Errorf("not found: install systemd's vmspawn package")
 			}
 			first, _, _ := strings.Cut(string(out), "\n")
+			var v int
+			if _, err := fmt.Sscanf(first, "systemd %d", &v); err != nil || v < minSystemd {
+				return "", fmt.Errorf("%s: spawnah needs systemd %d or later, for vmspawn's --ephemeral, --bind-volume and EFI variable files", first, minSystemd)
+			}
 			return first, nil
 		}},
 		{"qemu", true, func(context.Context, env) (string, error) {

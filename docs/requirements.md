@@ -6,7 +6,7 @@ spawnah runs as root only. It installs system units, builds disks, and makes
 bridges, firewall rules and taps, and a VM runs as a system service. There is
 no rootless mode.
 
-- systemd with `systemd-vmspawn`, and the QEMU, UEFI firmware and `swtpm` it runs
+- systemd 261 or later with `systemd-vmspawn`, and the QEMU, UEFI firmware and `swtpm` it runs
 - KVM
 - podman, to pull images and run `bootc install`; its `pull` must have `--policy` (6.1 is what is tested)
 
