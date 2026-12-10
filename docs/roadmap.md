@@ -91,7 +91,7 @@ From the same operators, moving their remaining VMs (17 made by hand, copied in 
 |---|---|
 | Several host bridges on one VM | A VM's cards may each be on a network of the spec or a bridge the host owns, in a list. spawnah still only attaches to a host bridge |
 | A MAC for every card, in a stable order | The guest's DHCP reservations, firewall rules and network profiles hold today's MACs. The first card's `mac` already exists; this gives every card one |
-| A network that gives no default route | `network.NAME.default_route = false`: DHCP sends no router, for a guest whose default route is on another card |
+| A network that gives no default route | Built. `network.NAME.default_route = false`: DHCP sends no router or DNS servers, for a guest whose default route is on another card |
 | A fixed PCI slot per card | Guest interface names stay the same across spawnah versions. Matching by MAC remains the advice |
 
 ### A local API for a lab platform

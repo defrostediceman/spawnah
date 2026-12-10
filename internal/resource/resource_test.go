@@ -269,6 +269,23 @@ networks = ["seg", "lan"]
 	}
 }
 
+// A container whose networks give no default route has no way out, so no
+// DNS servers; one on a plain nat network keeps its hash.
+func TestContainerNoDefaultRoute(t *testing.T) {
+	spec := func(route string) string {
+		return "project = \"lab\"\n[network.lan]\nsubnet = \"10.1.0.0/24\"\n" + route + "[container.c]\nimage = \"x\"\nnetworks = [\"lan\"]\n"
+	}
+	off := load(t, spec("default_route = false\n"))[1]
+	plain := load(t, spec(""))[1]
+	on := load(t, spec("default_route = true\n"))[1]
+	if !off.Container.Isolated || plain.Container.Isolated || on.Container.Isolated {
+		t.Errorf("isolated: off %v, plain %v, on %v", off.Container.Isolated, plain.Container.Isolated, on.Container.Isolated)
+	}
+	if on.Hash != plain.Hash || off.Hash == plain.Hash {
+		t.Error("only default_route = false may move a container's hash")
+	}
+}
+
 // An imported disk is part of what the disk is made from, so another digest
 // rebuilds it.
 func TestDiskImportHash(t *testing.T) {

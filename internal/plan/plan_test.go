@@ -160,6 +160,12 @@ func TestRenderSaysWhy(t *testing.T) {
 	}
 }
 
+func TestChangesNameDefaultRoute(t *testing.T) {
+	if got := changes(`{"no_default_route":true}`, `{}`); len(got) != 1 || got[0] != "default_route" {
+		t.Errorf("changes = %v", got)
+	}
+}
+
 func TestChangesNameTheSpecKey(t *testing.T) {
 	got := changes(`{"host_bridge":"br1","mac":"x"}`, `{"host_bridge":"br0","mac":"x"}`)
 	if len(got) != 1 || got[0] != "bridge" {
