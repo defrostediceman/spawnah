@@ -59,20 +59,18 @@ const queueBytes = 16 << 20
 var writeTimeout = 30 * time.Second
 
 // Stream writes a pcap of what src gives to w until a limit is reached, ctx
-// ends, hangUp is closed, or a write fails. The caller closes src.
+// ends, hangUp is closed, or a write fails. A write under way when the time
+// is up may take writeTimeout more. The caller closes src.
 func Stream(ctx context.Context, src Source, w io.Writer, l Limits, hangUp <-chan struct{}) (Stats, error) {
 	var st Stats
 	if l.Snaplen <= 0 || l.Snaplen > MaxSnaplen {
 		l.Snaplen = MaxSnaplen
 	}
-	end := time.Now().Add(l.Duration)
 	write := func(b []byte) error {
 		if d, ok := w.(interface{ SetWriteDeadline(time.Time) error }); ok {
-			by := time.Now().Add(writeTimeout)
-			if end.Before(by) {
-				by = end
-			}
-			_ = d.SetWriteDeadline(by)
+			// Not cut short at l.Duration, which would end the stream partway
+			// through a frame.
+			_ = d.SetWriteDeadline(time.Now().Add(writeTimeout))
 		}
 		_, err := w.Write(b)
 		if err == nil {

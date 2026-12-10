@@ -28,6 +28,7 @@ import (
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/resource"
 	"github.com/defrostediceman/spawnah/internal/unit"
+	"github.com/defrostediceman/spawnah/internal/varlink"
 )
 
 const testPolicy = `uid = 1000
@@ -679,6 +680,8 @@ func TestAPICaptureNetwork(t *testing.T) {
 		src = &fakeCapture{}
 		return src, nil
 	}
+	owner := resource.BridgeOwner("lb0", "seg")
+	f.env.bridgeOwner = func(string) (string, error) { return owner, nil }
 	upgradeCall := func(params map[string]any) (string, error) {
 		call, _ := json.Marshal(map[string]any{"method": "io.spawnah.Project.CaptureNetwork", "parameters": params, "upgrade": true})
 		in, w := io.Pipe()
@@ -752,6 +755,14 @@ func TestAPICaptureNetwork(t *testing.T) {
 	}
 	f.env.systemd.(*fakeState).stopped = nil
 
+	// A bridge of the same name that is another network's, or nobody's.
+	for _, owner = range []string{resource.BridgeOwner("lb9", "other"), ""} {
+		if out, _ := upgradeCall(map[string]any{"namespace": "lab-a", "network": "seg", "max_bytes": 100}); !strings.Contains(out, "HostError") || strings.Contains(out, "lb9") || !src.closed.Load() {
+			t.Errorf("bridge labelled %q: %q, closed %v", owner, out, src.closed.Load())
+		}
+	}
+	owner = resource.BridgeOwner("lb0", "seg")
+
 	// One capture at a time, by default: a second waits for none.
 	release, err := (&apiServer{e: f.env, pol: &iapi.Policy{Name: "lab"}}).captureSlot(1)
 	if err != nil {
@@ -761,6 +772,9 @@ func TestAPICaptureNetwork(t *testing.T) {
 		t.Errorf("second capture: %q", out)
 	}
 	release()
+	if out, _ := upgradeCall(map[string]any{"namespace": "lab-a", "network": "seg", "max_bytes": 24}); strings.Contains(out, `"error"`) {
+		t.Errorf("after the first ended: %q", out)
+	}
 
 	// A policy without [capture] allows none.
 	if err := os.WriteFile(filepath.Join(f.env.policyDir, "lab.toml"), []byte(strings.Split(testPolicy, "[capture]")[0]), 0o644); err != nil {
@@ -769,6 +783,46 @@ func TestAPICaptureNetwork(t *testing.T) {
 	if out, _ := upgradeCall(map[string]any{"namespace": "lab-a", "network": "seg"}); !strings.Contains(out, "PolicyDenied") {
 		t.Errorf("no [capture]: %q", out)
 	}
+}
+
+// A client's captures count against its own slots and the host's.
+func TestAPICaptureSlots(t *testing.T) {
+	e := apiFixture(t).env
+	e.lockDir = filepath.Join(t.TempDir(), "locks")
+	client := func(name string) *apiServer { return &apiServer{e: e, pol: &iapi.Policy{Name: name}} }
+	take := func(name string, slots int) func() {
+		t.Helper()
+		release, err := client(name).captureSlot(slots)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return release
+	}
+	refused := func(name string, slots int) {
+		t.Helper()
+		var ve *varlink.Error
+		if _, err := client(name).captureSlot(slots); !errors.As(err, &ve) || !strings.HasSuffix(ve.Name, ".CeilingExceeded") {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	first := take("a", 2)
+	second := take("a", 2)
+	refused("a", 2)
+	b := take("b", 1) // another client's are its own
+	first()
+	first = take("a", 2)
+	first()
+	second()
+	b()
+
+	var all []func()
+	for i := range hostCaptures {
+		all = append(all, take(fmt.Sprintf("c%d", i), 1))
+	}
+	refused("one-more", 1)
+	// It gave back the client's slot it had taken.
+	all[0]()
+	take("one-more", 1)()
 }
 
 // The IDL and the server have the same methods.

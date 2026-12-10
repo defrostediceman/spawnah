@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	iapi "github.com/defrostediceman/spawnah/internal/api"
 	"github.com/defrostediceman/spawnah/internal/capture"
 	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/resource"
@@ -67,8 +68,7 @@ func (s *apiServer) captureNetwork(ctx context.Context, c *varlink.Call) (any, e
 	}
 	if p.MaxBytes != nil {
 		switch {
-		case *p.MaxBytes < 24:
-			// Not even pcap's own header would fit.
+		case *p.MaxBytes < iapi.MinCaptureBytes:
 			return nil, varlink.InvalidParameter("max_bytes")
 		case *p.MaxBytes > l.Bytes:
 			return nil, ceilingExceeded("capture_bytes", l.Bytes, *p.MaxBytes)
@@ -104,11 +104,7 @@ func (s *apiServer) captureNetwork(ctx context.Context, c *varlink.Call) (any, e
 	if err != nil {
 		return nil, err
 	}
-	if s.e.openCapture == nil {
-		release()
-		return nil, errors.New("this build cannot capture")
-	}
-	src, err := s.e.openCapture(resource.BridgeName(project, p.Network))
+	src, err := s.openOwn(project, p.Network)
 	if err != nil {
 		release()
 		return nil, err
@@ -117,17 +113,56 @@ func (s *apiServer) captureNetwork(ctx context.Context, c *varlink.Call) (any, e
 	return map[string]any{}, nil
 }
 
-// captureSlot takes one of the client's slots for a capture, which the
-// process's end gives back however it ends: each caller is a process.
+// openOwn opens a network's bridge, and only its own: another network's may
+// have the same name, as the name is a short hash. The label is read once the
+// bridge is open, so that one put in its place meanwhile is not captured.
+func (s *apiServer) openOwn(project, name string) (capture.Source, error) {
+	bridge := resource.BridgeName(project, name)
+	src, err := s.e.openCapture(bridge)
+	if err != nil {
+		return nil, err
+	}
+	owner, err := s.e.bridgeOwner(bridge)
+	if err == nil && owner != resource.BridgeOwner(project, name) {
+		err = fmt.Errorf("network.%s: %s is not labelled as this network's bridge", name, bridge)
+	}
+	if err != nil {
+		_ = src.Close()
+		return nil, err
+	}
+	return src, nil
+}
+
+// hostCaptures is how many captures may run together, all clients' counted:
+// each may hold some 24 MiB.
+const hostCaptures = 16
+
+// captureSlot takes one of the client's slots for a capture and one of the
+// host's, which the process's end gives back however it ends: each caller is
+// a process.
 func (s *apiServer) captureSlot(slots int) (func(), error) {
 	if s.e.lockDir == "" {
 		return func() {}, nil
 	}
+	client, err := s.lockSlot(".capture-"+s.pol.Name, slots)
+	if err != nil {
+		return nil, err
+	}
+	all, err := s.lockSlot(".captures", hostCaptures)
+	if err != nil {
+		client()
+		return nil, err
+	}
+	return func() { all(); client() }, nil
+}
+
+// lockSlot takes one of the slots named.
+func (s *apiServer) lockSlot(prefix string, slots int) (func(), error) {
 	if err := os.MkdirAll(s.e.lockDir, 0o700); err != nil {
 		return nil, err
 	}
 	for i := range slots {
-		name := filepath.Join(s.e.lockDir, fmt.Sprintf(".capture-%s-%d", s.pol.Name, i))
+		name := filepath.Join(s.e.lockDir, fmt.Sprintf("%s-%d", prefix, i))
 		f, err := os.OpenFile(name, os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // a validated client name
 		if err != nil {
 			return nil, err
@@ -153,7 +188,8 @@ func (s *apiServer) afterCapture(ctx context.Context, c *varlink.Call) error {
 	caller := c.Upgraded()
 	gone := make(chan struct{})
 	go func() {
-		// Nothing is read from the caller: its closing is all it says.
+		// Nothing is read from the caller: its closing, or closing only the
+		// side it sends on, is all it says.
 		_, _ = io.Copy(io.Discard, caller)
 		close(gone)
 	}()

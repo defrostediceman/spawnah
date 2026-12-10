@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -52,6 +53,12 @@ type Capture struct {
 	// AtOnce is how many may run together, 1 if not given.
 	AtOnce int `toml:"at_once"`
 }
+
+// MinCaptureBytes is pcap's own header: a capture of less has nothing.
+const MinCaptureBytes = 24
+
+// maxCaptureSeconds is a day.
+const maxCaptureSeconds = 24 * 60 * 60
 
 // Allowed reports whether the policy lets the client capture at all.
 func (c Capture) Allowed() bool { return c.MaxSeconds > 0 }
@@ -141,8 +148,16 @@ func (p *Policy) validate() error {
 	if c.VMs <= 0 || c.CPUs <= 0 || c.Memory == 0 || c.Disk == 0 || c.Networks < 0 {
 		errs = append(errs, errors.New("ceilings: vms, cpus, memory and disk are required, and networks may not be negative"))
 	}
-	if cp := p.Capture; cp != (Capture{}) && (cp.MaxSeconds <= 0 || cp.MaxBytes == 0 || cp.AtOnce < 0 || cp.AtOnce > 16) {
-		errs = append(errs, errors.New("capture: max_seconds and max_bytes are required, and at_once is 1 to 16 if given"))
+	if cp := p.Capture; cp != (Capture{}) {
+		if cp.MaxSeconds < 1 || cp.MaxSeconds > maxCaptureSeconds {
+			errs = append(errs, fmt.Errorf("capture: max_seconds is required, 1 to %d", maxCaptureSeconds))
+		}
+		if cp.MaxBytes < MinCaptureBytes || cp.MaxBytes > math.MaxInt64 {
+			errs = append(errs, fmt.Errorf("capture: max_bytes is required, from %d", MinCaptureBytes))
+		}
+		if cp.AtOnce < 0 || cp.AtOnce > 16 {
+			errs = append(errs, errors.New("capture: at_once is 1 to 16 if given"))
+		}
 	}
 	return errors.Join(errs...)
 }

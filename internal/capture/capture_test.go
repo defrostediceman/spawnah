@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -127,4 +128,35 @@ func TestStream(t *testing.T) {
 			t.Fatalf("%v %+v", err, st)
 		}
 	})
+	t.Run("a write under way at the end is not cut", func(t *testing.T) {
+		w := &deadlineWriter{slow: 200 * time.Millisecond}
+		st, err := Stream(context.Background(), &fakeSource{n: 1, size: 100}, w, Limits{Duration: 50 * time.Millisecond, Bytes: 1 << 20}, never)
+		if err != nil || st.Frames != 1 || w.missed {
+			t.Fatalf("%v %+v, deadline passed: %v", err, st, w.missed)
+		}
+		records(t, w.b.Bytes())
+	})
+}
+
+// deadlineWriter takes a while over each record, and cuts one its deadline
+// passes in.
+type deadlineWriter struct {
+	b      bytes.Buffer
+	slow   time.Duration
+	by     time.Time
+	missed bool
+}
+
+func (w *deadlineWriter) SetWriteDeadline(t time.Time) error { w.by = t; return nil }
+
+func (w *deadlineWriter) Write(b []byte) (int, error) {
+	if w.b.Len() > 0 {
+		time.Sleep(w.slow)
+	}
+	if time.Now().After(w.by) {
+		w.missed = true
+		n, _ := w.b.Write(b[:len(b)/2])
+		return n, os.ErrDeadlineExceeded
+	}
+	return w.b.Write(b)
 }

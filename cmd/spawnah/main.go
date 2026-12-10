@@ -168,6 +168,8 @@ type env struct {
 	netDown func(bridge, owner string) error
 	// openCapture reads what crosses a bridge.
 	openCapture func(bridge string) (capture.Source, error)
+	// bridgeOwner is the label of the bridge named.
+	bridgeOwner func(bridge string) (string, error)
 	// failed, if set, is told of each action of a plan that fails.
 	failed         func(id string, err error)
 	onConsole      func(ctx context.Context, socket, command string, out io.Writer) (int, error)
@@ -227,6 +229,7 @@ func main() {
 		installUpdate: installUpdate,
 		netDown:       network.Down,
 		openCapture:   capture.Open,
+		bridgeOwner:   network.BridgeOwner,
 
 		stdoutTerminal: isTerminal(os.Stdout),
 	}
