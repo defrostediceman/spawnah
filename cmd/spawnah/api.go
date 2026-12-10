@@ -632,7 +632,13 @@ func cmdAPI(e env, args []string) int {
 	socket := filepath.Join(e.unitDir, apiUnit+".socket")
 	service := filepath.Join(e.unitDir, apiUnit+"@.service")
 	if args[0] == "disable" {
+		// Stop fails when the unit is gone already; what matters is that
+		// nothing listens after it.
 		_ = e.systemd.Stop(ctx, apiUnit+".socket")
+		if st := e.systemd.State(ctx, apiUnit+".socket"); st == "active" || st == "activating" || st == "deactivating" {
+			return e.fail(hint.New(fmt.Sprintf("%s.socket did not stop (it is %s); nothing was changed", apiUnit, st),
+				"see why with: journalctl -e -u %s.socket, then run spawnah api disable again", apiUnit))
+		}
 		_ = e.systemd.Disable(ctx, apiUnit+".socket")
 		for _, f := range []string{socket, service} {
 			if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -675,7 +681,9 @@ func cmdAPI(e env, args []string) int {
 	if err := e.systemd.Enable(ctx, apiUnit+".socket"); err != nil {
 		return e.fail(err)
 	}
-	if err := e.systemd.Start(ctx, apiUnit+".socket"); err != nil {
+	// Restart, not start: a socket already listening is bound again, with
+	// the unit as now written, and its path is made again if it was lost.
+	if err := e.systemd.Restart(ctx, apiUnit+".socket"); err != nil {
 		return e.fail(err)
 	}
 	fmt.Fprintf(e.stdout, "The API listens on %s. Each client needs a policy in %s.\n", apiSocket, iapi.PolicyDir)
