@@ -1603,7 +1603,7 @@ func TestOlderVMSpawn(t *testing.T) {
 	f.out.Reset()
 	code := run(f.env, []string{"plan", "-f", f.specPath})
 	if out := f.out.String(); code != exitError ||
-		!strings.Contains(out, "vm.web: this host's systemd-vmspawn (systemd 260) has no --firmware-features\nhint: these need systemd 261 or later") ||
+		!strings.Contains(out, "vm.web: this host's systemd-vmspawn (systemd 260) has no --firmware-features, and lists no firmware with vendor keys enrolled\nhint: install edk2-ovmf, or systemd 261 or later") ||
 		!strings.Contains(out, "1 VM(s) need what this host's systemd-vmspawn lacks") {
 		t.Errorf("plan: code %d\n%s", code, out)
 	}

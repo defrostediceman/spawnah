@@ -49,7 +49,7 @@ func TestVMSpawnFallback(t *testing.T) {
 	}
 	// Vendor keys come from firmware the host describes with them enrolled.
 	enrolled := filepath.Join(t.TempDir(), "31-sb-enrolled.json")
-	if err := os.WriteFile(enrolled, []byte(`{"interface-types":["uefi"],"mapping":{"device":"flash","mode":"split",
+	if err := os.WriteFile(enrolled, []byte(`{"interface-types":["uefi"],"mapping":{"device":"flash","mode":"split","executable":{"filename":"/c.fd"},
 		"nvram-template":{"filename":"/v.fd"}},"targets":[{"architecture":"x86_64"},{"architecture":"aarch64"}],
 		"features":["enrolled-keys","requires-smm","secure-boot"]}`), 0o600); err != nil {
 		t.Fatal(err)

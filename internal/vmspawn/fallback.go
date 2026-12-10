@@ -197,10 +197,10 @@ func WriteSeaBIOS() error {
 	return writeIfChanged(SeaBIOSDescriptor(), append(doc, '\n'))
 }
 
-// findEnrolled is the first of the firmware descriptions listed, one path to a
+// FindEnrolled is the first of the firmware descriptions listed, one path to a
 // line, that boots this architecture with Secure Boot and vendor keys from a
 // template of variables vmspawn can copy.
-func findEnrolled(list []byte) string {
+func FindEnrolled(list []byte) string {
 	arch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
 	for _, path := range strings.Fields(string(list)) {
 		raw, err := os.ReadFile(path) //nolint:gosec // a firmware description vmspawn lists
@@ -210,7 +210,10 @@ func findEnrolled(list []byte) string {
 		var d struct {
 			Types   []string `json:"interface-types"`
 			Mapping struct {
-				Device   string `json:"device"`
+				Device     string `json:"device"`
+				Executable struct {
+					Filename string `json:"filename"`
+				} `json:"executable"`
 				Mode     string `json:"mode"`
 				Template struct {
 					Filename string `json:"filename"`
@@ -230,7 +233,7 @@ func findEnrolled(list []byte) string {
 		}
 		m := d.Mapping
 		if ours && slices.Contains(d.Types, "uefi") && m.Device == "flash" && (m.Mode == "" || m.Mode == "split") &&
-			m.Template.Filename != "" && slices.Contains(d.Features, "secure-boot") && slices.Contains(d.Features, "enrolled-keys") {
+			m.Executable.Filename != "" && m.Template.Filename != "" && slices.Contains(d.Features, "secure-boot") && slices.Contains(d.Features, "enrolled-keys") {
 			return path
 		}
 	}
