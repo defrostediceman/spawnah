@@ -113,9 +113,9 @@ ip      = "10.50.0.20"
 
 - Each card is on a `network` of the spec's or a `bridge` of the host's. Up
   to 20, 16 of them on networks.
-- Each card sits at the same place on the guest's bus at every start. The
-  first is `systemd-vmspawn`'s own card; the rest follow it in order, so a
-  Fedora guest names these three `enp2s0`, `enp0s4` and `enp0s5`.
+- Each card sits at the same place on the guest's bus at every start, the
+  first being `systemd-vmspawn`'s own card. The names a guest gives them
+  depend on the machine and the systemd version, so match cards by MAC.
 - `mac` and, on a network, `ip` are that card's. A card with no `mac` has
   one derived from the names, as above, so `networks` and `bridge` moved to
   cards keep their addresses and the VM is not restarted.
