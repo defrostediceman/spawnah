@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.1.4](https://github.com/defrostediceman/spawnah/compare/v0.1.3...v0.1.4) (2026-12-11)
+
+
+### Bug Fixes
+
+* **api:** end a console when either end hangs up, though the other reads nothing ([3eba0a8](https://github.com/defrostediceman/spawnah/commit/3eba0a86d086478778cda76cea944a78975c61cc))
+* **api:** hold up neither end of a console as it ends ([2685160](https://github.com/defrostediceman/spawnah/commit/26851603f90658dac6e7f5abf8cf2dafbf695040))
+* **images:** make argument bounds explicit ([0753e13](https://github.com/defrostediceman/spawnah/commit/0753e1389cbab92229f15c0ff6bb606e3ecb344d))
+* **status:** report installed resources without a spec ([f1cb497](https://github.com/defrostediceman/spawnah/commit/f1cb4977604a48e02cc419c4e56bfc183a5f407f))
+* **vm:** shut a guest down cleanly where systemd-vmspawn has no control socket ([fbf8b9e](https://github.com/defrostediceman/spawnah/commit/fbf8b9e02e954de185226f64102698b0e7f7d1fe))
+
 ## [0.1.3](https://github.com/defrostediceman/spawnah/compare/v0.1.2...v0.1.3) (2026-12-10)
 
 
