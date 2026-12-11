@@ -22,8 +22,13 @@ import (
 // cmdImages lists, prunes or removes the cached base disks and unpacked
 // container images.
 func cmdImages(e env, args []string) int {
-	prune := len(args) == 1 && args[0] == "prune"
-	rm := len(args) > 0 && args[0] == "rm"
+	prune, rm := false, false
+	var names []string
+	if len(args) > 0 {
+		prune = len(args) == 1 && args[0] == "prune"
+		rm = args[0] == "rm"
+		names = args[1:]
+	}
 	switch {
 	case rm && len(args) == 1:
 		return e.fail(hint.New("images rm needs the disks, unpacked images or imports to remove", "name them as spawnah images lists them, or by the start of the name"))
@@ -113,7 +118,7 @@ func cmdImages(e env, args []string) int {
 			all = append(all, entry{importName(i.Digest), "imported " + config.Size(i.Size).String(), "import"})
 		}
 		var chosen []entry
-		for _, want := range args[1:] {
+		for _, want := range names {
 			want = strings.TrimPrefix(want, "sha256:")
 			var found []entry
 			for _, c := range all {
