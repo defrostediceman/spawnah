@@ -104,12 +104,8 @@ type VM struct {
 	// LogConsole copies the VM's console to the host's journal, so a failed
 	// boot can be read afterwards.
 	LogConsole bool `toml:"log_console"`
-	// AgentChannel gives the guest a port of its own,
-	// /dev/virtio-ports/io.spawnah.agent, for a program on the host to talk
-	// to a program in the guest: the local API's AttachChannel.
-	AgentChannel bool `toml:"agent_channel"`
-	TPM          bool `toml:"tpm"`
-	SecureBoot   bool `toml:"secure_boot"`
+	TPM        bool `toml:"tpm"`
+	SecureBoot bool `toml:"secure_boot"`
 	// Firmware is what the VM boots with: uefi (the default) or bios.
 	Firmware string `toml:"firmware"`
 	// SecureBootVars is a file of firmware variables that holds the

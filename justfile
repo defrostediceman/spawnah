@@ -162,12 +162,10 @@ test:
 test-e2e:
     #!/usr/bin/env bash
     set -euo pipefail
-    # needs sudo: a real bridge, nftables table & DHCP exchange on this host, and a capture
+    # needs sudo: a real bridge, nftables table & DHCP exchange on this host
     mkdir -p dist/e2e
     just go go test -tags e2e -c -o dist/e2e/network.test ./internal/network
-    just go go test -tags e2e -c -o dist/e2e/capture.test ./internal/capture
     sudo dist/e2e/network.test -test.run E2E -test.v
-    sudo dist/e2e/capture.test -test.run E2E -test.v
 
 [group('ci')]
 test-race:

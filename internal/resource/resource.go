@@ -38,8 +38,6 @@ const (
 	cardSchema = "2"
 	// switchSchema applies only to switch networks: 1 names their owner.
 	switchSchema = "1"
-	// agentSchema applies only to VMs with an agent channel.
-	agentSchema = "1"
 )
 
 const (
@@ -141,7 +139,6 @@ type VM struct {
 	ConsoleAutologin bool `json:"console_autologin,omitempty"`
 	RebootOnPanic    bool `json:"reboot_on_panic,omitempty"`
 	LogConsole       bool `json:"log_console,omitempty"`
-	AgentChannel     bool `json:"agent_channel,omitempty"`
 	Ephemeral        bool `json:"ephemeral,omitempty"`
 	// MaxUptime is how many seconds an ephemeral VM may run from one start;
 	// zero for no limit.
@@ -368,7 +365,6 @@ func FromConfig(c *config.Config) []Resource {
 			ConsoleAutologin:   v.Inject.ConsoleAutologin,
 			RebootOnPanic:      v.Inject.RebootOnPanic,
 			LogConsole:         v.LogConsole,
-			AgentChannel:       v.AgentChannel,
 			Ephemeral:          v.Ephemeral,
 			HealthyStatus:      v.HealthyStatus,
 			MaxUptime:          uint64(time.Duration(v.MaxUptime) / time.Second), //nolint:gosec // config refuses a negative one
@@ -477,9 +473,6 @@ func vmVersion(v *VM) string {
 	}
 	if v.Bridge != "" || v.HostBridge != "" || len(v.NICs) > 0 {
 		version += "+c" + cardSchema
-	}
-	if v.AgentChannel {
-		version += "+a" + agentSchema
 	}
 	return version
 }

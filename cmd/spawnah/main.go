@@ -27,7 +27,6 @@ import (
 
 	iapi "github.com/defrostediceman/spawnah/internal/api"
 	"github.com/defrostediceman/spawnah/internal/apply"
-	"github.com/defrostediceman/spawnah/internal/capture"
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/console"
 	"github.com/defrostediceman/spawnah/internal/hint"
@@ -166,10 +165,6 @@ type env struct {
 	consoleDir string
 	// netDown removes what a network's daemon may have left behind.
 	netDown func(bridge, owner string) error
-	// openCapture reads what crosses a bridge.
-	openCapture func(bridge string) (capture.Source, error)
-	// bridgeOwner is the label of the bridge named.
-	bridgeOwner func(bridge string) (string, error)
 	// failed, if set, is told of each action of a plan that fails.
 	failed         func(id string, err error)
 	onConsole      func(ctx context.Context, socket, command string, out io.Writer) (int, error)
@@ -228,8 +223,6 @@ func main() {
 		journal:       runJournal,
 		installUpdate: installUpdate,
 		netDown:       network.Down,
-		openCapture:   capture.Open,
-		bridgeOwner:   network.BridgeOwner,
 
 		stdoutTerminal: isTerminal(os.Stdout),
 	}

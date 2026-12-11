@@ -4,14 +4,12 @@
 package varlink
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -183,39 +181,5 @@ func TestOnewayUpgrade(t *testing.T) {
 	}
 	if _, err := serve(t, s, `{"method":"io.example.Test.Attach","upgrade":true,"oneway":true}`); err != nil {
 		t.Error(err)
-	}
-}
-
-// A write to a caller that reads nothing ends at its deadline, on the real
-// connection.
-func TestUpgradedWriteDeadline(t *testing.T) {
-	l, err := net.Listen("unix", filepath.Join(t.TempDir(), "s"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	caller, err := net.Dial("unix", l.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer caller.Close()
-	c, err := l.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	up := (&Call{conn: &conn{r: bufio.NewReader(c), w: c, rw: c}}).Upgraded()
-	if err := up.(interface{ SetWriteDeadline(time.Time) error }).SetWriteDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { _, err := up.Write(make([]byte, 64<<20)); done <- err }()
-	select {
-	case err := <-done:
-		if !errors.Is(err, os.ErrDeadlineExceeded) {
-			t.Errorf("%v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Error("the write did not end")
 	}
 }
