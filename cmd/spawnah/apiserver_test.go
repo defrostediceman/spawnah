@@ -712,12 +712,12 @@ func TestAPIAttachConsoleHangUp(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatalf("%s: still attached", c.name)
 		}
-		// Nor does the watch on the sockets hold it up.
+		_ = conn.Close()
+		// Nor does the watch on the sockets hold it up, or the close.
 		if took := time.Since(ended) - hangUpGrace; took > 250*time.Millisecond {
 			t.Errorf("%s: took %v", c.name, took)
 		}
 		stop()
-		_ = conn.Close()
 	}
 }
 

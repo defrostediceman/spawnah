@@ -163,14 +163,14 @@ var hangUpGrace = 5 * time.Second
 // until either end closes.
 func (s *apiServer) afterAttach(ctx context.Context, c *varlink.Call) error {
 	conn := s.console
+	caller := c.Upgraded()
 	defer func() {
-		// Wakes waitHangUp, which would hold up the close.
-		if u, ok := conn.(*net.UnixConn); ok {
-			_ = u.CloseRead()
+		// Wakes waitHangUp, which would hold up either end's close.
+		for _, end := range []any{caller, conn} {
+			stopReading(end)
 		}
 		_ = conn.Close()
 	}()
-	caller := c.Upgraded()
 	done := make(chan struct{}, 2)
 	go func() {
 		_, _ = io.Copy(caller, conn)
@@ -240,6 +240,19 @@ func waitHangUp(end any, quit <-chan struct{}) bool {
 			return err == nil
 		}
 	}
+}
+
+// stopReading ends what reads from a socket, or waits to.
+func stopReading(end any) {
+	sc, ok := end.(syscall.Conn)
+	if !ok {
+		return
+	}
+	raw, err := sc.SyscallConn()
+	if err != nil {
+		return
+	}
+	_ = raw.Control(func(fd uintptr) { _ = unix.Shutdown(int(fd), unix.SHUT_RD) }) //nolint:gosec // a descriptor fits
 }
 
 // consoleSocket is where a VM's console is served.
