@@ -58,6 +58,7 @@ Checked by hand on Fedora 45, systemd 262.1, bootc 1.17.1, with `quay.io/fedora/
 
 - Stopping the unit (SIGTERM to vmspawn, with or without `KillMode=mixed`) hard-kills QEMU in well under a second. vmspawn first tries a guest shutdown over SSH on vsock, which fails on fedora-bootc 45: the guest's SELinux policy denies systemd listening on a vsock socket, so `sshd-vsock.socket` never starts.
 - A clean shutdown is available on vmspawn's varlink control socket, `/run/systemd/vmspawn/<machine>/control`: `io.systemd.MachineInstance.PowerOff`. The guest journal shows an orderly shutdown and the unit exits by itself. So VM units use an `ExecStop=` that calls it.
+- The control socket is systemd 261's: 258 to 260 have none, and no QMP connection of their own. There spawnah adds `-qmp unix:…,server=on,wait=off` to QEMU's command line, on a socket in the unit's runtime directory, and the `ExecStop=` sends `system_powerdown` on it. `ExecStop=` also runs after a VM has gone by itself; systemd sets `$MAINPID` for it only while the main process is there, which tells the two apart.
 - The same interface has `Terminate`, `Reboot`, `Pause`, `Resume`, `Describe`, and `AddStorage` / `RemoveStorage` / `ReplaceStorage` for attaching disks to a running VM.
 
 ## Firewall

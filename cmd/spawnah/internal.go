@@ -367,21 +367,45 @@ func internalVMPowerOff(_ env, fs *flag.FlagSet, args []string) error {
 	defer cancel()
 	// The VM being stopped may have been started by the unit as it was
 	// before `ephemeral` changed, so both places are tried.
-	dirs := []string{vmctl.RuntimeDir}
+	vm := vmctl.VM{Machine: *machine, RuntimeDirs: []string{vmctl.RuntimeDir}, QMP: qmpSocket(console.SocketPath(*machine)), Alive: mainAlive}
 	if *runtime != "" {
-		dirs = append(dirs, *runtime)
+		vm.RuntimeDirs = append(vm.RuntimeDirs, *runtime)
 	}
 	// systemd runs this both to stop a VM and after one has stopped by
 	// itself.
 	if *mark != "" {
-		for _, dir := range dirs {
+		if mainAlive() {
+			_ = os.WriteFile(*mark, nil, 0o600) //nolint:gosec // the unit names the path
+		}
+		for _, dir := range vm.RuntimeDirs {
 			if _, err := os.Stat(vmctl.SocketPath(dir, *machine)); err == nil { //nolint:gosec // the unit names the machine
 				_ = os.WriteFile(*mark, nil, 0o600) //nolint:gosec // the unit names the path
 				break
 			}
 		}
 	}
-	return vmctl.PowerOff(ctx, *machine, dirs...)
+	return vmctl.PowerOff(ctx, vm)
+}
+
+// qmpSocket is where QEMU serves its monitor for a VM whose vmspawn has no
+// control socket: beside its console, where only root may look.
+func qmpSocket(console string) string { return filepath.Join(filepath.Dir(console), "qmp") }
+
+// withMonitor has QEMU serve its monitor where vmspawn has no control socket,
+// or is not known to: a stop could not ask the guest to shut down otherwise.
+func withMonitor(p vmspawn.Plan, console string) vmspawn.Plan {
+	if !p.Control && filepath.Base(p.Argv[0]) == "systemd-vmspawn" {
+		p.QEMU = append(p.QEMU, "-qmp", "unix:"+qmpSocket(console)+",server=on,wait=off")
+	}
+	return p
+}
+
+// mainAlive reports whether the main process of the service that systemd is
+// stopping, and runs this for, is still there. systemd names none to an
+// ExecStop= that follows the end of one.
+func mainAlive() bool {
+	pid, err := strconv.Atoi(os.Getenv("MAINPID"))
+	return err == nil && pid > 0 && !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 }
 
 type exitCode int
@@ -475,6 +499,7 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 		}
 		return err
 	}
+	plan = withMonitor(plan, *socket)
 	// RuntimeDirectory= is for the console socket: vmspawn gets the variable only
 	// when the unit names one, or vm-poweroff could not find its control socket.
 	if err := os.Unsetenv("RUNTIME_DIRECTORY"); err != nil {

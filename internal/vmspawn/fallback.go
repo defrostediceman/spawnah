@@ -84,6 +84,8 @@ type Plan struct {
 	Argv []string
 	// QEMU is what to add to $SYSTEMD_VMSPAWN_QEMU_EXTRA.
 	QEMU []string
+	// Control says vmspawn serves a control socket.
+	Control bool
 	// SeaBIOS says WriteSeaBIOS must run before vmspawn starts.
 	SeaBIOS bool
 }
@@ -93,7 +95,7 @@ type Plan struct {
 // an option is used as it is at the next start.
 func (f Features) Fallback(argv []string) (Plan, error) {
 	var unmet []string
-	p := Plan{Argv: []string{argv[0]}}
+	p := Plan{Argv: []string{argv[0]}, Control: f.Control()}
 	for _, a := range argv[1:] {
 		name, _, _ := strings.Cut(a, "=")
 		if a == BIOS {

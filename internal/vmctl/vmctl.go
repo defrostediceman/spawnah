@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package vmctl talks to a running VM through the varlink control socket
-// systemd-vmspawn serves for it.
+// systemd-vmspawn serves for it or, before systemd 261, QEMU's monitor.
 package vmctl
 
 import (
@@ -63,20 +63,58 @@ func call(ctx context.Context, socket, method string) error {
 	return nil
 }
 
+// VM is a VM to power off.
+type VM struct {
+	Machine string
+	// RuntimeDirs are where its control socket may be: the unit stopping a
+	// VM may be newer than the one that started it.
+	RuntimeDirs []string
+	// QMP is the socket of QEMU's that spawnah has it serve where
+	// systemd-vmspawn has no control socket.
+	QMP string
+	// Alive reports whether the VM is running; nil if that is not known.
+	Alive func() bool
+}
+
+func (v VM) alive() bool { return v.Alive != nil && v.Alive() }
+
 // PowerOff asks the guest to shut down cleanly and waits until the VM is
-// gone, which is when vmspawn removes its control socket. It tries each of
-// runtimeDirs: the unit stopping a VM may be newer than the one that started it.
-func PowerOff(ctx context.Context, machine string, runtimeDirs ...string) error {
-	socket := ""
-	for _, dir := range runtimeDirs {
-		if _, err := os.Stat(SocketPath(dir, machine)); err == nil {
-			socket = SocketPath(dir, machine)
-			break
+// gone, which is when vmspawn removes its control socket. A VM that has gone
+// already is not an error; one that is running and cannot be asked is.
+func PowerOff(ctx context.Context, v VM) error {
+	// A VM that has only just been started has no socket yet.
+	give := time.Now().Add(Appear)
+	for {
+		for _, dir := range v.RuntimeDirs {
+			if _, err := os.Stat(SocketPath(dir, v.Machine)); err == nil {
+				return controlPowerOff(ctx, v.Machine, SocketPath(dir, v.Machine))
+			}
+		}
+		if v.QMP != "" {
+			var d net.Dialer
+			if conn, err := d.DialContext(ctx, "unix", v.QMP); err == nil {
+				defer conn.Close()
+				if err := qmpPowerOff(ctx, v.Machine, conn); err != nil {
+					return err
+				}
+				return v.waitGone(ctx)
+			}
+		}
+		if !v.alive() {
+			return nil
+		}
+		if time.Now().After(give) {
+			return fmt.Errorf("%s: %w", v.Machine, errNoSocket)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%s: %w", v.Machine, errNoSocket)
+		case <-time.After(100 * time.Millisecond):
 		}
 	}
-	if socket == "" {
-		return nil
-	}
+}
+
+func controlPowerOff(ctx context.Context, machine, socket string) error {
 	if err := call(ctx, socket, "io.systemd.MachineInstance.PowerOff"); err != nil {
 		return err
 	}
@@ -103,3 +141,6 @@ func PowerOff(ctx context.Context, machine string, runtimeDirs ...string) error 
 
 // Again is how long PowerOff waits before asking a guest again.
 var Again = 5 * time.Second
+
+// Appear is how long PowerOff waits for a running VM's socket.
+var Appear = 10 * time.Second

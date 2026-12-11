@@ -86,6 +86,13 @@ func Probe(ctx context.Context, run func(ctx context.Context, name string, args 
 	return f, nil
 }
 
+// ControlSince is the systemd release whose vmspawn first serves a control
+// socket, on which a guest is asked to shut down.
+const ControlSince = 261
+
+// Control reports whether vmspawn serves a control socket.
+func (f Features) Control() bool { return f.Version >= ControlSince }
+
 // Has reports whether the option, such as "--ephemeral" or BIOS, is accepted.
 func (f Features) Has(option string) bool { return f.options[option] }
 

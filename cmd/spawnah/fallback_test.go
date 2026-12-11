@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/defrostediceman/spawnah/internal/vmspawn"
 )
 
 // vm-run fits the unit's command line to the host's vmspawn at each start.
@@ -40,6 +42,15 @@ func TestVMSpawnFallback(t *testing.T) {
 	if err != nil || strings.Join(got.Argv, " ") != "/usr/bin/systemd-vmspawn --image=/d/disk.raw --secure-boot=no" ||
 		os.Getenv("SYSTEMD_VMSPAWN_QEMU_EXTRA") != "-netdev tap,id=nic1 -snapshot" {
 		t.Errorf("%v: %v %q", err, got, os.Getenv("SYSTEMD_VMSPAWN_QEMU_EXTRA"))
+	}
+
+	// QEMU's monitor stands in for a control socket, and only for that.
+	const qmp = "-qmp unix:/run/spawnah/lab-web/qmp,server=on,wait=off"
+	if got := withMonitor(got, "/run/spawnah/lab-web/console"); strings.Join(got.QEMU, " ") != "-snapshot "+qmp {
+		t.Errorf("no control socket: %q", got.QEMU)
+	}
+	if got := withMonitor(vmspawn.Plan{Argv: argv, Control: true}, "/run/spawnah/lab-web/console"); len(got.QEMU) > 0 {
+		t.Errorf("a control socket: %q", got.QEMU)
 	}
 
 	// What cannot be done without is refused before vmspawn is started.
