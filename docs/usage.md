@@ -4,8 +4,10 @@
 spawnah plan    -f lab.toml           # what would change
 spawnah up      -f lab.toml           # make the host match the spec
 spawnah refresh -f lab.toml           # only new disks for ephemeral VMs whose image has moved
-spawnah status  -f lab.toml           # state and addresses
-spawnah ps      -f lab.toml [web]     # what is up, or the processes in one; also top
+spawnah status                        # every installed project's state and addresses
+spawnah status  -f lab.toml           # one spec, including absent resources
+spawnah ps                            # every installed VM and container that is up
+spawnah ps      -f lab.toml [web]     # one spec, or the processes in one; also top
 spawnah exec    -f lab.toml -it web   # a shell in a VM or container, or a command after its name
 spawnah logs    -f lab.toml -F web    # what it printed, and goes on printing
 spawnah stats   -f lab.toml           # processor, memory and disk each one uses

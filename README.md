@@ -18,7 +18,8 @@ Status: early development.
 spawnah check                                  # does this host have what spawnah needs?
 spawnah plan         -f examples/lab.toml        # what would change
 sudo spawnah up      -f examples/lab.toml        # make the host match the spec
-spawnah status       -f examples/lab.toml        # state and addresses
+spawnah status                                    # every installed project's state and addresses
+spawnah status       -f examples/lab.toml        # one spec, including absent resources
 sudo spawnah exec    -f examples/lab.toml -it web  # a shell in the VM
 sudo spawnah down    -f examples/lab.toml        # stop everything, keep disks
 sudo spawnah destroy -f examples/lab.toml        # remove everything, disks included

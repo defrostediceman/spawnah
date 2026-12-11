@@ -51,8 +51,8 @@ var cliCommands = []cliCommand{
 	{name: "start", about: "start the VMs and containers named", flags: specFlags()},
 	{name: "stop", about: "stop the VMs and containers named", flags: specFlags()},
 	{name: "restart", about: "restart the VMs and containers named", flags: specFlags()},
-	{name: "status", about: "the spec's resources, their state and addresses", flags: specFlags(flagLabel, flagJSON)},
-	{name: "ps", about: "the VMs and containers that are up, or one's processes", flags: specFlags(flagLabel, flagJSON)},
+	{name: "status", about: "installed resources, their state and addresses; -f scopes to a spec", flags: specFlags(flagLabel, flagJSON)},
+	{name: "ps", about: "installed VMs and containers that are up, or one's processes", flags: specFlags(flagLabel, flagJSON)},
 	{name: "top", about: "the processes running in a VM or container", flags: specFlags(flagLabel, flagJSON)},
 	{name: "cp", about: "copy between the host and a running container", flags: specFlags(), files: true},
 	{name: "inspect", about: "all spawnah knows of what is named, as JSON", flags: specFlags(

@@ -190,6 +190,33 @@ func TestStatus(t *testing.T) {
 	}
 }
 
+func TestStatusWithoutSpecListsInstalledProjects(t *testing.T) {
+	f := newFixture(t)
+	f.install()
+	f.writeSpec("project = \"other\"\n[vm.db]\nimage = \"x\"\n")
+	f.install()
+
+	f.out.Reset()
+	if code := run(f.env, []string{"status"}); code != exitOK {
+		t.Fatalf("status: code %d\n%s", code, f.out)
+	}
+	for _, want := range []string{"PROJECT", "lab", "network.lan", "vm.web", "other", "vm.db"} {
+		if !strings.Contains(f.out.String(), want) {
+			t.Errorf("status: missing %q in:\n%s", want, f.out)
+		}
+	}
+
+	f.out.Reset()
+	if code := run(f.env, []string{"ps"}); code != exitOK || strings.Contains(f.out.String(), "network.lan") || !strings.Contains(f.out.String(), "vm.web") {
+		t.Errorf("ps: code %d\n%s", code, f.out)
+	}
+
+	f.out.Reset()
+	if code := run(f.env, []string{"status", "--json"}); code != exitOK || !strings.Contains(f.out.String(), `"project": "other"`) {
+		t.Errorf("status --json: code %d\n%s", code, f.out)
+	}
+}
+
 // A switch shows its bridge, and a VM on one its MAC: there is no lease to
 // wait for.
 func TestStatusOfASwitch(t *testing.T) {
@@ -274,10 +301,12 @@ func TestFail(t *testing.T) {
 
 func TestMissingSpecHasAHint(t *testing.T) {
 	f := newFixture(t)
-	f.out.Reset()
-	run(f.env, []string{"plan", "-f", filepath.Join(f.dir, "nope.toml")})
-	if !strings.Contains(f.out.String(), "hint: name the spec file with -f FILE") {
-		t.Errorf("got:\n%s", f.out)
+	for _, command := range []string{"plan", "status", "ps"} {
+		f.out.Reset()
+		run(f.env, []string{command, "-f", filepath.Join(f.dir, "nope.toml")})
+		if !strings.Contains(f.out.String(), "hint: name the spec file with -f FILE") {
+			t.Errorf("%s: got:\n%s", command, f.out)
+		}
 	}
 }
 

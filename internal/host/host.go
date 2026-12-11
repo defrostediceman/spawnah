@@ -102,6 +102,11 @@ func DiscoverGuests(unitDir string) ([]Existing, error) {
 	return discoverKinds(unitDir, resource.KindVM, resource.KindContainer)
 }
 
+// DiscoverAll returns every spawnah resource installed on this host.
+func DiscoverAll(unitDir string) ([]Existing, error) {
+	return discoverKinds(unitDir, resource.KindNetwork, resource.KindVM, resource.KindContainer)
+}
+
 func discoverKinds(unitDir string, kinds ...resource.Kind) ([]Existing, error) {
 	var paths []string
 	for _, k := range kinds {
