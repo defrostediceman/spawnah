@@ -10,10 +10,7 @@ import (
 	"net"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/defrostediceman/spawnah/internal/console"
 	"github.com/defrostediceman/spawnah/internal/host"
@@ -155,25 +152,11 @@ func (s *apiServer) attachConsole(ctx context.Context, c *varlink.Call) (any, er
 	return map[string]any{}, nil
 }
 
-// hangUpGrace is how long what one end sent before it hung up has to reach
-// the other.
-var hangUpGrace = 5 * time.Second
-
-// afterAttach carries the console, or the agent channel, both ways once the
-// caller has its reply, until either end closes.
-func (s *apiServer) afterAttach(ctx context.Context, c *varlink.Call) error {
+// afterAttach carries the console both ways once the caller has its reply,
+// until either end closes.
+func (s *apiServer) afterAttach(_ context.Context, c *varlink.Call) error {
 	conn := s.console
-	if s.release != nil {
-		defer s.release()
-	}
-	defer func() {
-		// Wakes waitHangUp, which would hold up the close, and so the
-		// channel's next caller.
-		if u, ok := conn.(*net.UnixConn); ok {
-			_ = u.CloseRead()
-		}
-		_ = conn.Close()
-	}()
+	defer conn.Close()
 	caller := c.Upgraded()
 	done := make(chan struct{}, 2)
 	go func() {
@@ -188,63 +171,10 @@ func (s *apiServer) afterAttach(ctx context.Context, c *varlink.Call) error {
 		_, _ = io.Copy(to, caller)
 		done <- struct{}{}
 	}()
-	// A copy whose other end reads nothing is stuck writing to it, and does
-	// not see its own end hang up: a guest with no agent would leave the
-	// channel busy after its caller had gone.
-	quit := make(chan struct{})
-	defer close(quit)
-	gone := make(chan struct{}, 2)
-	for _, end := range []any{caller, conn} {
-		go func() {
-			if waitHangUp(end, quit) {
-				gone <- struct{}{}
-			}
-		}()
-	}
 	// Either end closing ends both: a caller that hangs up cannot be told
 	// from one that only stops sending.
-	select {
-	case <-done:
-	case <-ctx.Done():
-	case <-gone:
-		select {
-		case <-done:
-		case <-ctx.Done():
-		case <-time.After(hangUpGrace):
-		}
-	}
+	<-done
 	return nil
-}
-
-// waitHangUp waits for the other end of a socket to close, or to stop
-// sending, and reports whether it did before quit was closed. It reads
-// nothing from it.
-func waitHangUp(end any, quit <-chan struct{}) bool {
-	sc, ok := end.(syscall.Conn)
-	if !ok {
-		return false
-	}
-	raw, err := sc.SyscallConn()
-	if err != nil {
-		return false
-	}
-	for {
-		select {
-		case <-quit:
-			return false
-		default:
-		}
-		hung := false
-		// A while at a time, so as to see quit.
-		err := raw.Control(func(fd uintptr) {
-			fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLRDHUP}} //nolint:gosec // a descriptor fits
-			n, err := unix.Poll(fds, 500)
-			hung = err == nil && n > 0
-		})
-		if err != nil || hung {
-			return err == nil
-		}
-	}
 }
 
 // consoleSocket is where a VM's console is served.

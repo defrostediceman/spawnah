@@ -241,18 +241,6 @@ func TestCredentialSchemaOnlyTouchesVMsWithCommands(t *testing.T) {
 	}
 }
 
-// Nor is a VM restarted for a change to how agent channels are made, unless
-// it has one.
-func TestAgentSchemaOnlyTouchesVMsWithAChannel(t *testing.T) {
-	plain, with := load(t, spec)[2], load(t, strings.Replace(spec, "[vm.web]\n", "[vm.web]\nagent_channel = true\n", 1))[2]
-	if plain.VM.AgentChannel || plain.Hash != hash(vmSchema+"+c"+cardSchema, plain.VM) {
-		t.Error("a VM with no agent channel has the agent schema in its hash")
-	}
-	if !with.VM.AgentChannel || with.Hash != hash(vmSchema+"+c"+cardSchema+"+a"+agentSchema, with.VM) {
-		t.Error("a VM with an agent channel lacks the agent schema in its hash")
-	}
-}
-
 // Only a VM with a network card is restarted for a change to how cards are
 // made.
 func TestCardSchemaOnlyTouchesVMsWithCards(t *testing.T) {

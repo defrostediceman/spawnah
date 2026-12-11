@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -40,34 +39,7 @@ type Policy struct {
 	// ImportDir is where ImportDisk reads from.
 	ImportDir string   `toml:"import_dir"`
 	Ceilings  Ceilings `toml:"ceilings"`
-	// Capture lets the client capture its networks' traffic; without it,
-	// it may not.
-	Capture Capture `toml:"capture"`
 }
-
-// Capture bounds a client's captures of its networks.
-type Capture struct {
-	// MaxSeconds and MaxBytes bound each capture.
-	MaxSeconds int         `toml:"max_seconds"`
-	MaxBytes   config.Size `toml:"max_bytes"`
-	// AtOnce is how many may run together, 1 if not given.
-	AtOnce int `toml:"at_once"`
-}
-
-// MinCaptureBytes is pcap's own header: a capture of less has nothing.
-const MinCaptureBytes = 24
-
-// maxCaptureSeconds is a day.
-const maxCaptureSeconds = 24 * 60 * 60
-
-// maxCaptures is as many as the connections a user may hold.
-const maxCaptures = 8
-
-// Allowed reports whether the policy lets the client capture at all.
-func (c Capture) Allowed() bool { return c.MaxSeconds > 0 }
-
-// Slots is how many captures may run together.
-func (c Capture) Slots() int { return max(c.AtOnce, 1) }
 
 // Ceilings bound all of a client's namespaces together.
 type Ceilings struct {
@@ -107,9 +79,6 @@ func LoadPolicies(dir string, owner uint32) ([]Policy, error) {
 		}
 		if keys := md.Undecoded(); len(keys) > 0 {
 			return nil, fmt.Errorf("%s: unknown key %q", path, keys[0].String())
-		}
-		if md.IsDefined("capture") && p.Capture == (Capture{}) {
-			return nil, fmt.Errorf("%s: capture: max_seconds and max_bytes are required", path)
 		}
 		p.Name = strings.TrimSuffix(filepath.Base(path), ".toml")
 		if !clientRe.MatchString(p.Name) {
@@ -153,17 +122,6 @@ func (p *Policy) validate() error {
 	c := p.Ceilings
 	if c.VMs <= 0 || c.CPUs <= 0 || c.Memory == 0 || c.Disk == 0 || c.Networks < 0 {
 		errs = append(errs, errors.New("ceilings: vms, cpus, memory and disk are required, and networks may not be negative"))
-	}
-	if cp := p.Capture; cp != (Capture{}) {
-		if cp.MaxSeconds < 1 || cp.MaxSeconds > maxCaptureSeconds {
-			errs = append(errs, fmt.Errorf("capture: max_seconds is required, 1 to %d", maxCaptureSeconds))
-		}
-		if cp.MaxBytes < MinCaptureBytes || cp.MaxBytes > math.MaxInt64 {
-			errs = append(errs, fmt.Errorf("capture: max_bytes is required, from %d", MinCaptureBytes))
-		}
-		if cp.AtOnce < 0 || cp.AtOnce > maxCaptures {
-			errs = append(errs, fmt.Errorf("capture: at_once is 1 to %d if given", maxCaptures))
-		}
 	}
 	return errors.Join(errs...)
 }
@@ -222,7 +180,7 @@ var allowed = map[string][]string{
 	"network":      {"*"},
 	"network.*":    {"mode", "subnet", "isolate_guests", "default_route"},
 	"vm":           {"*"},
-	"vm.*":         {"image", "disk_import", "cpus", "memory", "disk", "networks", "autostart", "restart", "labels", "depends_on", "mac", "ip", "cards", "log_console", "agent_channel", "tpm", "secure_boot", "firmware", "ephemeral", "max_uptime", "healthy_status", "data", "install", "inject"},
+	"vm.*":         {"image", "disk_import", "cpus", "memory", "disk", "networks", "autostart", "restart", "labels", "depends_on", "mac", "ip", "cards", "log_console", "tpm", "secure_boot", "firmware", "ephemeral", "max_uptime", "healthy_status", "data", "install", "inject"},
 	"vm.*.cards[]": {"network", "mac", "ip"},
 	"vm.*.install": {"filesystem", "bootloader", "composefs", "kernel_args"},
 	"vm.*.inject":  {"hostname", "root_ssh_keys", "console_autologin", "reboot_on_panic"},
