@@ -28,10 +28,15 @@ missing, with the systemd release that brings it:
 | Ephemeral | `--ephemeral` | 260 | Run with QEMU's `-snapshot`, as systemd 260's `--ephemeral` does |
 | With a data disk | `--bind-volume` | 261 | Attached by spawnah through QEMU, as `--bind-volume` attaches it |
 | With Secure Boot | `--firmware-features` | 261 | Run on the first firmware the host describes with vendor keys enrolled, from fresh variables at every start |
+| Any, shut down cleanly when stopped | A control socket | 261 | Asked through QEMU's monitor, on a socket spawnah has it serve |
 | With Secure Boot and your own keys | `--efi-nvram-template` | 261 | Refused |
 
 The choice is made each time a VM starts, so a host whose systemd is upgraded
 uses the newer options at the next start, with no change to the VM's unit.
+
+Before systemd 261, a VM that spawnah 0.1.3 or older started has no socket to
+be asked to shut down on, and stopping it cuts its power: run `poweroff` in
+the guest instead, once, and start it again.
 
 `check` fails when neither UEFI nor BIOS VMs can run. `--help` does not always
 list `--firmware`'s values; where it does not, BIOS is judged by the release.

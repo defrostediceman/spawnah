@@ -59,6 +59,9 @@ func TestFallback(t *testing.T) {
 	fakeSeaBIOS(t)
 	f259 := Parse("systemd 259 (259.10-1.fc44)", help(t, "help-259.txt"))
 	f259.seaBIOS = true
+	if f259.Control() || !Parse("systemd 261", "").Control() {
+		t.Error("the control socket is systemd 261's")
+	}
 	missing := f259.Missing(slices.Collect(maps.Keys(Since)))
 	slices.Sort(missing)
 	if want := []string{"--bind-volume", "--efi-nvram-state", "--efi-nvram-template", "--ephemeral", "--firmware-features", BIOS}; !slices.Equal(missing, want) {

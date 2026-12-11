@@ -292,6 +292,11 @@ func cmdCheck(e env) int {
 			}
 			report(c.name, false, found(f, opts), err)
 		}
+		shutdown := "control socket"
+		if !f.Control() {
+			shutdown = fmt.Sprintf("asked through QEMU (systemd %d has a control socket)", vmspawn.ControlSince)
+		}
+		report("clean shutdown", false, shutdown, nil)
 		if firmware == 0 {
 			report("vm firmware", true, "", fmt.Errorf("neither uefi nor bios vms can run here"))
 		}
