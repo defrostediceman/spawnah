@@ -67,8 +67,9 @@ Commands:
   stop      Stop the VMs and containers named, until they are started
             again, by start or by up: spawnah stop NAME...
   restart   Restart the VMs and containers named, or start them
-  status    Show the spec's resources, their state and addresses
-  ps        Show the VMs and containers that are up; with one's name,
+  status    Show installed resources, their state and addresses; with -f,
+            show the spec's resources instead
+  ps        Show installed VMs and containers that are up; with one's name,
             the processes running in it: spawnah ps [VM|CONTAINER]
   top       The processes running in a VM or container, as ps NAME
   cp        Copy a file or directory between the host and a running
@@ -390,6 +391,8 @@ func cmdSpec(e env, name string, args []string) int {
 		}
 		return exitError
 	}
+	fileSet := false
+	fs.Visit(func(f *flag.Flag) { fileSet = fileSet || f.Name == "f" })
 	if name == "console" {
 		if fs.NArg() != 1 {
 			return e.fail(hint.New("console takes one VM name", "usage: spawnah console [-f FILE] [--escape '^A'] VM"))
@@ -442,6 +445,15 @@ func cmdSpec(e env, name string, args []string) int {
 	// as a key, can be missing too.
 	var missing *os.PathError
 	if errors.As(err, &missing) && missing.Path == *file && errors.Is(missing, os.ErrNotExist) {
+		if !fileSet && (name == "status" || name == "ps" && fs.NArg() == 0) {
+			if len(e.selector) > 0 {
+				return e.fail(hint.New("labels need a spec", "name the spec file with -f FILE, or omit -l to show every installed project"))
+			}
+			if err := cmdHostStatus(ctx, e, name == "ps"); err != nil {
+				return e.fail(err)
+			}
+			return exitOK
+		}
 		return e.fail(hint.Wrap(err, "name the spec file with -f FILE"))
 	}
 	if err != nil {
@@ -1239,21 +1251,9 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 	fmt.Fprintln(w, "RESOURCE\tSTATE\tRESTARTS\tADDRESS")
 	var notes []string
 	for _, row := range rows {
-		restarts, addr := "-", "-"
+		restarts, addr := "-", statusAddress(row)
 		if row.Restarts != nil {
 			restarts = strconv.Itoa(*row.Restarts)
-		}
-		switch {
-		case row.Subnet != "":
-			addr = row.Subnet
-		case row.Bridge != "":
-			addr = "switch " + row.Bridge
-		case row.Address != "":
-			addr = row.Address
-		case row.awaited:
-			addr = "no lease yet"
-		case row.MAC != "":
-			addr = "mac " + row.MAC
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", row.ID, row.State, restarts, addr)
 		notes = append(notes, row.Notes...)
@@ -1393,6 +1393,7 @@ func (e env) statusRows(ctx context.Context, cfg *config.Config) []statusRow {
 }
 
 type statusRow struct {
+	Project  string   `json:"project,omitempty"`
 	ID       string   `json:"id"`
 	Kind     string   `json:"kind"`
 	Name     string   `json:"name"`
