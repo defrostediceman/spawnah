@@ -8,6 +8,7 @@
   "always-update": true,
   "pull-request-title-pattern": "chore(release): v${version}",
   "bootstrap-sha": "2cbf0c73421addffad81dbc97b513bd3c6469e83",
+  "last-release-sha": "65640027b6c585de6394cb2de5702482f9986959",
   "packages": {
     ".": {}
   }
