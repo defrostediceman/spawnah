@@ -18,7 +18,7 @@ them) and the actions the workflows use.
 Releases are made by the workflows, with nothing to merge, approve or tag by
 hand. On each push to `main`, the Tag workflow picks the next version from the
 conventional commits since the last release (`just release-next`): `fix`,
-`perf` and `revert` a patch, `feat` a minor, and a `!` or `BREAKING CHANGE` a
+`perf`, `revert` and GitHub's `Revert "…"` a patch, `feat` a minor, and a `!` or `BREAKING CHANGE` a
 major, or before 1.0 a minor. Other types release nothing. It tags that commit
 `vMAJOR.MINOR.PATCH` and starts the Release workflow on the tag. Release checks
 that the tag is annotated, names its commit and is on `main`, runs `just ci`
@@ -27,8 +27,10 @@ previous release, before it builds and publishes. The release notes are
 GitHub's, from the merged PRs.
 
 A release whose run failed, such as when Sigstore is down, is finished by
-re-running the run's failed jobs: its tag is there already, and the next push
-to `main` releases the next version from that tag. A prerelease is a tag pushed
+re-running the run's failed jobs; a tag whose Release never started, by
+re-running Tag. The next push to `main` counts from the last tag either way.
+Only the highest version is marked GitHub's latest release, whichever
+publishes last. A prerelease is a tag pushed
 by hand, `git tag -a v0.2.0-rc.1 -m v0.2.0-rc.1 && git push origin v0.2.0-rc.1`,
 which Release publishes as it would one of its own.
 

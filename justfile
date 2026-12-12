@@ -377,6 +377,8 @@ release-next:
         fi
         (( b <= bump )) || bump=$b
     done < <(git log -z --format=%B "$last..HEAD")
+    # GitHub's Revert button
+    ! git log --format=%s "$last..HEAD" | grep -q '^Revert "' || (( bump >= 1 )) || bump=1
     # before 1.0 a breaking change is a minor
     (( major > 0 || bump < 3 )) || bump=2
     case $bump in
@@ -385,14 +387,23 @@ release-next:
         1) echo "v$major.$minor.$((patch + 1))" ;;
     esac
 
-# Tags this commit TAG and starts Release on it
+# Tags this commit with the next release's tag, if it calls for one, and starts Release on it
 [group('release')]
-[positional-arguments]
-release-make-tag tag:
+release-main:
     #!/usr/bin/env bash
     set -euo pipefail
-    # CI only
-    tag=$1
+    # CI only. Run again, it starts Release on a tag here that has neither a release nor a run
+    tag=$(git tag --points-at HEAD --list 'v*' | grep -v -- - | sort -V | tail -1 || true)
+    if [[ -n "$tag" ]]; then
+        if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "$tag is released"; exit 0; fi
+        running=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml --branch "$tag" --json status --jq '[.[] | select(.status != "completed")] | length')
+        if (( running > 0 )); then echo "$tag is being released"; exit 0; fi
+        gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$tag"
+        echo "started Release on $tag"
+        exit 0
+    fi
+    tag=$(just release-next)
+    [[ -n "$tag" ]] || { echo "nothing to release"; exit 0; }
     just release-check-tag "$tag"
     object=$(gh api "repos/$GITHUB_REPOSITORY/git/tags" -f tag="$tag" -f message="$tag" -f object="$GITHUB_SHA" -f type=commit --jq .sha)
     # fails if the tag is there already
@@ -538,8 +549,12 @@ release-publish tag ref:
     just release-files "$tag" "$dir"
     cd "$dir"
     shopt -s failglob
-    pre=()
-    [[ "$tag" != *-* ]] || pre=(--prerelease)
+    # GitHub makes the release published last the latest, which spawnah update installs
+    pre=(--prerelease)
+    if [[ "$tag" != *-* ]]; then
+        newest=$( (gh release list --repo "$GITHUB_REPOSITORY" --exclude-pre-releases --exclude-drafts --limit 1000 --json tagName --jq '.[].tagName'; echo "$tag") | sort -V | tail -1)
+        pre=(--latest="$([[ "$newest" == "$tag" ]] && echo true || echo false)")
+    fi
     gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$tag" --generate-notes "${pre[@]}" \
         spawnah-linux-amd64 spawnah-linux-arm64 spawnah-*.rpm SHA256SUMS ./*.sigstore.json
 
