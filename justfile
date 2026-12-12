@@ -378,7 +378,7 @@ release-next:
         (( b <= bump )) || bump=$b
     done < <(git log -z --format=%B "$last..HEAD")
     # GitHub's Revert button
-    ! git log --format=%s "$last..HEAD" | grep -q '^Revert "' || (( bump >= 1 )) || bump=1
+    ! grep -q '^Revert "' < <(git log --format=%s "$last..HEAD") || (( bump >= 1 )) || bump=1
     # before 1.0 a breaking change is a minor
     (( major > 0 || bump < 3 )) || bump=2
     case $bump in
