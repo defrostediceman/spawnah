@@ -3,8 +3,6 @@ name: PR
 on:
   pull_request:
     branches: [main]
-  # the release PR's checks, which Release PR starts
-  workflow_dispatch:
 
 permissions:
   contents: read

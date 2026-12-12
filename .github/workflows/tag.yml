@@ -1,0 +1,36 @@
+name: Tag
+
+# Tags main when the conventional commits since the last release call for one
+# (just release-next), and starts Release on that tag: a tag this workflow's
+# token pushes starts no workflow by itself.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: Tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      contents: write
+    steps:
+      - uses: defrostediceman/actions/checkout@20ec79442ed24b2cc11a0568f344b99fe631a7a1 # main
+        with:
+          fetch-depth: 0
+      - uses: defrostediceman/actions/setup-just@20ec79442ed24b2cc11a0568f344b99fe631a7a1 # main
+      - id: next
+        run: echo "tag=$(just release-next)" >> "$GITHUB_OUTPUT"
+      - if: steps.next.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.next.outputs.tag }}
+        run: just release-make-tag "$TAG"

@@ -15,32 +15,22 @@ Dependabot opens a PR each week for newer Go modules, the Go tools in
 `tools/go.mod`, the images pinned in `tools/Containerfile` (Go itself among
 them) and the actions the workflows use.
 
-A release is made from a signed annotated tag `vMAJOR.MINOR.PATCH`, with an
-optional SemVer prerelease part such as `v0.1.0-rc.1`, on a commit that is on
-`main`. The signing key must be registered with GitHub so that GitHub marks the
-tag verified.
+Releases are made by the workflows, with nothing to merge, approve or tag by
+hand. On each push to `main`, the Tag workflow picks the next version from the
+conventional commits since the last release (`just release-next`): `fix`,
+`perf` and `revert` a patch, `feat` a minor, and a `!` or `BREAKING CHANGE` a
+major, or before 1.0 a minor. Other types release nothing. It tags that commit
+`vMAJOR.MINOR.PATCH` and starts the Release workflow on the tag. Release checks
+that the tag is annotated, names its commit and is on `main`, runs `just ci`
+and the end to end test, and runs Commitlint over every commit since the
+previous release, before it builds and publishes. The release notes are
+GitHub's, from the merged PRs.
 
-The Release PR workflow (release-please) keeps a PR titled
-`chore(release): vX.Y.Z` open, rebuilt on each push to `main`. It picks the
-version from the conventional commits since the last release (`fix` a patch,
-`feat` a minor; before 1.0 a `!` or `BREAKING CHANGE` is a minor too) and adds
-their entries to `CHANGELOG.md`. Its checks are started by that workflow, since
-a PR pushed by a workflow starts none itself. Merging it tags nothing; the
-maintainer then signs and pushes the tag of the merged release commit:
-
-```bash
-just release-tag
-```
-
-which is `git tag -s vX.Y.Z -m vX.Y.Z <release commit>` and a push. The Release
-workflow checks the tag and its signature, runs `just ci` and the end to end
-test, and runs Commitlint over every commit since the previous release. Once it
-has published, it labels the release PR `autorelease: tagged` and runs Release
-PR again, which opens the next one. A merged release PR left
-`autorelease: pending` stops new ones opening; remove that label from a release
-PR that will not be tagged. A prerelease tag can be made by hand
-(`git tag -s v0.2.0-rc.1 -m v0.2.0-rc.1`); a final tag should come from the
-release PR, or the changelog and manifest fall behind.
+A release whose run failed, such as when Sigstore is down, is finished by
+re-running the run's failed jobs: its tag is there already, and the next push
+to `main` releases the next version from that tag. A prerelease is a tag pushed
+by hand, `git tag -a v0.2.0-rc.1 -m v0.2.0-rc.1 && git push origin v0.2.0-rc.1`,
+which Release publishes as it would one of its own.
 
 Both binaries are stamped with that SemVer tag
 and commit SHA. The workflow publishes the binaries, an RPM for each
