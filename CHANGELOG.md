@@ -1,5 +1,7 @@
 # Changelog
 
+The notes of later releases are on [GitHub's releases page](https://github.com/defrostediceman/spawnah/releases).
+
 ## [0.1.4](https://github.com/defrostediceman/spawnah/compare/v0.1.3...v0.1.4) (2026-12-11)
 
 
