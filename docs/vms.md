@@ -300,8 +300,9 @@ memory  = "2G"
   whose root file system is in its own initrd runs from memory, and starts
   afresh each time.
 - vmspawn needs a root file system for every VM, so spawnah gives it an
-  empty directory, and adds `root=root rootfstype=virtiofs` to the kernel's
-  command line. A UKI whose root is in its initrd never looks at it. With
+  empty directory, and vmspawn then adds `root=root rootfstype=virtiofs` to
+  the kernel's command line. A UKI whose root is in its initrd never looks
+  at it. With
   Secure Boot on, a signed UKI takes no arguments but its own.
 - `up` keeps a sum of the file: a new one is a change, and restarts the VM.
   Write a new file beside the old and rename it over, so a start never reads

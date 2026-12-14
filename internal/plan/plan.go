@@ -64,6 +64,16 @@ func (a Action) Destructive() bool {
 	return a.Op == Replace || (a.Op == Delete && a.Kind() == resource.KindVM)
 }
 
+// Diskless reports whether a replace is of a VM that boots a UKI, and did
+// before: it has no disk to lose, only its TPM state and firmware variables.
+func (a Action) Diskless() bool {
+	if a.Op != Replace || a.Desired == nil || a.Desired.VM == nil || a.Desired.VM.UKI == "" || a.Existing == nil {
+		return false
+	}
+	var was resource.VM
+	return json.Unmarshal([]byte(a.Existing.Spec), &was) == nil && was.UKI != ""
+}
+
 // Diff returns the actions in apply order: departing VMs, networks, VMs,
 // departing networks.
 func Diff(desired []resource.Resource, existing []host.Existing) []Action {
@@ -231,6 +241,9 @@ func describe(a Action) string {
 		}
 		return "update: " + why + " (restarts the network and what is on it)"
 	case Replace:
+		if a.Diskless() {
+			return "replace: " + why + " (TPM state and firmware variables made afresh; the data disk is kept)"
+		}
 		if a.Desired.VM.Data > 0 {
 			return "replace: " + why + " (disk rebuilt, DATA ON IT IS LOST; the data disk is kept)"
 		}
