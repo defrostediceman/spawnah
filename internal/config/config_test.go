@@ -585,3 +585,49 @@ func TestInjectFiles(t *testing.T) {
 		}
 	}
 }
+
+// A VM may boot a UKI in place of a disk; what only a disk has is refused
+// with it, and a new UKI is a new sum.
+func TestUKI(t *testing.T) {
+	dir := t.TempDir()
+	uki := filepath.Join(dir, "diode.efi")
+	if err := os.WriteFile(uki, []byte("MZ one"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Parse("project=\"lab\"\n[vm.d]\nuki=\"diode.efi\"\nconsole=\"serial\"\ndata=\"1G\"\n", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := c.VMs["d"]
+	if v.UKI != uki || len(v.UKISum) != 64 || v.Disk != 0 || v.Console != "serial" {
+		t.Errorf("%+v", v)
+	}
+	first := v.UKISum
+	if err := os.WriteFile(uki, []byte("MZ two"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := Parse("project=\"lab\"\n[vm.d]\nuki=\"diode.efi\"\n", dir); err != nil || c.VMs["d"].UKISum == first {
+		t.Errorf("new UKI, same sum: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "not.efi"), []byte("#!/bin/sh"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec := func(rest string) string { return "project=\"lab\"\n[vm.d]\n" + rest }
+	for in, want := range map[string]string{
+		"uki=\"diode.efi\"\nimage=\"x\"\n":                        "not with image, disk_from or disk_import",
+		"uki=\"diode.efi\"\ndisk=\"10G\"\n":                       "disk: is not for a VM with uki",
+		"uki=\"diode.efi\"\nephemeral=true\n":                     "ephemeral: is not for a VM with uki",
+		"uki=\"diode.efi\"\nfirmware=\"bios\"\n":                  `firmware = "bios": is not for a VM with uki`,
+		"uki=\"diode.efi\"\n[vm.d.install]\nfilesystem=\"xfs\"\n": "install: is not for a VM with uki",
+		"uki=\"not.efi\"\n":                                       "not an EFI program",
+		"uki=\"gone.efi\"\n":                                      "no such file",
+		"image=\"x\"\nconsole=\"vga\"\n":                          "want virtio or serial",
+	} {
+		if _, err := Parse(spec(in), dir); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, want %q", in, err, want)
+		}
+	}
+	if c, err := Parse(spec("image=\"x\"\nconsole=\"virtio\"\n"), dir); err != nil || c.VMs["d"].Console != "" {
+		t.Errorf("console virtio: %v", err)
+	}
+}

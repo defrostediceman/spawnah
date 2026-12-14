@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -71,7 +72,12 @@ type VM struct {
 	DiskImport string `toml:"disk_import"`
 	// DiskFrom is a disk file, raw or qcow2, that the VM's disk is a copy of,
 	// in place of an image: for a VM moved from elsewhere.
-	DiskFrom string   `toml:"disk_from"`
+	DiskFrom string `toml:"disk_from"`
+	// UKI is a unified kernel image the VM boots directly, in place of a
+	// disk: one whose root is in its own initrd runs from memory.
+	UKI string `toml:"uki"`
+	// UKISum is a sum of that file's content; set by Load.
+	UKISum   string   `toml:"-"`
 	CPUs     int      `toml:"cpus"`
 	Memory   Size     `toml:"memory"`
 	Disk     Size     `toml:"disk"`
@@ -108,6 +114,9 @@ type VM struct {
 	SecureBoot bool `toml:"secure_boot"`
 	// Firmware is what the VM boots with: uefi (the default) or bios.
 	Firmware string `toml:"firmware"`
+	// Console is "serial" for a VM whose console is its first serial port
+	// (ttyS0) rather than a virtio console (hvc0); empty for virtio.
+	Console string `toml:"console"`
 	// Display is "vnc" for a VM with a graphics card whose screen QEMU
 	// serves as VNC on a socket only root may open; empty for none.
 	Display string `toml:"display"`
@@ -481,6 +490,27 @@ func overlaps(nets map[string]Network) []error {
 func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 	var errs []error
 	switch {
+	case v.UKI != "" && (v.Image != "" || v.DiskFrom != "" || v.DiskImport != ""):
+		errs = append(errs, errors.New("uki: a VM boots a UKI in place of a disk, so not with image, disk_from or disk_import"))
+	case v.UKI != "":
+		path, sum, err := resolveUKI(v.UKI, baseDir)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("uki: %w", err))
+		}
+		v.UKI, v.UKISum = path, sum
+		for _, bad := range []struct {
+			set  bool
+			what string
+		}{
+			{v.Disk != 0, "disk"},
+			{v.Install.Filesystem != "" || v.Install.Bootloader != "" || v.Install.Composefs || len(v.Install.KernelArgs) > 0, "install"},
+			{v.Ephemeral, "ephemeral"},
+			{v.Firmware == "bios", `firmware = "bios"`},
+		} {
+			if bad.set {
+				errs = append(errs, fmt.Errorf("%s: is not for a VM with uki, which has no disk and boots under UEFI", bad.what))
+			}
+		}
 	case v.DiskImport != "" && (v.Image != "" || v.DiskFrom != ""):
 		errs = append(errs, errors.New("disk_import: a VM's disk is made from one of image, disk_from and disk_import"))
 	case v.DiskImport != "":
@@ -502,8 +532,8 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 			errs = append(errs, errors.New("install: is how an image is put on a disk, and a VM with disk_from has no image"))
 		}
 	}
-	if v.Image == "" && v.DiskFrom == "" && v.DiskImport == "" {
-		errs = append(errs, errors.New("image is required, or disk_from or disk_import"))
+	if v.Image == "" && v.DiskFrom == "" && v.DiskImport == "" && v.UKI == "" {
+		errs = append(errs, errors.New("image is required, or disk_from, disk_import or uki"))
 	} else if v.Image == "" {
 	} else if strings.ContainsAny(v.Image, " \t\n") {
 		errs = append(errs, fmt.Errorf("image %q: contains whitespace", v.Image))
@@ -522,10 +552,10 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 	if v.Memory < 256*MiB {
 		errs = append(errs, fmt.Errorf("memory %s: must be at least 256M", v.Memory))
 	}
-	if v.Disk == 0 {
+	if v.Disk == 0 && v.UKI == "" {
 		v.Disk = 10 * GiB
 	}
-	if v.Disk < 4*GiB {
+	if v.Disk < 4*GiB && v.UKI == "" {
 		errs = append(errs, fmt.Errorf("disk %s: must be at least 4G", v.Disk))
 	}
 	switch {
@@ -579,6 +609,12 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 		}
 	default:
 		errs = append(errs, fmt.Errorf("firmware %q: want uefi or bios", v.Firmware))
+	}
+	if v.Console != "" && v.Console != "virtio" && v.Console != "serial" {
+		errs = append(errs, fmt.Errorf("console %q: want virtio or serial", v.Console))
+	}
+	if v.Console == "virtio" {
+		v.Console = ""
 	}
 	if v.Display != "" && v.Display != "vnc" {
 		errs = append(errs, fmt.Errorf("display %q: want vnc, or leave it out for none", v.Display))
@@ -1138,6 +1174,29 @@ func resolveDiskFrom(entry, baseDir string) (string, error) {
 		return "", fmt.Errorf("%s: not a disk file", path)
 	}
 	return path, nil
+}
+
+// resolveUKI is the full path of the UKI a VM boots, and a sum of its
+// content, so that a new one is a change to the VM.
+func resolveUKI(entry, baseDir string) (path, sum string, err error) {
+	if path, err = resolveDiskFrom(entry, baseDir); err != nil {
+		return "", "", err
+	}
+	f, err := os.Open(path) //nolint:gosec // the spec names the file
+	if err != nil {
+		return "", "", err
+	}
+	defer f.Close()
+	head := make([]byte, 2)
+	if _, err := io.ReadFull(f, head); err != nil || string(head) != "MZ" {
+		return "", "", fmt.Errorf("%s: not an EFI program", path)
+	}
+	h := sha256.New()
+	h.Write(head)
+	if _, err := io.Copy(h, f); err != nil {
+		return "", "", err
+	}
+	return path, fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
 var importRe = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)

@@ -11,12 +11,13 @@ other key:
 | `network.NAME.isolate_guests` | `false` | The VMs on the network cannot reach each other, only the host and what the mode allows beyond it |
 | `network.NAME.default_route` | `true` | `false`: DHCP gives no router, for a guest whose default route is on another card. Only on `nat` and `routed`. See [networks](networks.md) |
 | `network.NAME.subnet` | required | An IPv4 network from /16 to /29. The host takes the first address. None on a `switch` |
-| `vm.NAME.image` | required, or `disk_from` or `disk_import` | A bootc container image |
+| `vm.NAME.image` | required, or `disk_from`, `disk_import` or `uki` | A bootc container image |
 | `vm.NAME.disk_from` | none | A disk file, raw or qcow2, that the VM's disk is a copy of, in place of an image. See [disks from elsewhere](vms.md#disks-from-elsewhere) |
 | `vm.NAME.disk_import` | none | The digest `spawnah import` printed for a disk file, in place of an image or `disk_from`. See [imported disks](vms.md#imported-disks) |
 | `vm.NAME.cpus` | `1` | |
 | `vm.NAME.memory` | `2G` | At least 256M |
-| `vm.NAME.disk` | `10G` | At least 4G |
+| `vm.NAME.uki` | none | A unified kernel image (`.efi`) the VM boots directly, with no disk, in place of an image. A new file is a restart. See [UKIs](vms.md#ukis) |
+| `vm.NAME.disk` | `10G` | At least 4G. Not for a VM with `uki` |
 | `vm.NAME.bridge` | none | A bridge the host already has. See [networks](networks.md) |
 | `vm.NAME.networks` | none | Up to 16 networks from the spec, a network card on each. See [several network cards](networks.md#several-network-cards) |
 | `vm.NAME.restart` | `on-failure` | When systemd starts the VM again after it stops by itself: `on-failure`, `always` (a guest that powers off is started again) or `never`. Not for an ephemeral VM, which is always started again. `systemctl stop` stops a VM whatever this says, and `up` starts one that is down unless it has `autostart = false`. Changing it restarts the VM |
@@ -26,6 +27,7 @@ other key:
 | `vm.NAME.mac` | derived from the names | The first network card's MAC address. The same on every start either way |
 | `vm.NAME.ip` | from the pool | An address on the VM's first network that is kept for it. Not for a VM whose only card is on `bridge` |
 | `vm.NAME.cards` | none | The VM's network cards in order, each on a `network` of the spec's or a host `bridge`, with its own `mac` and, on a network, `ip`. In place of `networks`, `bridge`, `mac` and `ip`. See [several network cards](networks.md#several-network-cards) |
+| `vm.NAME.console` | `virtio` | `serial`: the console is the guest's first serial port (`ttyS0`; `ttyAMA0` on aarch64) rather than a virtio console (`hvc0`), for a guest whose kernel command line says `console=ttyS0`. Changing it restarts the VM |
 | `vm.NAME.log_console` | `false` | Keep what the VM prints on its console in the host's journal. See [the console](vms.md#console--exec) |
 | `vm.NAME.tpm` | `false` | A virtual TPM whose state is kept with the disk |
 | `vm.NAME.display` | none | `vnc`: a graphics card whose screen QEMU serves as VNC, on a socket only root may open. Changing it restarts the VM. See [the display](vms.md#display) |

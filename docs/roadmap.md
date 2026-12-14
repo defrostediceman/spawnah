@@ -77,6 +77,7 @@ From the same operators, once their runners were on spawnah.
 | Several network cards per VM | Built. Up to 16 of the spec's networks and a host bridge. Every card is asked of QEMU through `SYSTEMD_VMSPAWN_QEMU_EXTRA`, at a PCI address of spawnah's |
 | Acting on some of the VMs | Built. `vm.NAME.labels` and `-l key=value` on every command that works from the spec. Nothing outside the VMs picked out is deleted or changed |
 | When a VM is started again | Built. `vm.NAME.restart`: `on-failure`, `always` or `never` |
+| A VM that boots a UKI, with no disk | Built. `vm.NAME.uki` names a `.efi` that vmspawn boots directly; a root in its initrd runs from memory. `vm.NAME.console = "serial"` for one that writes to `ttyS0` |
 | A VM from a disk built elsewhere | Built. `vm.NAME.disk_from` copies a raw or qcow2 file to be the VM's disk, for VMs moved from libvirt |
 | Containers under `systemd-nspawn` | Built. `container.NAME` runs an OCI image as podman would, pulled and unpacked by `up`, with its program, environment, directory and user unless the spec says otherwise. Writes go to a throwaway layer, except in binds, which are mapped and not chowned. `spawnah exec` runs a shell or command in one |
 | Containers on the spec's networks | Built. A network namespace per container, made before it starts: a veth on each network's bridge, addressed from the network's DHCP server and held by its firewall as a VM's card is |

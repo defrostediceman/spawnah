@@ -433,15 +433,41 @@ ExecStart=-/usr/sbin/agetty --autologin root --noreset --noclear --keep-baud 115
 // began as a copy of the operator's file with the given sum.
 func OwnVars(sum string) string { return "efi-vars-own-" + sum }
 
+// serialTTY is what a guest calls its first serial port.
+var serialTTY = map[bool]string{false: "ttyS0", true: "ttyAMA0"}[runtime.GOARCH == "arm64"]
+
+// CredSerialConsole is CredConsole for a VM with console "serial", whose
+// console is its first serial port.
+var CredSerialConsole = "systemd.unit-dropin.serial-getty@" + serialTTY + ".service" //nolint:gosec // a credential's name, not a secret
+
+// ConsoleCred is the credential that carries the VM's console drop-in.
+func ConsoleCred(v *resource.VM) string {
+	if v.Console == "serial" {
+		return CredSerialConsole
+	}
+	return CredConsole
+}
+
+// UKIRoot is the empty directory a VM that boots a UKI is given as its root
+// file system: vmspawn takes no VM without one, and a UKI whose root is in
+// its own initrd never looks at it.
+func UKIRoot(dir string) string { return filepath.Join(dir, "root") }
+
 func vmSpawnArgs(v *resource.VM, dir, volume string) []string {
-	args := []string{
-		"/usr/bin/systemd-vmspawn",
-		"--machine=" + v.Machine,
-		"--image=" + filepath.Join(dir, "disk.raw"),
+	args := []string{"/usr/bin/systemd-vmspawn", "--machine=" + v.Machine}
+	if v.UKI != "" {
+		args = append(args, "--linux="+v.UKI, "--directory="+UKIRoot(dir))
+	} else {
+		args = append(args, "--image="+filepath.Join(dir, "disk.raw"))
+	}
+	args = append(args,
 		fmt.Sprintf("--cpus=%d", v.CPUs),
 		fmt.Sprintf("--ram=%d", v.Memory),
 		"--console=interactive",
 		"--keep-unit",
+	)
+	if v.Console == "serial" {
+		args = append(args, "--console-transport=serial")
 	}
 	if v.Ephemeral {
 		args = append(args, "--ephemeral")
@@ -474,7 +500,7 @@ func vmSpawnArgs(v *resource.VM, dir, volume string) []string {
 	}
 	creds := filepath.Join(dir, "creds")
 	if v.ConsoleAutologin {
-		args = append(args, "--load-credential="+CredConsole+":"+filepath.Join(creds, CredConsole))
+		args = append(args, "--load-credential="+ConsoleCred(v)+":"+filepath.Join(creds, ConsoleCred(v)))
 	}
 	if v.RebootOnPanic {
 		args = append(args, "--load-credential="+CredSysctl+":"+filepath.Join(creds, CredSysctl))

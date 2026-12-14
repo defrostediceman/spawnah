@@ -16,6 +16,11 @@ terminal that keeps Ctrl-] to itself. Ctrl-] is never sent on to the guest,
 whichever key detaches. Only root on the host can reach a VM's console.
 `spawnah console web`, as it was, still works, and says what to use.
 
+The console is a virtio one, `hvc0` in the guest. `console = "serial"`
+makes it the guest's first serial port instead (`ttyS0`, or `ttyAMA0` on
+aarch64), for a guest that only writes to that, such as a UKI whose command
+line says `console=ttyS0`. Everything above works the same on either.
+
 What you meet there is the image's own login prompt. An image with no account
 you can log in to, such as a stock `fedora-bootc`, needs
 `console_autologin = true` under `[vm.NAME.inject]`, which logs root in on the
@@ -278,6 +283,34 @@ away with an ephemeral VM's root.
   `/var/lib/storage` is not mounted, and an empty disk made in its place
   would be formatted and used by the guest.
 - The disk is the file `/var/lib/storage/spawnah-PROJECT-NAME.volume`.
+
+## UKIs
+
+A VM can boot a unified kernel image, a `.efi` holding a kernel, its initrd
+and its command line, with no disk at all:
+
+```toml
+[vm.diode]
+uki     = "/var/lib/images/diode.efi"
+console = "serial"
+memory  = "2G"
+```
+
+- vmspawn boots the file under UEFI, read where it is at every start. A UKI
+  whose root file system is in its own initrd runs from memory, and starts
+  afresh each time.
+- vmspawn needs a root file system for every VM, so spawnah gives it an
+  empty directory, and adds `root=root rootfstype=virtiofs` to the kernel's
+  command line. A UKI whose root is in its initrd never looks at it. With
+  Secure Boot on, a signed UKI takes no arguments but its own.
+- `up` keeps a sum of the file: a new one is a change, and restarts the VM.
+  Write a new file beside the old and rename it over, so a start never reads
+  half of one.
+- `data`, `tpm`, `secure_boot` (with `secure_boot_vars`, for a UKI signed
+  with your own keys), networks, `display` and `[vm.NAME.inject]` work as for
+  any VM; the guest reads credentials as any systemd guest does. `disk`,
+  `install`, `ephemeral` and `firmware = "bios"` are refused.
+- The path is the host's, so the API refuses `uki` as it does `disk_from`.
 
 ## Disks from elsewhere
 

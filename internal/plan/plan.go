@@ -221,6 +221,9 @@ func describe(a Action) string {
 			if slices.Contains(a.Changes, "ephemeral") && !a.Desired.VM.Ephemeral {
 				return "update: " + why + " (restarts the VM on its disk, or on a new one that was waiting for it)"
 			}
+			if a.Desired.VM != nil && a.Desired.VM.UKI != "" {
+				return "update: " + why + " (restarts the VM)"
+			}
 			return "update: " + why + " (restarts the VM, disk kept)"
 		}
 		if a.Kind() == resource.KindContainer {
