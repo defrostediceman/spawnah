@@ -455,7 +455,7 @@ func cmdSpec(e env, name string, args []string) int {
 	if errors.As(err, &missing) && missing.Path == *file && errors.Is(missing, os.ErrNotExist) {
 		if !fileSet && (name == "status" || name == "ps" && fs.NArg() == 0) {
 			if len(e.selector) > 0 {
-				return e.fail(hint.New("labels need a spec", "name the spec file with -f FILE, or omit -l to show every installed project"))
+				return e.fail(hint.New("labels and environments need a spec", "name the spec file with -f FILE, or omit -l and -e to show every installed project"))
 			}
 			if err := cmdHostStatus(ctx, e, name == "ps"); err != nil {
 				return e.fail(err)
@@ -718,7 +718,7 @@ func (e env) checkSelector(cfg *config.Config) error {
 		}
 	}
 	return hint.New(fmt.Sprintf("-l %s: no VM or container of the spec has those labels", strings.Join(e.selector, " -l ")),
-		"labels are under vm.NAME.labels and container.NAME.labels in the spec")
+		"labels are under vm.NAME.labels and container.NAME.labels in the spec; -e ENV is -l env=ENV, for the VMs under env.ENV")
 }
 
 func (e env) picked(cfg *config.Config, kind resource.Kind, name string) bool {

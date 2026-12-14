@@ -72,6 +72,14 @@ func (c *Config) expandEnvs() []error {
 	if len(c.Envs) > 0 && c.VMs == nil {
 		c.VMs = map[string]VM{}
 	}
+	// Where each name came from, for a clash.
+	from := map[string]string{}
+	for name := range c.Networks {
+		from["network."+name] = "network." + name
+	}
+	for name := range c.VMs {
+		from["vm."+name] = "vm." + name
+	}
 	for _, env := range sortedKeys(c.Envs) {
 		e := c.Envs[env]
 		if !nameRe.MatchString(env) {
@@ -92,10 +100,11 @@ func (c *Config) expandEnvs() []error {
 			if !ok {
 				continue
 			}
-			if _, taken := c.Networks[n]; taken {
-				errs = append(errs, fmt.Errorf("env.%s.network.%s: is network.%s, which the spec already has", env, name, n))
+			if was, taken := from["network."+n]; taken {
+				errs = append(errs, fmt.Errorf("env.%s.network.%s: is the project's network.%s, as %s is", env, name, n, was))
 				continue
 			}
+			from["network."+n] = fmt.Sprintf("env.%s.network.%s", env, name)
 			c.Networks[n] = e.Networks[name]
 		}
 		network := func(name string) string {
@@ -109,10 +118,11 @@ func (c *Config) expandEnvs() []error {
 			if !ok {
 				continue
 			}
-			if _, taken := c.VMs[n]; taken {
-				errs = append(errs, fmt.Errorf("env.%s.vm.%s: is vm.%s, which the spec already has", env, name, n))
+			if was, taken := from["vm."+n]; taken {
+				errs = append(errs, fmt.Errorf("env.%s.vm.%s: is the project's vm.%s, as %s is", env, name, n, was))
 				continue
 			}
+			from["vm."+n] = fmt.Sprintf("env.%s.vm.%s", env, name)
 			v := e.VMs[name]
 			v.Networks = slices.Clone(v.Networks)
 			for i, net := range v.Networks {
