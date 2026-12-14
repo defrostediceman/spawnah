@@ -271,3 +271,19 @@ func TestDiffReplacing(t *testing.T) {
 		t.Errorf("plan = %q", got)
 	}
 }
+
+// Replacing a VM that boots a UKI, and did before, loses no disk.
+func TestReplaceDiskless(t *testing.T) {
+	desired := &resource.Resource{Project: "lab", Kind: resource.KindVM, Name: "d", VM: &resource.VM{UKI: "/d.efi", Data: 1 << 30}}
+	uki := Action{Op: Replace, Desired: desired, Existing: &host.Existing{Spec: `{"uki":"/d.efi"}`}}
+	disk := Action{Op: Replace, Desired: desired, Existing: &host.Existing{Spec: `{"image":"x"}`}}
+	if !uki.Diskless() || disk.Diskless() {
+		t.Errorf("diskless: %v %v", uki.Diskless(), disk.Diskless())
+	}
+	if got := describe(uki); !strings.Contains(got, "TPM state and firmware variables made afresh") {
+		t.Error(got)
+	}
+	if got := describe(disk); !strings.Contains(got, "DATA ON IT IS LOST") {
+		t.Error(got)
+	}
+}

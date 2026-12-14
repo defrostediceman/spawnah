@@ -82,7 +82,8 @@ func cmdImages(e env, args []string) int {
 			users[name] = append(users[name], x.Project+"/"+x.Name)
 			continue
 		}
-		if spec.DiskFrom != "" {
+		// Nor did one that boots a UKI, which has no disk.
+		if spec.DiskFrom != "" || spec.UKI != "" {
 			continue
 		}
 		if x.Base == "" {

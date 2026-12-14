@@ -1215,9 +1215,13 @@ var errNotConfirmed = hint.New("nothing was changed: this plan destroys data and
 
 func confirm(e env, actions []plan.Action, yes bool) bool {
 	var losing []string
+	diskless := 0
 	for _, a := range actions {
 		if a.Destructive() {
 			losing = append(losing, a.ID())
+			if a.Diskless() {
+				diskless++
+			}
 		}
 	}
 	if len(losing) == 0 {
@@ -1226,7 +1230,12 @@ func confirm(e env, actions []plan.Action, yes bool) bool {
 	// How many, and which, is said either way: a spec that lost most of its
 	// VMs to a bad edit makes a plan that looks like any other.
 	what := fmt.Sprintf("the disks of %d VMs", len(losing))
-	if len(losing) == 1 {
+	switch {
+	case diskless == len(losing) && len(losing) == 1:
+		what = "the TPM state and firmware variables of 1 VM"
+	case diskless == len(losing):
+		what = fmt.Sprintf("the TPM state and firmware variables of %d VMs", len(losing))
+	case len(losing) == 1:
 		what = "the disk of 1 VM"
 	}
 	what += " (" + strings.Join(losing, ", ") + ")"
