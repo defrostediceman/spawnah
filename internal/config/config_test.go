@@ -164,7 +164,7 @@ func TestMachineNameLength(t *testing.T) {
 	if _, err := Parse(long+"networks=[\"a\"]\n", t.TempDir()); err != nil {
 		t.Errorf("network: %v", err)
 	}
-	full := `project="reference"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.higher-suricata-sensor-1]\nimage=\"x\"\nnetworks=[\"a\"]\n"
+	full := `project="staging"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.database-replica-west-1]\nimage=\"x\"\nnetworks=[\"a\"]\n"
 	if _, err := Parse(full, t.TempDir()); err != nil {
 		t.Errorf("24-character VM name: %v", err)
 	}
@@ -593,11 +593,11 @@ func TestInjectFiles(t *testing.T) {
 // with it, and a new UKI is a new sum.
 func TestUKI(t *testing.T) {
 	dir := t.TempDir()
-	uki := filepath.Join(dir, "diode.efi")
+	uki := filepath.Join(dir, "appliance.efi")
 	if err := os.WriteFile(uki, []byte("MZ one"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c, err := Parse("project=\"lab\"\n[vm.d]\nuki=\"diode.efi\"\nconsole=\"serial\"\ndata=\"1G\"\n", dir)
+	c, err := Parse("project=\"lab\"\n[vm.d]\nuki=\"appliance.efi\"\nconsole=\"serial\"\ndata=\"1G\"\n", dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -609,7 +609,7 @@ func TestUKI(t *testing.T) {
 	if err := os.WriteFile(uki, []byte("MZ two"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if c, err := Parse("project=\"lab\"\n[vm.d]\nuki=\"diode.efi\"\n", dir); err != nil || c.VMs["d"].UKISum == first {
+	if c, err := Parse("project=\"lab\"\n[vm.d]\nuki=\"appliance.efi\"\n", dir); err != nil || c.VMs["d"].UKISum == first {
 		t.Errorf("new UKI, same sum: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "not.efi"), []byte("#!/bin/sh"), 0o600); err != nil {
@@ -617,11 +617,11 @@ func TestUKI(t *testing.T) {
 	}
 	spec := func(rest string) string { return "project=\"lab\"\n[vm.d]\n" + rest }
 	for in, want := range map[string]string{
-		"uki=\"diode.efi\"\nimage=\"x\"\n":                        "not with image, disk_from or disk_import",
-		"uki=\"diode.efi\"\ndisk=\"10G\"\n":                       "disk: is not for a VM with uki",
-		"uki=\"diode.efi\"\nephemeral=true\n":                     "ephemeral: is not for a VM with uki",
-		"uki=\"diode.efi\"\nfirmware=\"bios\"\n":                  `firmware = "bios": is not for a VM with uki`,
-		"uki=\"diode.efi\"\n[vm.d.install]\nfilesystem=\"xfs\"\n": "install: is not for a VM with uki",
+		"uki=\"appliance.efi\"\nimage=\"x\"\n":                        "not with image, disk_from or disk_import",
+		"uki=\"appliance.efi\"\ndisk=\"10G\"\n":                       "disk: is not for a VM with uki",
+		"uki=\"appliance.efi\"\nephemeral=true\n":                     "ephemeral: is not for a VM with uki",
+		"uki=\"appliance.efi\"\nfirmware=\"bios\"\n":                  `firmware = "bios": is not for a VM with uki`,
+		"uki=\"appliance.efi\"\n[vm.d.install]\nfilesystem=\"xfs\"\n": "install: is not for a VM with uki",
 		"uki=\"not.efi\"\n":                                       "not an EFI program",
 		"uki=\"gone.efi\"\n":                                      "no such file",
 		"image=\"x\"\nconsole=\"vga\"\n":                          "want virtio or serial",

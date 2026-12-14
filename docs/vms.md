@@ -290,8 +290,8 @@ A VM can boot a unified kernel image, a `.efi` holding a kernel, its initrd
 and its command line, with no disk at all:
 
 ```toml
-[vm.diode]
-uki     = "/var/lib/images/diode.efi"
+[vm.appliance]
+uki     = "/var/lib/images/appliance.efi"
 console = "serial"
 memory  = "2G"
 ```
