@@ -1743,3 +1743,30 @@ func TestFirewalldZones(t *testing.T) {
 		t.Errorf("not running: %q %v", got, err)
 	}
 }
+
+// -e picks out one environment's VMs, and the VMs of several can share a name.
+func TestEnvSelector(t *testing.T) {
+	f := newFixture(t)
+	f.writeSpec(`project = "lab"
+[env.staging.network.lan]
+subnet = "10.70.0.0/24"
+[env.staging.vm.web]
+image = "quay.io/fedora/fedora-bootc:45"
+networks = ["lan"]
+[env.prod.network.lan]
+subnet = "10.71.0.0/24"
+[env.prod.vm.web]
+image = "quay.io/fedora/fedora-bootc:45"
+networks = ["lan"]
+`)
+	f.out.Reset()
+	code := run(f.env, []string{"plan", "-e", "prod", "-f", f.specPath})
+	if out := f.out.String(); code != exitChanges || !strings.Contains(out, "vm.prod-web") || !strings.Contains(out, "network.prod-lan") ||
+		strings.Contains(out, "staging") {
+		t.Errorf("plan -e prod: code %d\n%s", code, out)
+	}
+	f.out.Reset()
+	if code := run(f.env, []string{"plan", "-e", "prod=x", "-f", f.specPath}); code == exitOK || !strings.Contains(f.out.String(), "want an environment's name") {
+		t.Errorf("-e with =: code %d\n%s", code, f.out)
+	}
+}

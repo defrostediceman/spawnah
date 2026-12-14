@@ -39,20 +39,20 @@ _spawnah() {
   shift words
   (( CURRENT-- ))
   case $cmd in
-    plan) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '--json[print JSON, for a program to read]' '*--replace[build the VM'\''s disk again, losing what is on it]:vm:' ;;
-    up) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '*--replace[build the VM'\''s disk again, losing what is on it]:vm:' '-y[do not ask before destroying data]' ;;
-    refresh) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '-y[do not ask before destroying data]' ;;
-    down) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' ;;
-    destroy) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '-y[do not ask before destroying data]' ;;
+    plan) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '*-e[only the VMs of this environment]:env:' '--json[print JSON, for a program to read]' '*--replace[build the VM'\''s disk again, losing what is on it]:vm:' ;;
+    up) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '*-e[only the VMs of this environment]:env:' '*--replace[build the VM'\''s disk again, losing what is on it]:vm:' '-y[do not ask before destroying data]' ;;
+    refresh) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '*-e[only the VMs of this environment]:env:' '-y[do not ask before destroying data]' ;;
+    down) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '*-e[only the VMs of this environment]:env:' ;;
+    destroy) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '*-e[only the VMs of this environment]:env:' '-y[do not ask before destroying data]' ;;
     start) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' ;;
     stop) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' ;;
     restart) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' ;;
-    status) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '--json[print JSON, for a program to read]' ;;
-    ps) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '--json[print JSON, for a program to read]' ;;
-    top) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '--json[print JSON, for a program to read]' ;;
+    status) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '*-e[only the VMs of this environment]:env:' '--json[print JSON, for a program to read]' ;;
+    ps) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '*-e[only the VMs of this environment]:env:' '--json[print JSON, for a program to read]' ;;
+    top) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '*-e[only the VMs of this environment]:env:' '--json[print JSON, for a program to read]' ;;
     cp) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*:file:_files' ;;
     inspect) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '--format[print each through this Go template]:template:' ;;
-    stats) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '--json[print JSON, for a program to read]' '--no-stream[show the figures once]' ;;
+    stats) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '*-e[only the VMs of this environment]:env:' '--json[print JSON, for a program to read]' '--no-stream[show the figures once]' ;;
     exec) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '-u[who to run as in a container]:user:' '-i[pipes, even on a terminal]' '-t[a terminal, even when this is not one]' '--console[attach to a VM'\''s console]' '--escape[the key that detaches from the console, as ^A]:key:' ;;
     logs) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '--follow[go on printing what comes]' '-F[the same as --follow]' '-n[only the last this many lines, or all]:lines:' '--tail[the same as -n]:lines:' '--since[only what came since this time]:time:' '-t[show when each line came]' '--timestamps[the same as -t]' ;;
     images) _arguments '1:command:(prune rm)' '*:name:' ;;

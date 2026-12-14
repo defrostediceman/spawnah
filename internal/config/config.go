@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -45,6 +46,101 @@ type Config struct {
 	// Containers run under systemd-nspawn, from a root directory that is
 	// already there.
 	Containers map[string]Container `toml:"container"`
+	// Envs are environments: sets of VMs and networks whose names need only
+	// be unique within the set. Parse makes each a VM or network of the
+	// project's, named "<env>-<name>".
+	Envs map[string]Env `toml:"env"`
+}
+
+// Env is one environment's VMs and networks.
+type Env struct {
+	Networks map[string]Network `toml:"network"`
+	VMs      map[string]VM      `toml:"vm"`
+}
+
+// EnvLabel is the label each VM of an environment carries, naming it.
+const EnvLabel = "env"
+
+// expandEnvs makes each environment's VMs and networks the project's own. A
+// network or VM it names is its environment's own where that has one by the
+// name, and the project's otherwise.
+func (c *Config) expandEnvs() []error {
+	var errs []error
+	if len(c.Envs) > 0 && c.Networks == nil {
+		c.Networks = map[string]Network{}
+	}
+	if len(c.Envs) > 0 && c.VMs == nil {
+		c.VMs = map[string]VM{}
+	}
+	for _, env := range sortedKeys(c.Envs) {
+		e := c.Envs[env]
+		if !nameRe.MatchString(env) {
+			errs = append(errs, fmt.Errorf("env.%s: name "+nameRule, env))
+			continue
+		}
+		full := func(kind, name string) (string, bool) {
+			n := env + "-" + name
+			if !nameRe.MatchString(name) || !nameRe.MatchString(n) {
+				errs = append(errs, fmt.Errorf("env.%s.%s.%s: the environment's and the %s's names together, %q, %s",
+					env, kind, name, kind, n, nameRule))
+				return "", false
+			}
+			return n, true
+		}
+		for _, name := range sortedKeys(e.Networks) {
+			n, ok := full("network", name)
+			if !ok {
+				continue
+			}
+			if _, taken := c.Networks[n]; taken {
+				errs = append(errs, fmt.Errorf("env.%s.network.%s: is network.%s, which the spec already has", env, name, n))
+				continue
+			}
+			c.Networks[n] = e.Networks[name]
+		}
+		network := func(name string) string {
+			if _, ok := e.Networks[name]; ok && name != "" {
+				return env + "-" + name
+			}
+			return name
+		}
+		for _, name := range sortedKeys(e.VMs) {
+			n, ok := full("vm", name)
+			if !ok {
+				continue
+			}
+			if _, taken := c.VMs[n]; taken {
+				errs = append(errs, fmt.Errorf("env.%s.vm.%s: is vm.%s, which the spec already has", env, name, n))
+				continue
+			}
+			v := e.VMs[name]
+			v.Networks = slices.Clone(v.Networks)
+			for i, net := range v.Networks {
+				v.Networks[i] = network(net)
+			}
+			v.Cards = slices.Clone(v.Cards)
+			for i := range v.Cards {
+				v.Cards[i].Network = network(v.Cards[i].Network)
+			}
+			v.DependsOn = slices.Clone(v.DependsOn)
+			for i, dep := range v.DependsOn {
+				if _, ok := e.VMs[dep]; ok {
+					v.DependsOn[i] = env + "-" + dep
+				}
+			}
+			if l, ok := v.Labels[EnvLabel]; ok && l != env {
+				errs = append(errs, fmt.Errorf("env.%s.vm.%s: label %s = %q: a VM of an environment is labelled with its name", env, name, EnvLabel, l))
+			}
+			v.Labels = maps.Clone(v.Labels)
+			if v.Labels == nil {
+				v.Labels = map[string]string{}
+			}
+			v.Labels[EnvLabel] = env
+			c.VMs[n] = v
+		}
+	}
+	c.Envs = nil
+	return errs
 }
 
 type Network struct {
@@ -257,6 +353,7 @@ func Parse(data, baseDir string) (*Config, error) {
 		c.AuthFile = path
 	}
 
+	errs = append(errs, c.expandEnvs()...)
 	for _, name := range sortedKeys(c.Networks) {
 		n := c.Networks[name]
 		if err := n.validate(); err != nil {

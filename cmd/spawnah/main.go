@@ -113,6 +113,7 @@ Flags:
   -l KEY=VALUE
             Only the VMs with this label, and the networks they are on;
             may be given more than once, and a VM needs all of them
+  -e ENV    Only the VMs of this environment: -l env=ENV
   -y        up, destroy: do not ask before destroying data
   -v        Show the output of a command that failed
 `
@@ -358,6 +359,13 @@ func cmdSpec(e env, name string, args []string) int {
 	}
 	if name != "console" && name != "exec" && name != "logs" && name != "inspect" && name != "cp" && !startStop(name) {
 		fs.Var((*names)(&e.selector), "l", "only the VMs with this label, as key=value; may be given more than once")
+		fs.Func("e", "only the VMs of this environment, as -l env=NAME", func(v string) error {
+			if v == "" || strings.Contains(v, "=") {
+				return fmt.Errorf("%q: want an environment's name", v)
+			}
+			e.selector = append(e.selector, config.EnvLabel+"="+v)
+			return nil
+		})
 	}
 	if name == "plan" || name == "up" {
 		fs.Var((*names)(&e.replace), "replace", "a VM whose disk is built again, losing what is on it; may be given more than once")

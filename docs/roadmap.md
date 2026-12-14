@@ -59,6 +59,7 @@ From the same operators, once their runners were on spawnah.
 | Environment variables for a credential command | Built. `inject.credential_env`. A token minter needs `HOME` and the like, and a wrapper script for that alone is a trap |
 | `status` shows a VM's restart count and its last credential-command failure | Built. Both are read from systemd, so there is still nothing kept beside the units |
 | Longer project and VM names for a VM on a network | Built. A first card whose tap name, `vt-` and the machine's, would not fit an interface name gets a sum instead, as further cards do. Machines whose names fit keep the tap they had |
+| Environments: the same VMs several times over in one spec | Built. `env.ENV.vm.NAME` and `env.ENV.network.NAME` are the project's `ENV-NAME`, find their own environment's networks first, and are labelled `env`; `-e ENV` picks one out |
 | A serial number on the data disk | Later. vmspawn's `--bind-volume` gives none; a filesystem label works today |
 | An ephemeral VM moves to a new image between its runs, unattended | Built. A moved tag is a refresh for an ephemeral VM: a new disk waits for its next start. `spawnah refresh` does only that, for a timer |
 | Removing one cached disk by name | Built. `spawnah images rm DISK...` |
