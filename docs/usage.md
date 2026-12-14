@@ -132,6 +132,47 @@ spawnah destroy -l role=ci    # only those, disks and all; never a network
 - `-l` that is not `key=value`, or that picks out no VM, is refused.
 - Labels change nothing about a VM: adding or changing one restarts nothing.
 
+## Environments
+
+The same VMs several times over, as staging and production for instance,
+go in environments, each with names of its own:
+
+```toml
+project = "lab"
+
+[network.link]            # the project's, for every environment
+mode = "switch"
+
+[env.staging.network.lan]
+subnet = "10.70.0.0/24"
+
+[env.staging.vm.web]
+image    = "quay.io/example/web:1"
+networks = ["lan", "link"]
+
+[env.prod.network.lan]
+subnet = "10.71.0.0/24"
+
+[env.prod.vm.web]
+image    = "quay.io/example/web:1"
+networks = ["lan", "link"]
+```
+
+- A VM or network of environment `staging` named `web` is the project's
+  `staging-web`: in `plan`, `status` and every command that takes a name
+  (`spawnah exec staging-web`), in its unit and its machine's name. Its
+  name and the environment's together follow the usual rule for a name.
+- `networks`, a card's `network` and `depends_on` name the environment's
+  own network or VM where it has one by that name, and the project's
+  otherwise. So environments can share a network of the project's, and
+  each keeps its own `lan`.
+- Each VM of an environment has the label `env` set to the environment's
+  name. `-e staging` is `-l env=staging`: it picks out that environment,
+  with everything `-l` does.
+- A name an environment gives that the project already has, such as
+  `vm.staging-web` beside `env.staging.vm.web`, is refused.
+- Environments hold VMs and networks only. The API takes no `env`.
+
 ## VMs started by hand
 
 `autostart = false` keeps a VM from being started at boot or by `up`. `up`

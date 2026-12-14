@@ -14,20 +14,20 @@ _spawnah() {
         return
     fi
     case ${words[1]} in
-    plan) flags="-f -v -l --json --replace" values="-f -l --replace" fileflags="-f" ;;
-    up) flags="-f -v -l --replace -y" values="-f -l --replace" fileflags="-f" ;;
-    refresh) flags="-f -v -l -y" values="-f -l" fileflags="-f" ;;
-    down) flags="-f -v -l" values="-f -l" fileflags="-f" ;;
-    destroy) flags="-f -v -l -y" values="-f -l" fileflags="-f" ;;
+    plan) flags="-f -v -l -e --json --replace" values="-f -l -e --replace" fileflags="-f" ;;
+    up) flags="-f -v -l -e --replace -y" values="-f -l -e --replace" fileflags="-f" ;;
+    refresh) flags="-f -v -l -e -y" values="-f -l -e" fileflags="-f" ;;
+    down) flags="-f -v -l -e" values="-f -l -e" fileflags="-f" ;;
+    destroy) flags="-f -v -l -e -y" values="-f -l -e" fileflags="-f" ;;
     start) flags="-f -v" values="-f" fileflags="-f" ;;
     stop) flags="-f -v" values="-f" fileflags="-f" ;;
     restart) flags="-f -v" values="-f" fileflags="-f" ;;
-    status) flags="-f -v -l --json" values="-f -l" fileflags="-f" ;;
-    ps) flags="-f -v -l --json" values="-f -l" fileflags="-f" ;;
-    top) flags="-f -v -l --json" values="-f -l" fileflags="-f" ;;
+    status) flags="-f -v -l -e --json" values="-f -l -e" fileflags="-f" ;;
+    ps) flags="-f -v -l -e --json" values="-f -l -e" fileflags="-f" ;;
+    top) flags="-f -v -l -e --json" values="-f -l -e" fileflags="-f" ;;
     cp) flags="-f -v" values="-f" fileflags="-f" files="1" ;;
     inspect) flags="-f -v --format" values="-f --format" fileflags="-f" ;;
-    stats) flags="-f -v -l --json --no-stream" values="-f -l" fileflags="-f" ;;
+    stats) flags="-f -v -l -e --json --no-stream" values="-f -l -e" fileflags="-f" ;;
     exec) flags="-f -v -u -i -t --console --escape" values="-f -u --escape" fileflags="-f" ;;
     logs) flags="-f -v --follow -F -n --tail --since -t --timestamps" values="-f -n --tail --since" fileflags="-f" ;;
     images) subs="prune rm" ;;

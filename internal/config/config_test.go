@@ -634,3 +634,54 @@ func TestUKI(t *testing.T) {
 		t.Errorf("console virtio: %v", err)
 	}
 }
+
+// Each environment's VMs and networks become the project's, named after the
+// environment, and find the environment's own networks and VMs first.
+func TestEnvs(t *testing.T) {
+	c, err := Parse(`project = "lab"
+[network.link]
+mode = "switch"
+[env.staging.network.lan]
+subnet = "10.70.0.0/24"
+[env.staging.vm.db]
+image = "x"
+[env.staging.vm.web]
+image = "x"
+networks = ["lan", "link"]
+depends_on = ["db"]
+[env.prod.network.lan]
+subnet = "10.71.0.0/24"
+[env.prod.vm.web]
+image = "x"
+networks = ["lan", "link"]
+labels = { tier = "front" }
+`, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(sortedKeys(c.Networks), []string{"link", "prod-lan", "staging-lan"}) ||
+		!slices.Equal(sortedKeys(c.VMs), []string{"prod-web", "staging-db", "staging-web"}) {
+		t.Fatalf("networks %v, vms %v", sortedKeys(c.Networks), sortedKeys(c.VMs))
+	}
+	web := c.VMs["staging-web"]
+	if !slices.Equal(web.Networks, []string{"staging-lan", "link"}) || !slices.Equal(web.DependsOn, []string{"staging-db"}) ||
+		web.Labels["env"] != "staging" {
+		t.Errorf("staging-web: %+v", web)
+	}
+	if p := c.VMs["prod-web"]; !slices.Equal(p.Networks, []string{"prod-lan", "link"}) || p.Labels["env"] != "prod" || p.Labels["tier"] != "front" ||
+		!p.Matches([]string{"env=prod"}) || p.Matches([]string{"env=staging"}) {
+		t.Errorf("prod-web: %+v", p)
+	}
+	for in, want := range map[string]string{
+		"[vm.staging-db]\nimage = \"x\"\n[env.staging.vm.db]\nimage = \"x\"\n":         "is vm.staging-db, which the spec already has",
+		"[network.a-lan]\nmode = \"switch\"\n[env.a.network.lan]\nmode = \"switch\"\n": "is network.a-lan, which the spec already has",
+		"[env.staging.vm.database-replica-west-1]\nimage = \"x\"\n":                    "names together, \"staging-database-replica-west-1\"",
+		"[env.Staging.vm.db]\nimage = \"x\"\n":                                         "env.Staging: name must start",
+		"[env.staging.vm.db]\nimage = \"x\"\nlabels = { env = \"prod\" }\n":            "labelled with its name",
+		"[env.staging.container.c]\nimage = \"x\"\n":                                   "unknown key",
+	} {
+		if _, err := Parse("project = \"lab\"\n"+in, t.TempDir()); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, want %q", in, err, want)
+		}
+	}
+}

@@ -33,6 +33,7 @@ var (
 	flagSpec    = cliFlag{"-f", "FILE", "spec file"}
 	flagVerbose = cliFlag{"-v", "", "show the output of a command that failed"}
 	flagLabel   = cliFlag{"-l", "KEY=VALUE", "only the VMs with this label"}
+	flagEnv     = cliFlag{"-e", "ENV", "only the VMs of this environment"}
 	flagJSON    = cliFlag{"--json", "", "print JSON, for a program to read"}
 	flagYes     = cliFlag{"-y", "", "do not ask before destroying data"}
 	flagReplace = cliFlag{"--replace", "VM", "build the VM's disk again, losing what is on it"}
@@ -43,21 +44,21 @@ func specFlags(more ...cliFlag) []cliFlag {
 }
 
 var cliCommands = []cliCommand{
-	{name: "plan", about: "show what would change", flags: specFlags(flagLabel, flagJSON, flagReplace)},
-	{name: "up", about: "make this host match the spec", flags: specFlags(flagLabel, flagReplace, flagYes)},
-	{name: "refresh", about: "new disks for ephemeral VMs whose image has moved", flags: specFlags(flagLabel, flagYes)},
-	{name: "down", about: "stop everything, keeping disks", flags: specFlags(flagLabel)},
-	{name: "destroy", about: "remove everything, disks included", flags: specFlags(flagLabel, flagYes)},
+	{name: "plan", about: "show what would change", flags: specFlags(flagLabel, flagEnv, flagJSON, flagReplace)},
+	{name: "up", about: "make this host match the spec", flags: specFlags(flagLabel, flagEnv, flagReplace, flagYes)},
+	{name: "refresh", about: "new disks for ephemeral VMs whose image has moved", flags: specFlags(flagLabel, flagEnv, flagYes)},
+	{name: "down", about: "stop everything, keeping disks", flags: specFlags(flagLabel, flagEnv)},
+	{name: "destroy", about: "remove everything, disks included", flags: specFlags(flagLabel, flagEnv, flagYes)},
 	{name: "start", about: "start the VMs and containers named", flags: specFlags()},
 	{name: "stop", about: "stop the VMs and containers named", flags: specFlags()},
 	{name: "restart", about: "restart the VMs and containers named", flags: specFlags()},
-	{name: "status", about: "installed resources, their state and addresses; -f scopes to a spec", flags: specFlags(flagLabel, flagJSON)},
-	{name: "ps", about: "installed VMs and containers that are up, or one's processes", flags: specFlags(flagLabel, flagJSON)},
-	{name: "top", about: "the processes running in a VM or container", flags: specFlags(flagLabel, flagJSON)},
+	{name: "status", about: "installed resources, their state and addresses; -f scopes to a spec", flags: specFlags(flagLabel, flagEnv, flagJSON)},
+	{name: "ps", about: "installed VMs and containers that are up, or one's processes", flags: specFlags(flagLabel, flagEnv, flagJSON)},
+	{name: "top", about: "the processes running in a VM or container", flags: specFlags(flagLabel, flagEnv, flagJSON)},
 	{name: "cp", about: "copy between the host and a running container", flags: specFlags(), files: true},
 	{name: "inspect", about: "all spawnah knows of what is named, as JSON", flags: specFlags(
 		cliFlag{"--format", "TEMPLATE", "print each through this Go template"})},
-	{name: "stats", about: "processor, memory and disk use", flags: specFlags(flagLabel, flagJSON,
+	{name: "stats", about: "processor, memory and disk use", flags: specFlags(flagLabel, flagEnv, flagJSON,
 		cliFlag{"--no-stream", "", "show the figures once"})},
 	{name: "exec", about: "run a command, or a shell, in a VM or container", flags: specFlags(
 		cliFlag{"-u", "USER", "who to run as in a container"},
@@ -213,7 +214,7 @@ _spawnah() {
 			case f.arg != "":
 				spec += ":" + zshText(strings.ToLower(f.arg)) + ":"
 			}
-			if f.name == "-l" || f.name == "--replace" {
+			if f.name == "-l" || f.name == "-e" || f.name == "--replace" {
 				spec = "*" + spec
 			}
 			specs = append(specs, "'"+sq(spec)+"'")
@@ -340,7 +341,7 @@ compares those with the spec.
 		fmt.Fprintf(w, ".TP\n%s\n%s\n", manTerm(name, arg), roff(f[1]))
 	}
 	fmt.Fprint(w, ".SS Flags of one command\n")
-	general := []string{"-f", "-v", "-l", "--json", "-y", "--replace"}
+	general := []string{"-f", "-v", "-l", "-e", "--json", "-y", "--replace"}
 	for _, c := range cliCommands {
 		for _, f := range c.flags {
 			if slices.Contains(general, f.name) {
