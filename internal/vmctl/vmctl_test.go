@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -60,7 +59,7 @@ func TestPowerOff(t *testing.T) {
 }
 
 func TestPowerOffNotRunning(t *testing.T) {
-	if err := PowerOff(context.Background(), VM{Machine: "lab-web", RuntimeDirs: []string{t.TempDir()}, QMP: filepath.Join(t.TempDir(), "qmp"), Alive: func() bool { return false }}); err != nil {
+	if err := PowerOff(context.Background(), VM{Machine: "lab-web", RuntimeDirs: []string{t.TempDir()}, Alive: func() bool { return false }}); err != nil {
 		t.Errorf("machine that is not running: %v", err)
 	}
 }
@@ -134,75 +133,8 @@ func TestPowerOffNoSocket(t *testing.T) {
 	old := Appear
 	Appear = 50 * time.Millisecond
 	t.Cleanup(func() { Appear = old })
-	err := PowerOff(context.Background(), VM{Machine: "lab-web", RuntimeDirs: []string{t.TempDir()}, QMP: filepath.Join(t.TempDir(), "qmp"), Alive: func() bool { return true }})
+	err := PowerOff(context.Background(), VM{Machine: "lab-web", RuntimeDirs: []string{t.TempDir()}, Alive: func() bool { return true }})
 	if err == nil || !strings.Contains(err.Error(), "lab-web") || !strings.Contains(err.Error(), "power is cut") {
 		t.Errorf("err = %v", err)
-	}
-}
-
-// fakeQEMU answers on a QMP socket as QEMU does, and goes after it has been
-// asked to power down so many times, or never.
-func fakeQEMU(t *testing.T, after int, refuse bool) (vm VM, gone *atomic.Bool) {
-	t.Helper()
-	socket := filepath.Join(t.TempDir(), "qmp")
-	ln, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { ln.Close() })
-	gone = &atomic.Bool{}
-	go func() {
-		conn, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		_, _ = conn.Write([]byte(`{"QMP": {"version": {}, "capabilities": ["oob"]}}` + "\r\n"))
-		ready, n := false, 0
-		for in := bufio.NewScanner(conn); in.Scan(); {
-			switch in.Text() {
-			case `{"execute":"qmp_capabilities"}`:
-				ready = true
-			case `{"execute":"system_powerdown"}`:
-				if !ready || refuse {
-					_, _ = conn.Write([]byte(`{"error": {"class": "CommandNotFound", "desc": "not now"}}` + "\r\n"))
-					continue
-				}
-				n++
-				_, _ = conn.Write([]byte(`{"timestamp": {}, "event": "POWERDOWN"}` + "\r\n"))
-			}
-			_, _ = conn.Write([]byte(`{"return": {}}` + "\r\n"))
-			if after > 0 && n == after {
-				// What ran QEMU ends a little after it.
-				time.AfterFunc(200*time.Millisecond, func() { gone.Store(true) })
-				return
-			}
-		}
-	}()
-	return VM{Machine: "lab-web", RuntimeDirs: []string{t.TempDir()}, QMP: socket, Alive: func() bool { return !gone.Load() }}, gone
-}
-
-func TestPowerOffQMP(t *testing.T) {
-	old := Again
-	Again = 100 * time.Millisecond
-	t.Cleanup(func() { Again = old })
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	// Once, and by a guest that misses the first two.
-	for _, after := range []int{1, 3} {
-		vm, gone := fakeQEMU(t, after, false)
-		if err := PowerOff(ctx, vm); err != nil || !gone.Load() {
-			t.Errorf("after %d: %v, gone %v", after, err, gone.Load())
-		}
-	}
-	vm, _ := fakeQEMU(t, 0, true)
-	if err := PowerOff(ctx, vm); err == nil || !strings.Contains(err.Error(), "not now") {
-		t.Errorf("refused: %v", err)
-	}
-	short, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
-	vm, _ = fakeQEMU(t, 0, false)
-	if err := PowerOff(short, vm); err == nil || !strings.Contains(err.Error(), "did not power off") {
-		t.Errorf("a guest that stays: %v", err)
 	}
 }

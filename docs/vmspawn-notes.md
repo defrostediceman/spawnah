@@ -40,7 +40,7 @@ Checked by hand on Fedora 45, systemd 262.1, bootc 1.17.1, with `quay.io/fedora/
 ## Several network cards
 
 - `SYSTEMD_VMSPAWN_QEMU_EXTRA` is split like a shell command line and added to QEMU's: `-netdev tap,id=N,ifname=TAP,script=no,downscript=no -device virtio-net-pci,netdev=N,mac=MAC,addr=0xS.F` gives a card whose tap QEMU makes, down and with no master, and removes when it exits. spawnah makes every card so, vmspawn's `--network-tap` none; without it vmspawn passes `-nic none`.
-- vmspawn's own devices: on systemd 261 and later, virtio devices at 0x01 to 0x03 and root ports packed from 0x10, everything else hot-plugged behind those; before 261, each placed by QEMU at the lowest free device, six of them at most for what spawnah passes. Cards at 0x0c to 0x0e clear both. A fedora-bootc 45 guest names them `enp0s12f0` and on, on systemd 259 and 262 alike.
+- vmspawn's own devices: virtio devices at 0x01 to 0x03 and root ports packed from 0x10, everything else hot-plugged behind those. Cards at 0x0c to 0x0e clear them. A fedora-bootc 45 guest names them `enp0s12f0` and on.
 - Before spawnah placed them, a guest named the extra cards `enp0sN` and vmspawn's `enp2s0`, and a machine took 26 cards on its root bus, the 26th making QEMU exit at start with vmspawn saying only that the QMP connection dropped.
 
 ## Secure Boot
@@ -58,7 +58,7 @@ Checked by hand on Fedora 45, systemd 262.1, bootc 1.17.1, with `quay.io/fedora/
 
 - Stopping the unit (SIGTERM to vmspawn, with or without `KillMode=mixed`) hard-kills QEMU in well under a second. vmspawn first tries a guest shutdown over SSH on vsock, which fails on fedora-bootc 45: the guest's SELinux policy denies systemd listening on a vsock socket, so `sshd-vsock.socket` never starts.
 - A clean shutdown is available on vmspawn's varlink control socket, `/run/systemd/vmspawn/<machine>/control`: `io.systemd.MachineInstance.PowerOff`. The guest journal shows an orderly shutdown and the unit exits by itself. So VM units use an `ExecStop=` that calls it.
-- The control socket is systemd 261's: 258 to 260 have none, and no QMP connection of their own. There spawnah adds `-qmp unix:…,server=on,wait=off` to QEMU's command line, on a socket in the unit's runtime directory, and the `ExecStop=` sends `system_powerdown` on it. `ExecStop=` also runs after a VM has gone by itself; systemd sets `$MAINPID` for it only while the main process is there, which tells the two apart.
+- The control socket is new in systemd 261: 258 to 260 have none, and no QMP connection of their own, so a stop there cuts the guest's power. `ExecStop=` also runs after a VM has gone by itself; systemd sets `$MAINPID` for it only while the main process is there, which tells the two apart.
 - The same interface has `Terminate`, `Reboot`, `Pause`, `Resume`, `Describe`, and `AddStorage` / `RemoveStorage` / `ReplaceStorage` for attaching disks to a running VM.
 
 ## Firewall
@@ -94,7 +94,6 @@ Both are built. Measured on systemd 262.1 with Fedora Cloud Base 45, CentOS Stre
 
 - `--ephemeral` puts a throwaway layer over `--image` and never writes the image: its content and modification time are unchanged after any run. Two VMs can run from one image file at once.
 - The layer is an unlinked file in vmspawn's runtime directory, which is `/run/systemd/vmspawn/<machine>` and so in memory: a guest that wrote 1 GiB took 1 GiB of a host with no swap. There is no flag for another place, but vmspawn takes `$RUNTIME_DIRECTORY` as the parent of that directory. spawnah sets it to `run` in the VM's own directory, and looks for the control socket there too.
-- Before systemd 261 the layer is QEMU's `snapshot=on`, made under `$TMPDIR`, else `/var/tmp`, which spawnah's units keep in memory; spawnah sets `TMPDIR` to the same `run` directory.
 - The layer's space is returned when vmspawn exits, however it exits. A vmspawn that is killed leaves the rest of its runtime directory, which spawnah empties at the next start.
 - A guest that powers off makes vmspawn exit 0. A guest that reboots, or panics with `kernel.panic` set, restarts inside the same vmspawn and keeps the layer: only a new vmspawn gives a new root.
 - With `Restart=always` a guest that powers off 30 seconds after boot is restarted for ever; systemd's start limit (5 starts in 10 seconds) only catches a vmspawn that fails at once.

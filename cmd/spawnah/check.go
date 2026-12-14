@@ -18,10 +18,10 @@ import (
 	"time"
 
 	"github.com/defrostediceman/spawnah/internal/config"
+	"github.com/defrostediceman/spawnah/internal/hint"
 	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/network"
 	"github.com/defrostediceman/spawnah/internal/resource"
-	"github.com/defrostediceman/spawnah/internal/unit"
 	"github.com/defrostediceman/spawnah/internal/vmspawn"
 	"golang.org/x/sys/unix"
 )
@@ -46,6 +46,13 @@ func prerequisites() []prerequisite {
 				return "", fmt.Errorf("not found: install systemd's vmspawn package")
 			}
 			first, _, _ := strings.Cut(string(out), "\n")
+			v, err := vmspawn.Parse(first)
+			if err == nil {
+				err = vmspawn.Check(v)
+			}
+			if err != nil {
+				return "", fmt.Errorf("%w: %s", err, hint.Of(err))
+			}
 			return first, nil
 		}},
 		{"qemu", true, func(context.Context, env) (string, error) {
@@ -79,14 +86,8 @@ func prerequisites() []prerequisite {
 			return strings.TrimSpace(string(out)), nil
 		}},
 		{"secure boot firmware", false, func(ctx context.Context, e env) (string, error) {
-			list := firmware(ctx, e)
-			if f := vmspawn.FindEnrolled([]byte(strings.Join(list, "\n"))); f != "" {
+			if f := enrolled(firmware(ctx, e)); f != "" {
 				return f, nil
-			}
-			for _, f := range list {
-				if strings.Contains(f, "enrolled") {
-					return f, nil
-				}
 			}
 			return "", fmt.Errorf("no firmware with enrolled keys: vms with secure_boot = true and no secure_boot_vars will not start")
 		}},
@@ -230,20 +231,6 @@ func firmware(ctx context.Context, e env) []string {
 	return strings.Fields(string(out))
 }
 
-// capabilities are the kinds of VM whose units pass different vmspawn options.
-var capabilities = []struct {
-	name string
-	vm   resource.VM
-}{
-	{"uefi vms", resource.VM{}},
-	{"bios vms", resource.VM{Firmware: "bios"}},
-	{"ephemeral vms", resource.VM{Ephemeral: true}},
-	{"data disks", resource.VM{Data: 1}},
-	{"tpm", resource.VM{TPM: true}},
-	{"secure boot", resource.VM{SecureBoot: true}},
-	{"own secure boot keys", resource.VM{SecureBoot: true, SecureBootVars: "v"}},
-}
-
 func cmdCheck(e env) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -266,63 +253,24 @@ func cmdCheck(e env) int {
 		found, err := p.probe(ctx, e)
 		report(p.name, p.required, found, err)
 	}
-	if f, err := vmspawn.Probe(ctx, e.run); err == nil {
-		// Only what every VM passes is required; the rest limit some VMs.
-		var every []string
-		for i, c := range capabilities {
-			opts := unit.VMSpawnOptions(&c.vm)
-			if i == 0 {
-				every = opts
-			}
-			every = slices.DeleteFunc(every, func(o string) bool { return !slices.Contains(opts, o) })
-		}
-		report("vmspawn options", true, found(f, every), needs(f, every))
-		// Each line after the firmware's is what it adds to a default VM.
-		uefi := unit.VMSpawnOptions(&capabilities[0].vm)
-		firmware := 0
-		for i, c := range capabilities {
-			base := uefi
-			if i < 2 {
-				base = every
-			}
-			opts := slices.DeleteFunc(unit.VMSpawnOptions(&c.vm), func(o string) bool { return slices.Contains(base, o) })
-			err := needs(f, opts)
-			if i < 2 && err == nil {
-				firmware++
-			}
-			report(c.name, false, found(f, opts), err)
-		}
-		shutdown := "control socket"
-		if !f.Control() {
-			shutdown = fmt.Sprintf("asked through QEMU (systemd %d has a control socket)", vmspawn.ControlSince)
-		}
-		report("clean shutdown", false, shutdown, nil)
-		if firmware == 0 {
-			report("vm firmware", true, "", fmt.Errorf("neither uefi nor bios vms can run here"))
-		}
-	} else {
-		report("vmspawn options", true, "", err)
-	}
 	_ = w.Flush()
 	return code
 }
 
-func needs(f vmspawn.Features, opts []string) error {
-	missing := f.Unmet(opts)
-	if len(missing) == 0 {
-		return nil
+// enrolled is the first of the firmware descriptions listed that has the
+// vendor's Secure Boot keys enrolled, which vmspawn picks for such a VM.
+func enrolled(list []string) string {
+	for _, path := range list {
+		raw, err := os.ReadFile(path) //nolint:gosec // a firmware description vmspawn lists
+		if err != nil {
+			continue
+		}
+		var d struct {
+			Features []string `json:"features"`
+		}
+		if json.Unmarshal(raw, &d) == nil && slices.Contains(d.Features, "secure-boot") && slices.Contains(d.Features, "enrolled-keys") {
+			return path
+		}
 	}
-	err := fmt.Errorf("needs %s (systemd %d or later)", strings.Join(missing, " "), vmspawn.Needs(missing))
-	if slices.Contains(missing, vmspawn.BIOS) && f.CanSeaBIOS() {
-		err = fmt.Errorf("%w, or %s from seabios-bin", err, vmspawn.SeaBIOS)
-	}
-	return err
-}
-
-// found is the options, or how those this vmspawn lacks are done without.
-func found(f vmspawn.Features, opts []string) string {
-	if notes := f.Notes(opts); len(notes) > 0 {
-		return strings.Join(notes, ", ")
-	}
-	return strings.Join(opts, " ")
+	return ""
 }
