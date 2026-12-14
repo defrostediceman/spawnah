@@ -6,6 +6,7 @@ package unit
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -849,5 +850,37 @@ func TestCardAddr(t *testing.T) {
 		if got := CardAddr(i); got != want {
 			t.Errorf("card %d: %s, not %s", i, got, want)
 		}
+	}
+}
+
+// A VM with display "vnc" gets a graphics card and a VNC socket beside its
+// console, on its own or after its cards; no other VM's unit changes.
+func TestDisplayUnit(t *testing.T) {
+	card := "virtio-vga"
+	if runtime.GOARCH == "arm64" {
+		card = "virtio-gpu-pci"
+	}
+	vnc := "-device " + card + ",addr=0xb -vnc unix:/run/spawnah/lab-desk/vnc"
+	c, err := config.Parse("project = \"lab\"\n[vm.desk]\nimage = \"x\"\ndisplay = \"vnc\"\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAll(t, "display alone", render(resource.FromConfig(c)[0], opts(t)).Content,
+		"Environment=\"SYSTEMD_VMSPAWN_QEMU_EXTRA="+vnc+"\"\n")
+	c, err = config.Parse("project = \"lab\"\n[network.lan]\nsubnet = \"10.50.0.0/24\"\n[vm.desk]\nimage = \"x\"\nnetworks = [\"lan\"]\ndisplay = \"vnc\"\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range resource.FromConfig(c) {
+		if r.Kind == resource.KindVM {
+			wantAll(t, "display with a card", render(r, opts(t)).Content,
+				"-device virtio-net-pci,netdev=nic0,", " "+vnc+"\"\n")
+		}
+	}
+	if plain := render(resources(t)["vm.solo"], opts(t)).Content; strings.Contains(plain, "-vnc") {
+		t.Errorf("a VM that did not ask has it:\n%s", plain)
+	}
+	if VNCSocket("lab-desk") != "/run/spawnah/lab-desk/vnc" {
+		t.Error(VNCSocket("lab-desk"))
 	}
 }

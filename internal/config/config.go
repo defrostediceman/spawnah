@@ -108,6 +108,9 @@ type VM struct {
 	SecureBoot bool `toml:"secure_boot"`
 	// Firmware is what the VM boots with: uefi (the default) or bios.
 	Firmware string `toml:"firmware"`
+	// Display is "vnc" for a VM with a graphics card whose screen QEMU
+	// serves as VNC on a socket only root may open; empty for none.
+	Display string `toml:"display"`
 	// SecureBootVars is a file of firmware variables that holds the
 	// operator's own Secure Boot keys.
 	SecureBootVars string `toml:"secure_boot_vars"`
@@ -576,6 +579,9 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 		}
 	default:
 		errs = append(errs, fmt.Errorf("firmware %q: want uefi or bios", v.Firmware))
+	}
+	if v.Display != "" && v.Display != "vnc" {
+		errs = append(errs, fmt.Errorf("display %q: want vnc, or leave it out for none", v.Display))
 	}
 	switch {
 	case v.SecureBootVars == "":

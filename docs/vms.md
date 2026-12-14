@@ -64,6 +64,24 @@ only one runs at a time. Its errors come with its output on standard output,
 Ctrl-C reaches it, and someone attached to the console sees it run. `-i`,
 `-t` and `-u` with no command need SSH.
 
+## Display
+
+A VM has no screen unless it asks for one. `display = "vnc"` gives it a
+graphics card (`virtio-vga`; `virtio-gpu-pci` on aarch64) and has QEMU serve
+the screen as VNC on a unix socket beside its console:
+
+```
+/run/spawnah/<project>-<vm>/vnc
+/run/spawnah/<project>-<vm>/console
+```
+
+Both are root's, in a directory only root may open, and there while the VM
+runs. The VNC socket speaks plain RFB with no password, so it is never on a
+network port: whoever can open it has the screen and the keyboard. It is for
+a console in a tool that runs as root on the host, such as Cockpit with
+cockpit-machined, which looks for these two paths. The serial console and
+`spawnah console` are as they were.
+
 ## Panics, watchdog & CPU
 
 A guest whose kernel panics normally halts, and the VM then stays running and
