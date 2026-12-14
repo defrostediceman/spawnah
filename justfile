@@ -357,56 +357,73 @@ release-assets tag out=(dist / "release"):
     (cd "$out" && sha256sum spawnah-linux-amd64 spawnah-linux-arm64 spawnah-*.rpm > SHA256SUMS)
     cat "$out/SHA256SUMS"
 
-# Signs & pushes the tag of the release PR merged last (run by the maintainer)
+# The next release's tag, from the conventional commits since the last release, or nothing
 [group('release')]
-release-tag:
+release-next:
     #!/usr/bin/env bash
     set -euo pipefail
-    git fetch -q origin main
-    commit=$(git log -1 --format=%H origin/main -- .release-please-manifest.json)
-    [[ -n "$commit" ]] || { echo "no release PR has been merged" >&2; exit 1; }
-    tag=v$(git show "$commit:.release-please-manifest.json" | sed -nE 's/^[[:space:]]*"\."[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p')
-    just release-check-tag "$tag"
-    subject=$(git log -1 --format=%s "$commit")
-    [[ "$subject" == "chore(release): $tag" ]] || { echo "$commit is not the release commit of $tag: $subject" >&2; exit 1; }
-    [[ -z "$(git ls-remote origin "refs/tags/$tag")" ]] || { echo "$tag exists on origin" >&2; exit 1; }
-    ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null || { echo "$tag exists here; git tag -d $tag first" >&2; exit 1; }
-    git tag -s "$tag" -m "$tag" "$commit"
-    git push origin "refs/tags/$tag"
-    echo "pushed $tag ($commit); the Release workflow publishes it"
+    last=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude 'v*-*' 2>/dev/null) \
+        || { echo "no release tag to count from" >&2; exit 1; }
+    [[ "$last" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || { echo "the last release tag, $last, is not vMAJOR.MINOR.PATCH" >&2; exit 1; }
+    major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
+    # 1 a patch, 2 a minor, 3 a major
+    bump=0 re='^([a-z]+)(\([^)]*\))?(!)?: '
+    while IFS= read -r -d '' message; do
+        [[ "${message%%$'\n'*}" =~ $re ]] || continue
+        b=0
+        if [[ -n "${BASH_REMATCH[3]}" ]] || grep -qE '^BREAKING[ -]CHANGE: ' <<<"$message"; then b=3
+        elif [[ "${BASH_REMATCH[1]}" == feat ]]; then b=2
+        elif [[ "${BASH_REMATCH[1]}" =~ ^(fix|perf|revert)$ ]]; then b=1
+        fi
+        (( b <= bump )) || bump=$b
+    done < <(git log -z --format=%B "$last..HEAD")
+    # GitHub's Revert button
+    ! grep -q '^Revert "' < <(git log --format=%s "$last..HEAD") || (( bump >= 1 )) || bump=1
+    # before 1.0 a breaking change is a minor
+    (( major > 0 || bump < 3 )) || bump=2
+    case $bump in
+        3) echo "v$((major + 1)).0.0" ;;
+        2) echo "v$major.$((minor + 1)).0" ;;
+        1) echo "v$major.$minor.$((patch + 1))" ;;
+    esac
 
-# Marks the release PR of TAG tagged, so that Release PR opens the next one
+# Tags this commit with the next release's tag, if it calls for one, and starts Release on it
 [group('release')]
-[positional-arguments]
-release-mark-tagged tag:
+release-main:
     #!/usr/bin/env bash
     set -euo pipefail
-    # CI only
-    tag=$1
+    # CI only. Run again, it starts Release on a tag here that has neither a release nor a run
+    tag=$(git tag --points-at HEAD --list 'v*' | grep -v -- - | sort -V | tail -1 || true)
+    if [[ -n "$tag" ]]; then
+        if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "$tag is released"; exit 0; fi
+        running=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml --branch "$tag" --json status --jq '[.[] | select(.status != "completed")] | length')
+        if (( running > 0 )); then echo "$tag is being released"; exit 0; fi
+        gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$tag"
+        echo "started Release on $tag"
+        exit 0
+    fi
+    tag=$(just release-next)
+    [[ -n "$tag" ]] || { echo "nothing to release"; exit 0; }
     just release-check-tag "$tag"
-    prs=$(gh pr list --repo "$GITHUB_REPOSITORY" --state merged --label "autorelease: pending" --json number,title \
-        | jq -r --arg t "chore(release): $tag" '.[] | select(.title == $t) | .number')
-    for n in $prs; do
-        gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$n/labels/autorelease:%20pending" >/dev/null
-        gh api "repos/$GITHUB_REPOSITORY/issues/$n/labels" -f "labels[]=autorelease: tagged" >/dev/null
-        echo "PR #$n: autorelease: tagged"
-    done
+    object=$(gh api "repos/$GITHUB_REPOSITORY/git/tags" -f tag="$tag" -f message="$tag" -f object="$GITHUB_SHA" -f type=commit --jq .sha)
+    # fails if the tag is there already
+    gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$object" >/dev/null
+    gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$tag"
+    echo "tagged $GITHUB_SHA $tag; Release publishes it"
 
 [group('release')]
 [positional-arguments]
 release-verify-tag tag:
     #!/usr/bin/env bash
     set -euo pipefail
-    # CI only: the tag must be annotated, GitHub-verified, name this commit and be on main
+    # CI only: the tag must be annotated, name this commit and be on main
     tag=$1
     just release-check-tag "$tag"
     object=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq 'select(.object.type == "tag") | .object.sha')
     [[ -n "$object" ]] || { echo "::error::$tag is not an annotated tag" >&2; exit 1; }
     info=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$object")
-    jq -e --arg tag "$tag" --arg commit "$GITHUB_SHA" \
-        '.tag == $tag and .object.type == "commit" and .object.sha == $commit and .verification.verified == true' \
-        <<<"$info" >/dev/null \
-        || { echo "::error::$tag is not a verified signed tag for $GITHUB_SHA ($(jq -r '.verification.reason // "unknown"' <<<"$info"))" >&2; exit 1; }
+    jq -e --arg tag "$tag" --arg commit "$GITHUB_SHA" '.tag == $tag and .object.type == "commit" and .object.sha == $commit' \
+        <<<"$info" >/dev/null || { echo "::error::$tag does not name $GITHUB_SHA" >&2; exit 1; }
     git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::$tag is not on main" >&2; exit 1; }
 
 [group('release')]
@@ -532,8 +549,12 @@ release-publish tag ref:
     just release-files "$tag" "$dir"
     cd "$dir"
     shopt -s failglob
-    pre=()
-    [[ "$tag" != *-* ]] || pre=(--prerelease)
+    # GitHub makes the release published last the latest, which spawnah update installs
+    pre=(--prerelease)
+    if [[ "$tag" != *-* ]]; then
+        newest=$( (gh release list --repo "$GITHUB_REPOSITORY" --exclude-pre-releases --exclude-drafts --limit 1000 --json tagName --jq '.[].tagName'; echo "$tag") | sort -V | tail -1)
+        pre=(--latest="$([[ "$newest" == "$tag" ]] && echo true || echo false)")
+    fi
     gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$tag" --generate-notes "${pre[@]}" \
         spawnah-linux-amd64 spawnah-linux-arm64 spawnah-*.rpm SHA256SUMS ./*.sigstore.json
 
