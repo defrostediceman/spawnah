@@ -31,8 +31,8 @@ root can write, such as `/usr/local/bin`: its units call back into it as root.
 ## Limits
 
 - A VM joins at most 16 of the spec's networks and one bridge of the host's.
-- For a VM with a network card, the project and VM names together are at most 11
-  characters.
+- For an ephemeral VM, the project and VM names together are at most 32
+  characters: both are in its sockets' paths, which hold 107 bytes.
 - IPv4 only. IPv6 is turned off on spawnah's bridges. A bridge of the host's
   is left as the host has it.
 - A VM's console passes on whatever the guest prints, terminal control

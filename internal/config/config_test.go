@@ -114,7 +114,6 @@ func TestParseErrors(t *testing.T) {
 		"bad bridge":             {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nbridge=\"br 0\"", "not an interface name"},
 		"own bridge":             {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nbridge=\"sp-0123456789\"", "spawnah's own networks"},
 		"ip on host bridge":      {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nbridge=\"br0\"\nip=\"10.0.0.5\"", "gives out no addresses"},
-		"long bridge vm":         {`project="lab"` + "\n[vm.database1]\nimage=\"x\"\nbridge=\"br0\"", "together are 12 characters"},
 		"bad filesystem":         {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.install]\nfilesystem=\"zfs\"", "want xfs, ext4 or btrfs"},
 		"bad bootloader":         {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.install]\nbootloader=\"lilo\"", "want grub or systemd"},
 		"split kernel arg":       {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.install]\nkernel_args=[\"a b\"]", "one argument each"},
@@ -161,9 +160,13 @@ func TestMachineNameLength(t *testing.T) {
 	if _, err := Parse(long, t.TempDir()); err != nil {
 		t.Errorf("no network: %v", err)
 	}
-	_, err := Parse(long+"networks=[\"a\"]\n", t.TempDir())
-	if err == nil || !strings.Contains(err.Error(), "together are 12 characters") {
-		t.Errorf("err = %v", err)
+	// Nor with one: a first card whose tap name would not fit gets a sum.
+	if _, err := Parse(long+"networks=[\"a\"]\n", t.TempDir()); err != nil {
+		t.Errorf("network: %v", err)
+	}
+	full := `project="reference"` + "\n[network.a]\nsubnet=\"10.0.0.0/24\"\n[vm.higher-suricata-sensor-1]\nimage=\"x\"\nnetworks=[\"a\"]\n"
+	if _, err := Parse(full, t.TempDir()); err != nil {
+		t.Errorf("24-character VM name: %v", err)
 	}
 }
 

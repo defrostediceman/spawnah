@@ -909,3 +909,18 @@ func TestUKIUnit(t *testing.T) {
 		t.Errorf("a VM that did not ask has it:\n%s", plain)
 	}
 }
+
+// A first card's tap is named after the machine while that fits, and is a
+// sum, within an interface name's 15 characters, when it does not.
+func TestTapName(t *testing.T) {
+	if got := TapName("lab-web"); got != "vt-lab-web" {
+		t.Errorf("short: %s", got)
+	}
+	if got := TapName("ref-database1"); got != "vt-ref-database1" && len(got) > 15 {
+		t.Errorf("12 characters: %s", got)
+	}
+	long, other := TapName("ref-higher-suricata"), TapName("ref-lower-suricata")
+	if len(long) != 13 || !strings.HasPrefix(long, "vt-") || long == other || long != TapName("ref-higher-suricata") {
+		t.Errorf("long: %s %s", long, other)
+	}
+}

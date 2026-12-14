@@ -31,10 +31,6 @@ const (
 	ModeSwitch   = "switch"
 )
 
-// maxMachineLen is the longest "<project>-<vm>" whose tap name, "vt-" plus
-// that, still fits in an interface name.
-const maxMachineLen = 12
-
 // maxEphemeralLen is the longest project and VM name together for an
 // ephemeral VM: both are twice in its sockets' paths, which have 107 bytes.
 const maxEphemeralLen = 32
@@ -282,12 +278,6 @@ func Parse(data, baseDir string) (*Config, error) {
 		// name that ends so: the VM would be built and then never start.
 		if strings.HasSuffix(name, "-") {
 			errs = append(errs, fmt.Errorf(`vm.%s: name must not end with "-"`, name))
-		}
-		// The first card's tap is "vt-<project>-<vm>", which an interface
-		// name's 15 characters must hold.
-		if n := len(c.Project) + 1 + len(name); v.connected() && n > maxMachineLen {
-			errs = append(errs, fmt.Errorf("vm.%s: project and VM name together are %d characters; a VM with a network card allows %d",
-				name, n-1, maxMachineLen-1))
 		}
 		if n := len(c.Project) + len(name); v.Ephemeral && n > maxEphemeralLen {
 			errs = append(errs, fmt.Errorf("vm.%s: project and VM name together are %d characters; an ephemeral VM allows %d",

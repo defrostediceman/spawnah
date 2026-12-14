@@ -6,7 +6,9 @@
 package unit
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"github.com/defrostediceman/spawnah/internal/hint"
 	"io"
@@ -309,7 +311,16 @@ func nicNetworks(nics []resource.NIC) []string {
 }
 
 // TapName is the host's interface for a VM's first card.
-func TapName(machine string) string { return "vt-" + machine }
+func TapName(machine string) string {
+	// An interface name holds 15 characters. A machine whose name does not
+	// fit gets a sum instead, as further cards do; one that fits keeps the
+	// name it always had, so its unit does not change.
+	if len("vt-"+machine) <= 15 {
+		return "vt-" + machine
+	}
+	sum := sha256.Sum256([]byte(machine))
+	return "vt-" + hex.EncodeToString(sum[:])[:10]
+}
 
 // displaySlot is the PCI device number of a VM's graphics card, and the one
 // below it of its keyboard and pointer: clear of systemd-vmspawn's own
