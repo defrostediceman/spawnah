@@ -860,7 +860,7 @@ func TestDisplayUnit(t *testing.T) {
 	if runtime.GOARCH == "arm64" {
 		card = "virtio-gpu-pci"
 	}
-	vnc := "-device " + card + ",addr=0xb -vnc unix:/run/spawnah/lab-desk/vnc"
+	vnc := "-device " + card + ",addr=0xb -device virtio-keyboard-pci,addr=0xa.0,multifunction=on -device virtio-tablet-pci,addr=0xa.1 -vnc unix:/run/spawnah/lab-desk/vnc"
 	c, err := config.Parse("project = \"lab\"\n[vm.desk]\nimage = \"x\"\ndisplay = \"vnc\"\n", t.TempDir())
 	if err != nil {
 		t.Fatal(err)

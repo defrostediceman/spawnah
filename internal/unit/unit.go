@@ -311,8 +311,9 @@ func nicNetworks(nics []resource.NIC) []string {
 // TapName is the host's interface for a VM's first card.
 func TapName(machine string) string { return "vt-" + machine }
 
-// displaySlot is the PCI device number of a VM's graphics card: clear of
-// systemd-vmspawn's own devices and below the cards.
+// displaySlot is the PCI device number of a VM's graphics card, and the one
+// below it of its keyboard and pointer: clear of systemd-vmspawn's own
+// devices and below the cards.
 const displaySlot = 0x0b
 
 // VNCSocket is where QEMU serves the screen of a VM with display "vnc":
@@ -323,14 +324,22 @@ func VNCSocket(machine string) string {
 
 // displayArgs give QEMU a graphics card, which systemd-vmspawn gives none,
 // and have it serve the screen as VNC. vmspawn's -display none stays: it
-// opens no window, and VNC is not one.
+// opens no window, and VNC is not one. A keyboard and an absolute pointer go
+// with it: aarch64 has no PS/2 to fall back on, and a pointer that moves by
+// steps drifts from the viewer's.
 func displayArgs(machine string) []string {
 	// x86 firmware and boot loaders draw on a VGA; aarch64 has none.
 	card := "virtio-vga"
 	if runtime.GOARCH == "arm64" {
 		card = "virtio-gpu-pci"
 	}
-	return []string{"-device", fmt.Sprintf("%s,addr=0x%x", card, displaySlot), "-vnc", "unix:" + VNCSocket(machine)}
+	in := displaySlot - 1
+	return []string{
+		"-device", fmt.Sprintf("%s,addr=0x%x", card, displaySlot),
+		"-device", fmt.Sprintf("virtio-keyboard-pci,addr=0x%x.0,multifunction=on", in),
+		"-device", fmt.Sprintf("virtio-tablet-pci,addr=0x%x.1", in),
+		"-vnc", "unix:" + VNCSocket(machine),
+	}
 }
 
 // cardSlot is the first PCI device number of the cards: above where

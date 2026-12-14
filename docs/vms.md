@@ -67,8 +67,9 @@ Ctrl-C reaches it, and someone attached to the console sees it run. `-i`,
 ## Display
 
 A VM has no screen unless it asks for one. `display = "vnc"` gives it a
-graphics card (`virtio-vga`; `virtio-gpu-pci` on aarch64) and has QEMU serve
-the screen as VNC on a unix socket beside its console:
+graphics card (`virtio-vga`; `virtio-gpu-pci` on aarch64), a virtio keyboard
+and tablet, and has QEMU serve the screen as VNC on a unix socket beside its
+console:
 
 ```
 /run/spawnah/<project>-<vm>/vnc
