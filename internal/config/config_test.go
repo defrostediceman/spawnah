@@ -361,6 +361,7 @@ func TestFirmware(t *testing.T) {
 	}
 	for in, want := range map[string]string{
 		"firmware=\"seabios\"\n":                                      "want uefi or bios",
+		"display=\"spice\"\n":                                         "want vnc, or leave it out",
 		"firmware=\"bios\"\nsecure_boot=true\n":                       "has no Secure Boot",
 		"firmware=\"bios\"\nsecure_boot_vars=\"x\"\n":                 "is not for a VM with firmware",
 		"firmware=\"bios\"\n[vm.a.install]\nbootloader=\"systemd\"\n": "boots under UEFI only",

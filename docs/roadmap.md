@@ -71,6 +71,7 @@ From the same operators, once their runners were on spawnah.
 | One VM's disk built again on demand | Built. `up --replace VM` plans a replace for the VM named, whatever else has or has not changed. Not a command of its own: it is the same plan and the same question as any replace |
 | Secure Boot with the operator's own keys | Built. `vm.NAME.secure_boot_vars` names a file of firmware variables holding those keys, and the VM's variables start as a copy of it. The firmware itself stays the host's |
 | Forwarding without masquerade | Built. `network.NAME.mode = "routed"`: guests keep their own addresses and the outside reaches them |
+| A screen over VNC, for Cockpit | Built. `vm.NAME.display = "vnc"`: a graphics card, and QEMU serves its screen on a root-only unix socket beside the console, where cockpit-machined finds it. No network port, and nothing in spawnah itself to view it with |
 | BIOS guests | Built. `vm.NAME.firmware = "bios"`. A fedora-bootc 45 disk boots with it, with its credentials and its TPM |
 | A start order between VMs | Built. `vm.NAME.depends_on` orders the VMs' units |
 | Several network cards per VM | Built. Up to 16 of the spec's networks and a host bridge. Every card is asked of QEMU through `SYSTEMD_VMSPAWN_QEMU_EXTRA`, at a PCI address of spawnah's |
@@ -130,7 +131,6 @@ In scope, not needed yet.
 
 | Item | Reason |
 |---|---|
-| A VNC console | vmspawn offers a serial console or a local window, not a remote display. `spawnah console` is the console |
 | Snapshots, export to other formats | Not part of making a host match a spec |
 | A libvirt backend | Not planned. spawnah replaces libvirt on a host; it does not drive it. To be looked at again if a UI becomes a requirement |
 | A second way to create, change or destroy a resource, beside the spec | `start`, `stop` and `restart` only run or stop what the spec already describes. What exists is still the spec's to say, so two descriptions of the host cannot drift apart |

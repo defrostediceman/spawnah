@@ -131,7 +131,9 @@ type VM struct {
 	SecureBootVars    string `json:"secure_boot_vars,omitempty"`
 	SecureBootVarsSum string `json:"secure_boot_vars_content,omitempty"`
 	// Firmware is "bios" for a VM that boots with one; empty for UEFI.
-	Firmware    string   `json:"firmware,omitempty"`
+	Firmware string `json:"firmware,omitempty"`
+	// Display is "vnc" for a VM whose screen is served over VNC.
+	Display     string   `json:"display,omitempty"`
 	Hostname    string   `json:"hostname,omitempty"`
 	RootSSHKeys []string `json:"root_ssh_keys,omitempty"`
 	// ConsoleAutologin is omitted when off so that VMs made before the
@@ -359,6 +361,7 @@ func FromConfig(c *config.Config) []Resource {
 			SecureBootVars:      v.SecureBootVars,
 			SecureBootVarsSum:   v.SecureBootVarsSum,
 			Firmware:            v.Firmware,
+			Display:             v.Display,
 			Hostname:            v.Inject.Hostname,
 			RootSSHKeys:         v.Inject.RootSSHKeys,
 

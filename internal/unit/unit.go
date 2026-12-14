@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -187,6 +188,9 @@ func vmService(r resource.Resource, o Options) string {
 		}
 		attaches = append(attaches, []string{o.Bin, "internal", "tap-attach", "--tap", n.Tap, "--bridge", to, "--timeout", "30s"})
 	}
+	if v.Display == "vnc" {
+		extra = append(extra, displayArgs(v.Machine)...)
+	}
 	if len(extra) > 0 {
 		mac += "Environment=\"SYSTEMD_VMSPAWN_QEMU_EXTRA=" + strings.Join(extra, " ") + "\"\n"
 	}
@@ -306,6 +310,28 @@ func nicNetworks(nics []resource.NIC) []string {
 
 // TapName is the host's interface for a VM's first card.
 func TapName(machine string) string { return "vt-" + machine }
+
+// displaySlot is the PCI device number of a VM's graphics card: clear of
+// systemd-vmspawn's own devices and below the cards.
+const displaySlot = 0x0b
+
+// VNCSocket is where QEMU serves the screen of a VM with display "vnc":
+// beside its console, in a directory only root may open.
+func VNCSocket(machine string) string {
+	return filepath.Join(filepath.Dir(console.SocketPath(machine)), "vnc")
+}
+
+// displayArgs give QEMU a graphics card, which systemd-vmspawn gives none,
+// and have it serve the screen as VNC. vmspawn's -display none stays: it
+// opens no window, and VNC is not one.
+func displayArgs(machine string) []string {
+	// x86 firmware and boot loaders draw on a VGA; aarch64 has none.
+	card := "virtio-vga"
+	if runtime.GOARCH == "arm64" {
+		card = "virtio-gpu-pci"
+	}
+	return []string{"-device", fmt.Sprintf("%s,addr=0x%x", card, displaySlot), "-vnc", "unix:" + VNCSocket(machine)}
+}
 
 // cardSlot is the first PCI device number of the cards: above where
 // systemd-vmspawn's own devices go, and below its root ports at 0x10.
