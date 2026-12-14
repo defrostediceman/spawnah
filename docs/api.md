@@ -51,8 +51,7 @@ networks = 32
   that can push to one of them can run anything on the host.
 - Each namespace gets a project of its own, named by `project_prefix` and a
   number. `project_prefix` is 1 to 4 letters and may not overlap another
-  client's. Keep the prefix and VM names short: a VM with a network card
-  needs project and VM name together within 11 characters.
+  client's.
 - The ceilings protect the host. A client keeps its own quotas for its own
   users.
 
