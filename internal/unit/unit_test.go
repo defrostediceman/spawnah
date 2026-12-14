@@ -884,3 +884,28 @@ func TestDisplayUnit(t *testing.T) {
 		t.Error(VNCSocket("lab-desk"))
 	}
 }
+
+// A VM that boots a UKI has no disk: vmspawn is given the UKI and an empty
+// root, and a serial console where asked, its autologin following it.
+func TestUKIUnit(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "diode.efi"), []byte("MZ"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := config.Parse("project = \"lab\"\n[vm.diode]\nuki = \"diode.efi\"\nconsole = \"serial\"\ndata = \"1G\"\n[vm.diode.inject]\nconsole_autologin = true\n", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := render(resource.FromConfig(c)[0], opts(t)).Content
+	wantAll(t, "uki", content,
+		"/usr/bin/systemd-vmspawn --machine=lab-diode --linux="+filepath.Join(dir, "diode.efi")+" --directory=/var/lib/spawnah/lab/vms/diode/root --cpus=1",
+		" --console=interactive --keep-unit --console-transport=serial ",
+		"--bind-volume=fs:spawnah-lab-diode::read-only=no",
+		"--load-credential="+CredSerialConsole+":")
+	if strings.Contains(content, "--image=") || strings.Contains(content, "serial-getty@hvc0") {
+		t.Errorf("a disk or the virtio console:\n%s", content)
+	}
+	if plain := render(resources(t)["vm.solo"], opts(t)).Content; strings.Contains(plain, "--console-transport") || strings.Contains(plain, "--linux") {
+		t.Errorf("a VM that did not ask has it:\n%s", plain)
+	}
+}

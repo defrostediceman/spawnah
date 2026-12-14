@@ -98,11 +98,15 @@ type VM struct {
 	// DiskFrom is the disk file the VM's disk is a copy of, for one with no
 	// image.
 	DiskFrom string `json:"disk_from,omitempty"`
-	CPUs     int    `json:"cpus"`
-	Memory   uint64 `json:"memory"`
-	Disk     uint64 `json:"disk"`
-	Network  string `json:"network,omitempty"`
-	Bridge   string `json:"bridge,omitempty"`
+	// UKI is the unified kernel image a VM with no disk boots, and UKISum
+	// its content's sum: a new one is a change, and a restart.
+	UKI     string `json:"uki,omitempty"`
+	UKISum  string `json:"uki_content,omitempty"`
+	CPUs    int    `json:"cpus"`
+	Memory  uint64 `json:"memory"`
+	Disk    uint64 `json:"disk"`
+	Network string `json:"network,omitempty"`
+	Bridge  string `json:"bridge,omitempty"`
 	// Restart is "always" or "never"; empty for systemd's on-failure.
 	Restart string `json:"restart,omitempty"`
 	// Manual is a VM that is not started at boot or by `up`.
@@ -132,6 +136,8 @@ type VM struct {
 	SecureBootVarsSum string `json:"secure_boot_vars_content,omitempty"`
 	// Firmware is "bios" for a VM that boots with one; empty for UEFI.
 	Firmware string `json:"firmware,omitempty"`
+	// Console is "serial" for a VM whose console is its first serial port.
+	Console string `json:"console,omitempty"`
 	// Display is "vnc" for a VM whose screen is served over VNC.
 	Display     string   `json:"display,omitempty"`
 	Hostname    string   `json:"hostname,omitempty"`
@@ -352,6 +358,9 @@ func FromConfig(c *config.Config) []Resource {
 			Machine:             MachineName(c.Project, name),
 			Image:               v.Image,
 			DiskFrom:            v.DiskFrom,
+			UKI:                 v.UKI,
+			UKISum:              v.UKISum,
+			Console:             v.Console,
 			DiskImport:          v.DiskImport,
 			CPUs:                v.CPUs,
 			Memory:              uint64(v.Memory),
@@ -413,7 +422,9 @@ func FromConfig(c *config.Config) []Resource {
 				Install    *Install `json:",omitempty"`
 				DiskFrom   string   `json:",omitempty"`
 				DiskImport string   `json:",omitempty"`
-			}{spec.Image, spec.Disk, spec.Install, spec.DiskFrom, spec.DiskImport}),
+				// Which UKI is not: a VM that boots one has no disk.
+				UKI bool `json:",omitempty"`
+			}{spec.Image, spec.Disk, spec.Install, spec.DiskFrom, spec.DiskImport, spec.UKI != ""}),
 			VM: spec,
 		})
 	}

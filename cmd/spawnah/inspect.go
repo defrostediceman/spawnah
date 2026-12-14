@@ -45,7 +45,7 @@ type inspectInfo struct {
 	Edited       bool     `json:"edited"`
 	ImageDigest  string   `json:"image_digest"`
 	Base         string   `json:"base"`
-	Disk         string   `json:"disk"`
+	Disk         string   `json:"disk,omitempty"`
 	Root         string   `json:"root"`
 	// Cards are its network cards as up last made them, in the guest's order.
 	Cards []inspectCard `json:"cards"`
@@ -197,7 +197,10 @@ func (e env) inspectOne(cfg *config.Config, x host.Existing, rows []statusRow) i
 	switch x.Kind {
 	case resource.KindVM:
 		info.Machine = resource.MachineName(x.Project, x.Name)
-		info.Disk = filepath.Join(e.dataRoot, resource.VMDir(x.Project, x.Name), "disk.raw")
+		var spec resource.VM
+		if json.Unmarshal([]byte(x.Spec), &spec) != nil || spec.UKI == "" {
+			info.Disk = filepath.Join(e.dataRoot, resource.VMDir(x.Project, x.Name), "disk.raw")
+		}
 		if v, ok := cfg.VMs[x.Name]; ok && !v.Starts() {
 			info.StartsAtBoot = false
 		}

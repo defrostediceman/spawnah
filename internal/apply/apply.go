@@ -248,7 +248,11 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 	case plan.Replace:
 		// The new base disk first: if the image cannot be had, the VM and
 		// its old disk are left as they were.
-		if noImage(act.Desired.VM) {
+		if act.Desired.VM.UKI != "" {
+			if _, err := os.Stat(act.Desired.VM.UKI); err != nil {
+				return err
+			}
+		} else if noImage(act.Desired.VM) {
 			src, _, err := a.diskSource(act.Desired.VM)
 			if err != nil {
 				return err
@@ -567,6 +571,13 @@ func sortedNames[V any](m map[string]V) []string {
 
 func (a *Applier) prepareVM(ctx context.Context, r resource.Resource, lookedUp bool) (from, digest string, err error) {
 	dir := a.path(resource.VMDir(r.Project, r.Name))
+	if r.VM.UKI != "" {
+		// No disk: the UKI is read where it is at every start.
+		if err := os.MkdirAll(unit.UKIRoot(dir), 0o700); err != nil {
+			return "", "", err
+		}
+		return "", "", a.prepareFiles(r, dir)
+	}
 	disk := filepath.Join(dir, "disk.raw")
 	if _, err := os.Stat(disk); errors.Is(err, os.ErrNotExist) && noImage(r.VM) {
 		src, format, err := a.diskSource(r.VM)
@@ -599,7 +610,7 @@ func (a *Applier) prepareVM(ctx context.Context, r resource.Resource, lookedUp b
 	return from, digest, a.prepareFiles(r, dir)
 }
 
-func noImage(v *resource.VM) bool { return v.DiskFrom != "" || v.DiskImport != "" }
+func noImage(v *resource.VM) bool { return v.DiskFrom != "" || v.DiskImport != "" || v.UKI != "" }
 
 // diskSource is the file a VM with no image has its disk copied from, and
 // for an import the format recorded when it was taken in.
@@ -660,7 +671,7 @@ func (a *Applier) prepareFiles(r resource.Resource, dir string) error {
 	}
 	want := map[string]string{}
 	if r.VM.ConsoleAutologin {
-		want[unit.CredConsole] = unit.ConsoleDropIn
+		want[unit.ConsoleCred(r.VM)] = unit.ConsoleDropIn
 	}
 	if r.VM.RebootOnPanic {
 		want[unit.CredSysctl] = unit.PanicSysctl
@@ -679,7 +690,7 @@ func (a *Applier) prepareFiles(r resource.Resource, dir string) error {
 			return err
 		}
 	}
-	for _, name := range []string{unit.CredConsole, unit.CredSysctl, unit.CredSSHKeys, unit.CredHostname} {
+	for _, name := range []string{unit.CredConsole, unit.CredSerialConsole, unit.CredSysctl, unit.CredSSHKeys, unit.CredHostname} {
 		path := filepath.Join(creds, name)
 		content, ok := want[name]
 		if !ok {
@@ -834,6 +845,11 @@ func (a *Applier) Down(ctx context.Context, existing []host.Existing) error {
 func (a *Applier) Missing(x host.Existing) string {
 	switch x.Kind {
 	case resource.KindVM:
+		// A UKI is not something up makes; vmspawn names one that has gone.
+		var spec resource.VM
+		if json.Unmarshal([]byte(x.Spec), &spec) == nil && spec.UKI != "" {
+			return ""
+		}
 		if _, err := os.Stat(a.path(filepath.Join(resource.VMDir(x.Project, x.Name), "disk.raw"))); errors.Is(err, os.ErrNotExist) {
 			return "its disk"
 		}
