@@ -889,18 +889,18 @@ func TestDisplayUnit(t *testing.T) {
 // root, and a serial console where asked, its autologin following it.
 func TestUKIUnit(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "diode.efi"), []byte("MZ"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "appliance.efi"), []byte("MZ"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c, err := config.Parse("project = \"lab\"\n[vm.diode]\nuki = \"diode.efi\"\nconsole = \"serial\"\ndata = \"1G\"\n[vm.diode.inject]\nconsole_autologin = true\n", dir)
+	c, err := config.Parse("project = \"lab\"\n[vm.appliance]\nuki = \"appliance.efi\"\nconsole = \"serial\"\ndata = \"1G\"\n[vm.appliance.inject]\nconsole_autologin = true\n", dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	content := render(resource.FromConfig(c)[0], opts(t)).Content
 	wantAll(t, "uki", content,
-		"/usr/bin/systemd-vmspawn --machine=lab-diode --linux="+filepath.Join(dir, "diode.efi")+" --directory=/var/lib/spawnah/lab/vms/diode/root --cpus=1",
+		"/usr/bin/systemd-vmspawn --machine=lab-appliance --linux="+filepath.Join(dir, "appliance.efi")+" --directory=/var/lib/spawnah/lab/vms/appliance/root --cpus=1",
 		" --console=interactive --keep-unit --console-transport=serial ",
-		"--bind-volume=fs:spawnah-lab-diode::read-only=no",
+		"--bind-volume=fs:spawnah-lab-appliance::read-only=no",
 		"--load-credential="+CredSerialConsole+":")
 	if strings.Contains(content, "--image=") || strings.Contains(content, "serial-getty@hvc0") {
 		t.Errorf("a disk or the virtio console:\n%s", content)
@@ -916,11 +916,11 @@ func TestTapName(t *testing.T) {
 	if got := TapName("lab-web"); got != "vt-lab-web" {
 		t.Errorf("short: %s", got)
 	}
-	if got := TapName("ref-database1"); got != "vt-ref-database1" && len(got) > 15 {
+	if got := TapName("lab-database1"); got != "vt-lab-database1" && len(got) > 15 {
 		t.Errorf("12 characters: %s", got)
 	}
-	long, other := TapName("ref-higher-suricata"), TapName("ref-lower-suricata")
-	if len(long) != 13 || !strings.HasPrefix(long, "vt-") || long == other || long != TapName("ref-higher-suricata") {
+	long, other := TapName("staging-database-west"), TapName("staging-database-east")
+	if len(long) != 13 || !strings.HasPrefix(long, "vt-") || long == other || long != TapName("staging-database-west") {
 		t.Errorf("long: %s %s", long, other)
 	}
 }
