@@ -916,7 +916,7 @@ func TestTapName(t *testing.T) {
 	if got := TapName("lab-web"); got != "vt-lab-web" {
 		t.Errorf("short: %s", got)
 	}
-	if got := TapName("lab-database1"); got != "vt-lab-database1" && len(got) > 15 {
+	if got := TapName("lab-database1"); len(got) > 15 || got == "vt-lab-database1" {
 		t.Errorf("12 characters: %s", got)
 	}
 	long, other := TapName("staging-database-west"), TapName("staging-database-east")
