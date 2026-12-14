@@ -47,10 +47,11 @@ func prerequisites() []prerequisite {
 			}
 			first, _, _ := strings.Cut(string(out), "\n")
 			v, err := vmspawn.Parse(first)
-			if err == nil {
-				err = vmspawn.Check(v)
-			}
 			if err != nil {
+				// plan and up go on unchecked too.
+				return "", warning{fmt.Errorf("%w; spawnah needs systemd %d or later", err, vmspawn.Min)}
+			}
+			if err := vmspawn.Check(v); err != nil {
 				return "", fmt.Errorf("%w: %s", err, hint.Of(err))
 			}
 			return first, nil
@@ -240,11 +241,11 @@ func cmdCheck(e env) int {
 		switch {
 		case err == nil:
 			fmt.Fprintf(w, "ok\t%s\t%s\n", name, found)
+		case errors.As(err, new(warning)):
+			fmt.Fprintf(w, "warn\t%s\t%v\n", name, err)
 		case required:
 			fmt.Fprintf(w, "failed\t%s\t%v\n", name, err)
 			code = exitError
-		case errors.As(err, new(warning)):
-			fmt.Fprintf(w, "warn\t%s\t%v\n", name, err)
 		default:
 			fmt.Fprintf(w, "missing\t%s\t%v\n", name, err)
 		}
