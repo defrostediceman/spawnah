@@ -622,9 +622,9 @@ func TestUKI(t *testing.T) {
 		"uki=\"appliance.efi\"\nephemeral=true\n":                     "ephemeral: is not for a VM with uki",
 		"uki=\"appliance.efi\"\nfirmware=\"bios\"\n":                  `firmware = "bios": is not for a VM with uki`,
 		"uki=\"appliance.efi\"\n[vm.d.install]\nfilesystem=\"xfs\"\n": "install: is not for a VM with uki",
-		"uki=\"not.efi\"\n":                                       "not an EFI program",
-		"uki=\"gone.efi\"\n":                                      "no such file",
-		"image=\"x\"\nconsole=\"vga\"\n":                          "want virtio or serial",
+		"uki=\"not.efi\"\n":                                           "not an EFI program",
+		"uki=\"gone.efi\"\n":                                          "no such file",
+		"image=\"x\"\nconsole=\"vga\"\n":                              "want virtio or serial",
 	} {
 		if _, err := Parse(spec(in), dir); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: %v, want %q", in, err, want)
