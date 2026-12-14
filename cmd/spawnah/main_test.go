@@ -1647,6 +1647,22 @@ func TestOlderVMSpawn(t *testing.T) {
 		t.Errorf("check: code %d\n%s", code, f.out)
 	}
 
+	// A version that cannot be read is a warning, as plan and up go on.
+	older := f.env.run
+	f.env.run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "systemd-vmspawn" && args[0] == "--version" {
+			return []byte("vmspawn from somewhere\n"), nil
+		}
+		return older(ctx, name, args...)
+	}
+	f.out.Reset()
+	cmdCheck(f.env)
+	if !strings.Contains(f.out.String(), "warn     systemd-vmspawn       systemd-vmspawn --version says \"vmspawn from somewhere\", not a systemd release; spawnah needs systemd 262 or later\n") {
+		t.Errorf("unreadable version:\n%s", f.out)
+	}
+	f.env.run = older
+	f.out.Reset()
+
 	f.writeSpec(spec + "secure_boot = true\n")
 	f.out.Reset()
 	code := run(f.env, []string{"plan", "-f", f.specPath})
