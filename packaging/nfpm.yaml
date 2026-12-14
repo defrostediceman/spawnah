@@ -47,7 +47,7 @@ scripts:
 overrides:
   rpm:
     depends:
-      - systemd-container
+      - systemd-container >= 262
       - qemu-kvm-core
       - qemu-img
       - @FIRMWARE@

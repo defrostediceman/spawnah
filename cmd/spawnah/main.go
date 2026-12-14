@@ -903,7 +903,7 @@ func cmdPlan(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 	e.noteUnrecorded(desired, existing)
 	e.render(actions, unchecked, held)
 	if n := len(actions) - len(e.unrunnable(e.vmspawnCheck(ctx, actions), actions)); n > 0 {
-		return exitError, hint.New(fmt.Sprintf("%d VM(s) need what this host's systemd-vmspawn lacks", n),
+		return exitError, hint.New(fmt.Sprintf("%d VM(s) need a newer systemd-vmspawn than this host's", n),
 			"up leaves them out and makes the rest")
 	}
 	if len(actions) > 0 {
@@ -1558,19 +1558,22 @@ func (e env) applyLocked(ctx context.Context, cfg *config.Config, actions []plan
 	return a.Apply(ctx, actions)
 }
 
-// vmspawnCheck reports what a VM's unit would pass that this host's
-// systemd-vmspawn lacks. It is nil when no action writes a VM's unit, or
-// vmspawn could not be asked.
+// vmspawnCheck refuses each VM's unit where this host's systemd-vmspawn is
+// too old. It is nil when no action writes a VM's unit, vmspawn could not be
+// asked, or it is new enough.
 func (e env) vmspawnCheck(ctx context.Context, actions []plan.Action) func(*resource.VM) error {
 	if e.run == nil || !slices.ContainsFunc(actions, apply.WritesVMUnit) {
 		return nil
 	}
-	f, err := vmspawn.Probe(ctx, e.run)
+	v, err := vmspawn.Version(ctx, e.run)
 	if err != nil {
-		fmt.Fprintln(e.stderr, "note: could not read systemd-vmspawn's options; VMs were not checked")
+		fmt.Fprintln(e.stderr, "note: could not read systemd-vmspawn's version; VMs were not checked")
 		return nil
 	}
-	return func(v *resource.VM) error { return f.Check(unit.VMSpawnOptions(v)) }
+	if err := vmspawn.Check(v); err != nil {
+		return func(*resource.VM) error { return err }
+	}
+	return nil
 }
 
 // unrunnable names each VM in the plan that this host cannot run, and returns

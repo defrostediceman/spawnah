@@ -268,9 +268,9 @@ rpm-check dir=dist:
             done
         done
         for r in /rpms/spawnah-*.rpm; do
-            files=$(rpm -qlp "$r")
-            needs=$(rpm -qp --requires --recommends "$r")
-            arch=$(rpm -qp --qf "%{ARCH}" "$r")
+            files=$(rpm -qlp --nosignature "$r")
+            needs=$(rpm -qp --nosignature --requires --recommends "$r")
+            arch=$(rpm -qp --nosignature --qf "%{ARCH}" "$r")
             if grep -v "^/usr/" <<<"$files"; then echo "$r: files outside /usr" >&2; exit 1; fi
             firmware=edk2-ovmf
             [[ "$arch" == x86_64 ]] || firmware=edk2-aarch64
@@ -281,7 +281,8 @@ rpm-check dir=dist:
                     || { echo "$r: nothing in Fedora provides $need" >&2; exit 1; }
             done <<<"$needs"
         done
-        rpm -i --nodeps /rpms/spawnah-*.x86_64.rpm
+        # rpm 6 refuses a package with no GPG signature; these are signed with Cosign
+        rpm -i --nodeps --nosignature /rpms/spawnah-*.x86_64.rpm
         spawnah version
         for f in /usr/bin/spawnah /usr/lib/tmpfiles.d/spawnah.conf /usr/share/bash-completion/completions/spawnah \
             /usr/share/zsh/site-functions/_spawnah /usr/share/fish/vendor_completions.d/spawnah.fish \

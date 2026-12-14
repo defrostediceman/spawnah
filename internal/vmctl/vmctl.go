@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package vmctl talks to a running VM through the varlink control socket
-// systemd-vmspawn serves for it or, before systemd 261, QEMU's monitor.
+// systemd-vmspawn serves for it.
 package vmctl
 
 import (
@@ -69,9 +69,6 @@ type VM struct {
 	// RuntimeDirs are where its control socket may be: the unit stopping a
 	// VM may be newer than the one that started it.
 	RuntimeDirs []string
-	// QMP is the socket of QEMU's that spawnah has it serve where
-	// systemd-vmspawn has no control socket.
-	QMP string
 	// Alive reports whether the VM is running; nil if that is not known.
 	Alive func() bool
 }
@@ -88,16 +85,6 @@ func PowerOff(ctx context.Context, v VM) error {
 		for _, dir := range v.RuntimeDirs {
 			if _, err := os.Stat(SocketPath(dir, v.Machine)); err == nil {
 				return controlPowerOff(ctx, v.Machine, SocketPath(dir, v.Machine))
-			}
-		}
-		if v.QMP != "" {
-			var d net.Dialer
-			if conn, err := d.DialContext(ctx, "unix", v.QMP); err == nil {
-				defer conn.Close()
-				if err := qmpPowerOff(ctx, v.Machine, conn); err != nil {
-					return err
-				}
-				return v.waitGone(ctx)
 			}
 		}
 		if !v.alive() {
@@ -144,3 +131,7 @@ var Again = 5 * time.Second
 
 // Appear is how long PowerOff waits for a running VM's socket.
 var Appear = 10 * time.Second
+
+// errNoSocket is why a guest could not be asked to shut down.
+var errNoSocket = errors.New("its guest cannot be asked to shut down, so its power is cut, which may lose what it wrote last: " +
+	"systemd-vmspawn made no control socket")
