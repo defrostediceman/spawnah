@@ -673,11 +673,12 @@ labels = { tier = "front" }
 		t.Errorf("prod-web: %+v", p)
 	}
 	for in, want := range map[string]string{
-		"[vm.staging-db]\nimage = \"x\"\n[env.staging.vm.db]\nimage = \"x\"\n":         "is vm.staging-db, which the spec already has",
-		"[network.a-lan]\nmode = \"switch\"\n[env.a.network.lan]\nmode = \"switch\"\n": "is network.a-lan, which the spec already has",
+		"[vm.staging-db]\nimage = \"x\"\n[env.staging.vm.db]\nimage = \"x\"\n":         "is the project's vm.staging-db, as vm.staging-db is",
+		"[network.a-lan]\nmode = \"switch\"\n[env.a.network.lan]\nmode = \"switch\"\n": "is the project's network.a-lan, as network.a-lan is",
 		"[env.staging.vm.database-replica-west-1]\nimage = \"x\"\n":                    "names together, \"staging-database-replica-west-1\"",
 		"[env.Staging.vm.db]\nimage = \"x\"\n":                                         "env.Staging: name must start",
 		"[env.staging.vm.db]\nimage = \"x\"\nlabels = { env = \"prod\" }\n":            "labelled with its name",
+		"[env.a.vm.b-c]\nimage = \"x\"\n[env.a-b.vm.c]\nimage = \"x\"\n":               "env.a-b.vm.c: is the project's vm.a-b-c, as env.a.vm.b-c is",
 		"[env.staging.container.c]\nimage = \"x\"\n":                                   "unknown key",
 	} {
 		if _, err := Parse("project = \"lab\"\n"+in, t.TempDir()); err == nil || !strings.Contains(err.Error(), want) {
