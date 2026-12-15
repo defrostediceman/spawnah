@@ -44,7 +44,8 @@ release-commitlint commit:
     set -euo pipefail
     # every commit since the previous release
     base=$(git describe --tags --abbrev=0 "$1^" 2>/dev/null || git rev-list --max-parents=0 "$1")
-    just commitlint "$base" "$1"
+    # a TITLE in the environment would be linted in place of the commits
+    env -u TITLE just commitlint "$base" "$1"
 
 [group('release')]
 [positional-arguments]
