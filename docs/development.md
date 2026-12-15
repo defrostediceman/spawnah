@@ -21,11 +21,13 @@ job of `pr.yml` (`just act list` names them): see `defrostediceman/actions`.
 
 Releases are made by the workflows, with nothing to merge, approve or tag by
 hand. On each push to `main`, the Tag workflow picks the next version from the
-conventional commits since the last release (`just release-next`): `fix`,
+conventional commits since the last release, with the shared `release-tag`
+action: `fix`,
 `perf`, `revert` and GitHub's `Revert "…"` a patch, `feat` a minor, and a `!` or `BREAKING CHANGE` a
 major, or before 1.0 a minor. Other types release nothing. It tags that commit
 `vMAJOR.MINOR.PATCH` and starts the Release workflow on the tag. Release checks
-that the tag is annotated, names its commit and is on `main`, runs `just ci`
+that the tag is annotated, names its commit and is on `main` (the shared
+`verify-tag` action), runs `just ci`
 and the end to end test, and runs Commitlint over every commit since the
 previous release, before it builds and publishes. The release notes are
 GitHub's, from the merged PRs.
