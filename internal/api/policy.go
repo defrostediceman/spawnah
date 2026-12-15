@@ -218,7 +218,7 @@ func vet(pattern, path string, v any) error {
 				sub = "*"
 			} else if !slices.Contains(keys, k) {
 				return &SpecError{ID: idOf(p), Message: fmt.Sprintf("%s: not allowed through the API", p),
-					Hint: "a spec sent to the API may not name host paths, host bridges, credentials, containers or an auth_file"}
+					Hint: "a spec sent to the API may not name host paths, host bridges, credentials, smbios, containers or an auth_file"}
 			}
 			next := sub
 			if pattern != "" {
