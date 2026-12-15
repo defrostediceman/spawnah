@@ -935,14 +935,17 @@ func TestSMBIOSUnit(t *testing.T) {
 		}
 		return resource.FromConfig(c)[0]
 	}
-	one := parse("[vm.a.smbios]\nserial = \"50%n\"\nmanufacturer = \"Example Ltd.\"\n")
+	one := parse("[vm.a.smbios]\nserial = \"50%n\"\nmanufacturer = \"Example Ltd.\"\n" +
+		"product = \"P\"\nversion = \"V\"\nsku = \"S\"\nfamily = \"F\"\n")
 	wantAll(t, "smbios", render(one, opts(t)).Content,
-		"Environment=\"SYSTEMD_VMSPAWN_QEMU_EXTRA=-smbios 'type=1,manufacturer=Example Ltd.,serial=50%%n'\"\n")
+		"Environment=\"SYSTEMD_VMSPAWN_QEMU_EXTRA=-smbios 'type=1,manufacturer=Example Ltd.,product=P,version=V,serial=50%%n,sku=S,family=F'\"\n")
 	two, none, empty := parse("[vm.a.smbios]\nserial = \"2\"\n"), parse(""), parse("[vm.a.smbios]\n")
 	if one.Hash == two.Hash || one.Hash == none.Hash || one.DiskHash != none.DiskHash {
 		t.Error("a new identity must be a restart, on the same disk")
 	}
-	if empty.Hash != none.Hash || strings.Contains(render(none, opts(t)).Content, "-smbios") {
+	// Nor may its record name the key: that would be a new hash, and a
+	// restart, for every VM there is.
+	if empty.Hash != none.Hash || strings.Contains(render(none, opts(t)).Content, "smbios") {
 		t.Error("a VM that did not ask has changed")
 	}
 }

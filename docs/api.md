@@ -58,7 +58,8 @@ networks = 32
 ## What is refused
 
 A spec sent through the API has only networks and VMs, and only keys that
-name no host path and run no command of the client's on the host. Refused:
+name no host path and run no command of the client's on the host. What a
+machine says it is, is the host's to say too. Refused:
 - containers, `project` and `auth_file`;
 - credentials, credential commands, secrets and files;
 - host bridges, `bridge` or a card's;

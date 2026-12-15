@@ -308,8 +308,8 @@ memory  = "2G"
   Write a new file beside the old and rename it over, so a start never reads
   half of one.
 - `data`, `tpm`, `secure_boot` (with `secure_boot_vars`, for a UKI signed
-  with your own keys), networks, `display` and `[vm.NAME.inject]` work as for
-  any VM; the guest reads credentials as any systemd guest does. `disk`,
+  with your own keys), networks, `display`, `smbios` and `[vm.NAME.inject]`
+  work as for any VM; the guest reads credentials as any systemd guest does. `disk`,
   `install`, `ephemeral` and `firmware = "bios"` are refused.
 - The path is the host's, so the API refuses `uki` as it does `disk_from`.
 
@@ -332,7 +332,7 @@ serial       = "APPLIANCE1"
 - The fields are `manufacturer`, `product`, `version`, `serial`, `sku` and
   `family`. One left out stays QEMU's.
 - A value is at most 64 printable ASCII characters, without quotes,
-  backslashes or commas.
+  backslashes or commas, and with no space at either end.
 - It is no place for a secret: the values are in the VM's unit and on QEMU's
   command line, which any user of the host can read.
 
