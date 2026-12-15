@@ -6,7 +6,12 @@ tool := "go tool -modfile=tools/go.mod"
 ci: check build static-check rpm rpm-check reproducible
 
 [group('ci')]
-check: mod fmt-check vet lint licence-check vuln test test-race
+check: mod fmt-check vet lint licence-check vuln test test-race install-alone
+
+# The README's one-line install runs the root justfile by itself, read from stdin
+[group('ci')]
+install-alone:
+    cd "$(mktemp -d)" && {{ just_executable() }} --justfile - --evaluate < {{ quote(justfile()) }} >/dev/null
 
 [group('ci')]
 mod:
