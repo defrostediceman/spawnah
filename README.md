@@ -39,7 +39,7 @@ and `cp`, which behave as podman's do.
 ## Install
 
 Install the latest signed release in one line (GitHub CLI must be
-authenticated, and Cosign installed):
+authenticated, and Cosign and just 1.51 or later installed):
 
 ```bash
 gh api -H 'Accept: application/vnd.github.raw+json' repos/defrostediceman/spawnah/contents/justfile | just --justfile - install-release
