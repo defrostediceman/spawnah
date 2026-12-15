@@ -57,16 +57,29 @@ out of date; `go test ./cmd/spawnah -run TestPackagingFiles -update` writes
 them again. Another test fails when a command parses a flag the table lacks.
 
 After downloading a release, check its sums, GitHub provenance and public
-Sigstore signature (replace the version in both places):
+Sigstore signature. Releases are signed by the shared release workflow of
+`defrostediceman/actions`, which signs every repository's releases, so the
+repository and the tag are checked as well as the workflow (replace the version
+in each place):
 
 ```bash
 sha256sum -c SHA256SUMS
-gh attestation verify spawnah-linux-amd64 -R defrostediceman/spawnah
+gh attestation verify spawnah-linux-amd64 -R defrostediceman/spawnah \
+  --cert-identity https://github.com/defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main \
+  --cert-oidc-issuer https://token.actions.githubusercontent.com \
+  --source-ref refs/tags/v1.0.0
 cosign verify-blob spawnah-linux-amd64 \
   --bundle spawnah-linux-amd64.sigstore.json \
-  --certificate-identity https://github.com/defrostediceman/spawnah/.github/workflows/release.yml@refs/tags/v0.1.0 \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+  --certificate-identity https://github.com/defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-github-workflow-repository defrostediceman/spawnah \
+  --certificate-github-workflow-ref refs/tags/v1.0.0
 ```
+
+Releases made before the shared workflow are signed by this repository's own
+`.github/workflows/release.yml` at their tag: use
+`https://github.com/defrostediceman/spawnah/.github/workflows/release.yml@refs/tags/v0.6.0`
+as the identity for those.
 
 The GitHub and Sigstore signers use short-lived workflow OIDC identities; no
 long-lived release-signing secret is stored in the repository.
@@ -75,9 +88,12 @@ long-lived release-signing secret is stored in the repository.
 after they pass. It runs `gh` and Cosign as the invoking user, then uses sudo
 only for an atomic move into the install directory. `spawnah update [--tag
 TAG]` applies the same policy to the running architecture and rechecks the
-downloaded bytes in its small privileged installation step. Both pin this
-repository, `.github/workflows/release.yml`, the selected tag and GitHub's
-Actions OIDC issuer; neither accepts a caller-supplied repository or signer.
+downloaded bytes in its small privileged installation step. Both accept either
+signer, and only with this repository and the selected tag as the source and
+GitHub's Actions OIDC issuer; neither accepts a caller-supplied repository or
+signer. A spawnah older than the first release that accepts both cannot verify
+releases from the shared workflow: install that release first, or reinstall
+with `just install-release`.
 
 ## Layout
 

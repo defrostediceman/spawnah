@@ -75,7 +75,6 @@ install-release tag="" dir="/usr/local/bin":
     #!/usr/bin/env bash
     set -euo pipefail
     repo=defrostediceman/spawnah
-    workflow=defrostediceman/spawnah/.github/workflows/release.yml
     issuer=https://token.actions.githubusercontent.com
     release_tag={{ quote(tag) }}
     install_dir={{ quote(dir) }}
@@ -117,11 +116,22 @@ install-release tag="" dir="/usr/local/bin":
         expected=${sums[0]%% *}
         actual=$(sha256sum "$file"); actual=${actual%% *}
         [[ "$actual" == "$expected" ]] || { echo "$file: checksum does not match $asset" >&2; return 1; }
-        gh attestation verify "$file" -R "$repo" --signer-workflow "$workflow" \
-            --source-ref "refs/tags/$release_tag" --deny-self-hosted-runners
-        cosign verify-blob "$file" --bundle "$work/$asset.sigstore.json" \
-            --certificate-identity "https://github.com/$workflow@refs/tags/$release_tag" \
-            --certificate-oidc-issuer "$issuer"
+        # the shared release workflow signs every repository's releases: so this one & the tag as
+        # the source too, with both checks passing for one signer (as spawnah update)
+        local signer
+        for signer in "https://github.com/defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main" \
+            "https://github.com/$repo/.github/workflows/release.yml@refs/tags/$release_tag"; do
+            if gh attestation verify "$file" -R "$repo" --cert-identity "$signer" --cert-oidc-issuer "$issuer" \
+                    --source-ref "refs/tags/$release_tag" --deny-self-hosted-runners \
+                && cosign verify-blob "$file" --bundle "$work/$asset.sigstore.json" \
+                    --certificate-identity "$signer" --certificate-oidc-issuer "$issuer" \
+                    --certificate-github-workflow-repository "$repo" \
+                    --certificate-github-workflow-ref "refs/tags/$release_tag"; then
+                return 0
+            fi
+        done
+        echo "$file: no signature from a release workflow of $repo at $release_tag" >&2
+        return 1
     }
     verify "$work/$asset"
     target=${install_dir%/}/spawnah
