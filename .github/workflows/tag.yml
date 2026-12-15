@@ -23,10 +23,10 @@ jobs:
       actions: write
       contents: write
     steps:
-      - uses: defrostediceman/actions/checkout@20ec79442ed24b2cc11a0568f344b99fe631a7a1 # main
+      - uses: defrostediceman/actions/checkout@main
         with:
           fetch-depth: 0
-      - uses: defrostediceman/actions/setup-just@20ec79442ed24b2cc11a0568f344b99fe631a7a1 # main
+      - uses: defrostediceman/actions/setup-just@main
       - env:
           GH_TOKEN: ${{ github.token }}
         run: just release-main
