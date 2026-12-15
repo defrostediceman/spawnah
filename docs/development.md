@@ -25,12 +25,13 @@ conventional commits since the last release, with the shared `release-tag`
 action: `fix`,
 `perf`, `revert` and GitHub's `Revert "…"` a patch, `feat` a minor, and a `!` or `BREAKING CHANGE` a
 major, or before 1.0 a minor. Other types release nothing. It tags that commit
-`vMAJOR.MINOR.PATCH` and starts the Release workflow on the tag. Release checks
-that the tag is annotated, names its commit and is on `main` (the shared
-`verify-tag` action), runs `just ci`
-and the end to end test, and runs Commitlint over every commit since the
-previous release, before it builds and publishes. The release notes are
-GitHub's, from the merged PRs.
+`vMAJOR.MINOR.PATCH` and starts the Release workflow on the tag, which calls the
+[shared release workflow](https://github.com/defrostediceman/actions#releases) of
+`defrostediceman/actions`. That checks that the tag is annotated, names its
+commit and is on `main`, runs Commitlint over every commit since the previous
+release, `just ci` and the end to end test, builds the files with
+`just release-assets`, signs them, and publishes them through a draft. The
+release notes are the titles of the commits.
 
 A release whose run failed, such as when Sigstore is down, is finished by
 re-running the run's failed jobs; a tag whose Release never started, by
@@ -40,30 +41,25 @@ publishes last. A prerelease is a tag pushed
 by hand, `git tag -a v0.2.0-rc.1 -m v0.2.0-rc.1 && git push origin v0.2.0-rc.1`,
 which Release publishes as it would one of its own.
 
-Both binaries are stamped with that SemVer tag
-and commit SHA. The workflow publishes the binaries, an RPM for each
-(`spawnah-VERSION-1.x86_64.rpm` and `.aarch64.rpm`, VERSION being the tag
-without its `v`), `SHA256SUMS`, a GitHub
-build-provenance attestation, and keyless Sigstore bundles. The RPMs are also
-signed with defrostediceman's shared post-quantum RPM key by
-`defrostediceman/actions/rpm-sign`, before the sums and the Sigstore signatures
-are made over them; the key is the `RPM_SIGNING_KEY` secret of the repository's
-`release` environment, which only `v*` tags may use, and the signing fails unless
-it is the private half of the published key. A tag with a
-prerelease part makes a prerelease. Tests run in a job of their own; only the
-job that builds may sign, and it hands the files to the one that publishes as
-the image `ghcr.io/defrostediceman/spawnah-release:TAG`. `just release-assets TAG DIR` builds the
-binaries and unsigned RPMs locally, into a directory that is new or empty, and
-`just release-sums DIR` writes their `SHA256SUMS`. The binaries match a release's;
-the RPMs do not, since a release's are signed and each signature differs.
+Both binaries are stamped with that SemVer tag and commit SHA. A release holds
+the binaries, an RPM for each (`spawnah-VERSION-1.x86_64.rpm` and `.aarch64.rpm`,
+VERSION being the tag without its `v`), `SHA256SUMS`, a GitHub build-provenance
+attestation and a keyless Sigstore bundle for each file. The RPMs are also signed
+with defrostediceman's shared post-quantum RPM key, before the sums and the
+Sigstore signatures are made over them; the key is the `RPM_SIGNING_KEY` secret of
+the repository's `release` environment, which only `v*` tags may use, and the
+signing fails unless it is the private half of the published key. A tag with a
+prerelease part makes a prerelease. The job that signs runs none of this
+repository's code, and signs only the files the build job gave it.
 
-Each PR runs `just release-assets`, signs the RPMs with a key made for the run
-through `rpm-sign`, then `just release-dry-run DIR`: the release's own recipes
-sum, sign, pack and unpack the files, and `just release-files` checks the result
-holds exactly the files a release publishes. It signs with a throwaway key, offline
-once it has fetched Sigstore's trust root, and the provenance is a placeholder; the GHCR hand-off and the upload do not
-run, so nothing reaches Sigstore's public log, GHCR or GitHub's releases.
-`just release-dry-run` with no directory builds its own, with unsigned RPMs.
+`just release-assets TAG DIR` builds the binaries and unsigned RPMs locally, into a
+directory that is new or empty. The binaries match a release's; the RPMs do not,
+since a release's are signed and each signature differs.
+
+Each PR builds a release's files and takes them through the shared dry run, which
+signs a copy with keys made for the run and checks it as a release is checked. The
+provenance and the upload do not run, so nothing reaches Sigstore's public log or
+GitHub's releases. `just release-dry-run` does the same locally.
 
 The completion scripts and the manual page the RPMs install, under
 `packaging/`, are made from the commands' table in
@@ -75,24 +71,23 @@ After downloading a release, check its sums, GitHub provenance and public
 Sigstore signature (replace the version in each place):
 
 ```bash
-sha256sum -c SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
 gh attestation verify spawnah-linux-amd64 -R defrostediceman/spawnah \
-  --cert-identity https://github.com/defrostediceman/spawnah/.github/workflows/release.yml@refs/tags/v0.7.0 \
+  --cert-identity https://github.com/defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main \
   --cert-oidc-issuer https://token.actions.githubusercontent.com \
-  --source-ref refs/tags/v0.7.0
+  --source-ref refs/tags/v0.10.0
 cosign verify-blob spawnah-linux-amd64 \
   --bundle spawnah-linux-amd64.sigstore.json \
-  --certificate-identity https://github.com/defrostediceman/spawnah/.github/workflows/release.yml@refs/tags/v0.7.0 \
+  --certificate-identity https://github.com/defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-github-workflow-repository defrostediceman/spawnah \
-  --certificate-github-workflow-ref refs/tags/v0.7.0
+  --certificate-github-workflow-ref refs/tags/v0.10.0
 ```
 
-Releases will move to the shared release workflow of `defrostediceman/actions`,
-which signs every repository's releases. For a release signed by it, the identity
-in both commands is
-`https://github.com/defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main`,
-and the repository and tag checks are what tie it to spawnah.
+The shared workflow signs every repository's releases, so the repository and tag
+checks are what tie a signature to spawnah. v0.9.1 and before were signed by this
+repository's own workflow: for those the identity in both commands is
+`https://github.com/defrostediceman/spawnah/.github/workflows/release.yml@refs/tags/TAG`.
 
 The GitHub and Sigstore signers use short-lived workflow OIDC identities; no
 long-lived release-signing secret is stored in the repository.
@@ -104,9 +99,9 @@ TAG]` applies the same policy to the running architecture and rechecks the
 downloaded bytes in its small privileged installation step. Both accept either
 signer, and only with this repository and the selected tag as the source and
 GitHub's Actions OIDC issuer; neither accepts a caller-supplied repository or
-signer. A spawnah older than the first release that accepts both cannot verify
-releases from the shared workflow: install that release first, or reinstall
-with `just install-release`.
+signer. A spawnah older than v0.7.0, the first that accepts both, cannot verify
+releases after v0.9.1: update to v0.9.1 first with `spawnah update --tag v0.9.1`,
+or reinstall with `just install-release`.
 
 ## Layout
 

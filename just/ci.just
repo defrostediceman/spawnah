@@ -77,11 +77,12 @@ commitlint from="origin/main" to="HEAD":
     d=$({{ just_executable() }} --justfile {{ justfile() }} _actions)
     FROM=$1 TO=$2 exec {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . lint
 
-# The shared actions at main, cached
+# The shared actions at main, cached, or the local copy ACTIONS names
 [private]
 _actions:
     #!/usr/bin/env bash
     set -euo pipefail
+    if [[ -n ${ACTIONS:-} ]]; then realpath -e -- "$ACTIONS"; exit 0; fi
     d=${XDG_CACHE_HOME:-$HOME/.cache}/defrostediceman-actions/repo
     if [[ ! -d "$d/.git" ]]; then
         rm -rf "$d.new"
