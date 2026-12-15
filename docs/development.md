@@ -57,29 +57,27 @@ out of date; `go test ./cmd/spawnah -run TestPackagingFiles -update` writes
 them again. Another test fails when a command parses a flag the table lacks.
 
 After downloading a release, check its sums, GitHub provenance and public
-Sigstore signature. Releases are signed by the shared release workflow of
-`defrostediceman/actions`, which signs every repository's releases, so the
-repository and the tag are checked as well as the workflow (replace the version
-in each place):
+Sigstore signature (replace the version in each place):
 
 ```bash
 sha256sum -c SHA256SUMS
 gh attestation verify spawnah-linux-amd64 -R defrostediceman/spawnah \
-  --cert-identity https://github.com/defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main \
+  --cert-identity https://github.com/defrostediceman/spawnah/.github/workflows/release.yml@refs/tags/v0.7.0 \
   --cert-oidc-issuer https://token.actions.githubusercontent.com \
-  --source-ref refs/tags/v1.0.0
+  --source-ref refs/tags/v0.7.0
 cosign verify-blob spawnah-linux-amd64 \
   --bundle spawnah-linux-amd64.sigstore.json \
-  --certificate-identity https://github.com/defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main \
+  --certificate-identity https://github.com/defrostediceman/spawnah/.github/workflows/release.yml@refs/tags/v0.7.0 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-github-workflow-repository defrostediceman/spawnah \
-  --certificate-github-workflow-ref refs/tags/v1.0.0
+  --certificate-github-workflow-ref refs/tags/v0.7.0
 ```
 
-Releases made before the shared workflow are signed by this repository's own
-`.github/workflows/release.yml` at their tag: use
-`https://github.com/defrostediceman/spawnah/.github/workflows/release.yml@refs/tags/v0.6.0`
-as the identity for those.
+Releases will move to the shared release workflow of `defrostediceman/actions`,
+which signs every repository's releases. For a release signed by it, the identity
+in both commands is
+`https://github.com/defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main`,
+and the repository and tag checks are what tie it to spawnah.
 
 The GitHub and Sigstore signers use short-lived workflow OIDC identities; no
 long-lived release-signing secret is stored in the repository.
