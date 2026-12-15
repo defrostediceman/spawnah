@@ -924,3 +924,25 @@ func TestTapName(t *testing.T) {
 		t.Errorf("long: %s %s", long, other)
 	}
 }
+
+// A VM with smbios has its one argument quoted for vmspawn, with systemd's
+// specifiers escaped; a change is a new hash, and no other VM's unit changes.
+func TestSMBIOSUnit(t *testing.T) {
+	parse := func(rest string) resource.Resource {
+		c, err := config.Parse("project = \"lab\"\n[vm.a]\nimage = \"x\"\n"+rest, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resource.FromConfig(c)[0]
+	}
+	one := parse("[vm.a.smbios]\nserial = \"50%n\"\nmanufacturer = \"Example Ltd.\"\n")
+	wantAll(t, "smbios", render(one, opts(t)).Content,
+		"Environment=\"SYSTEMD_VMSPAWN_QEMU_EXTRA=-smbios 'type=1,manufacturer=Example Ltd.,serial=50%%n'\"\n")
+	two, none, empty := parse("[vm.a.smbios]\nserial = \"2\"\n"), parse(""), parse("[vm.a.smbios]\n")
+	if one.Hash == two.Hash || one.Hash == none.Hash || one.DiskHash != none.DiskHash {
+		t.Error("a new identity must be a restart, on the same disk")
+	}
+	if empty.Hash != none.Hash || strings.Contains(render(none, opts(t)).Content, "-smbios") {
+		t.Error("a VM that did not ask has changed")
+	}
+}

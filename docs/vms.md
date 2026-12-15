@@ -313,6 +313,29 @@ memory  = "2G"
   `install`, `ephemeral` and `firmware = "bios"` are refused.
 - The path is the host's, so the API refuses `uki` as it does `disk_from`.
 
+## Machine identity
+
+A guest can read what machine it is on from its firmware, as the files in
+`/sys/class/dmi/id` or with `dmidecode`. An image that many VMs boot can find
+out there which of them it is:
+
+```toml
+[vm.appliance1]
+uki = "/var/lib/images/appliance.efi"
+
+[vm.appliance1.smbios]
+manufacturer = "Example"
+product      = "Appliance"
+serial       = "APPLIANCE1"
+```
+
+- The fields are `manufacturer`, `product`, `version`, `serial`, `sku` and
+  `family`. One left out stays QEMU's.
+- A value is at most 64 printable ASCII characters, without quotes,
+  backslashes or commas.
+- It is no place for a secret: the values are in the VM's unit and on QEMU's
+  command line, which any user of the host can read.
+
 ## Disks from elsewhere
 
 A VM can start from a disk that was not built from an image, such as one a

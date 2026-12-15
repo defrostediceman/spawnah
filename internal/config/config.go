@@ -222,6 +222,9 @@ type VM struct {
 	// Display is "vnc" for a VM with a graphics card whose screen QEMU
 	// serves as VNC on a socket only root may open; empty for none.
 	Display string `toml:"display"`
+	// SMBIOS is what the VM's firmware says the machine is, in place of
+	// QEMU's own.
+	SMBIOS SMBIOS `toml:"smbios"`
 	// SecureBootVars is a file of firmware variables that holds the
 	// operator's own Secure Boot keys.
 	SecureBootVars string `toml:"secure_boot_vars"`
@@ -241,6 +244,45 @@ type VM struct {
 	Inject Inject `toml:"inject"`
 	// Install is how the image is put on the VM's disk.
 	Install Install `toml:"install"`
+}
+
+// SMBIOS holds the system information (type 1) a guest reads as
+// /sys/class/dmi/id. A field left empty stays QEMU's.
+type SMBIOS struct {
+	Manufacturer string `toml:"manufacturer" json:"manufacturer,omitempty"`
+	Product      string `toml:"product" json:"product,omitempty"`
+	Version      string `toml:"version" json:"version,omitempty"`
+	Serial       string `toml:"serial" json:"serial,omitempty"`
+	SKU          string `toml:"sku" json:"sku,omitempty"`
+	Family       string `toml:"family" json:"family,omitempty"`
+}
+
+// Fields are the fields that are set, by QEMU's names for them, which are
+// the spec's too.
+func (s SMBIOS) Fields() [][2]string {
+	var out [][2]string
+	for _, f := range [][2]string{
+		{"manufacturer", s.Manufacturer}, {"product", s.Product}, {"version", s.Version},
+		{"serial", s.Serial}, {"sku", s.SKU}, {"family", s.Family},
+	} {
+		if f[1] != "" {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// validate refuses what would not survive the unit file, vmspawn's splitting
+// of its extra arguments and QEMU's option syntax.
+func (s SMBIOS) validate() []error {
+	var errs []error
+	for _, f := range s.Fields() {
+		if len(f[1]) > 64 || strings.TrimSpace(f[1]) != f[1] ||
+			strings.ContainsFunc(f[1], func(r rune) bool { return r < ' ' || r > '~' || strings.ContainsRune("\"'\\,", r) }) {
+			errs = append(errs, fmt.Errorf("smbios.%s %q: must be at most 64 printable ASCII characters, with no quote, backslash or comma and no space at either end", f[0], f[1]))
+		}
+	}
+	return errs
 }
 
 // Install holds options for `bootc install`.
@@ -755,6 +797,7 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 		}
 	}
 	errs = append(errs, v.Install.validate()...)
+	errs = append(errs, v.SMBIOS.validate()...)
 	if v.IP != "" && (v.Bridge == "" || len(v.Networks) > 0) {
 		errs = append(errs, v.validateIP(nets)...)
 	}

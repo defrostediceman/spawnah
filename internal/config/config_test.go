@@ -686,3 +686,24 @@ labels = { tier = "front" }
 		}
 	}
 }
+
+// What a machine says it is: values that would end a quote or an option on
+// their way to QEMU are refused.
+func TestSMBIOS(t *testing.T) {
+	spec := func(rest string) string { return "project=\"lab\"\n[vm.a]\nimage=\"x\"\n[vm.a.smbios]\n" + rest }
+	c, err := Parse(spec("manufacturer=\"Example Ltd.\"\nserial=\"A-1\"\n"), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.VMs["a"].SMBIOS; got != (SMBIOS{Manufacturer: "Example Ltd.", Serial: "A-1"}) {
+		t.Errorf("%+v", got)
+	}
+	for _, bad := range []string{`a,uuid=b`, `a'b`, `a\"b`, `a\\b`, `a\nb`, `é`, ` a`, strings.Repeat("a", 65)} {
+		if _, err := Parse(spec("serial=\""+bad+"\"\n"), t.TempDir()); err == nil || !strings.Contains(err.Error(), "smbios.serial") {
+			t.Errorf("%q: %v", bad, err)
+		}
+	}
+	if _, err := Parse(spec("uuid=\"x\"\n"), t.TempDir()); err == nil {
+		t.Error("an unknown field is accepted")
+	}
+}

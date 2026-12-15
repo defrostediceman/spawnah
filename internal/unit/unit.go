@@ -193,6 +193,9 @@ func vmService(r resource.Resource, o Options) string {
 	if v.Display == "vnc" {
 		extra = append(extra, displayArgs(v.Machine)...)
 	}
+	if v.SMBIOS != nil {
+		extra = append(extra, smbiosArgs(v.SMBIOS)...)
+	}
 	if len(extra) > 0 {
 		mac += "Environment=\"SYSTEMD_VMSPAWN_QEMU_EXTRA=" + strings.Join(extra, " ") + "\"\n"
 	}
@@ -351,6 +354,17 @@ func displayArgs(machine string) []string {
 		"-device", fmt.Sprintf("virtio-tablet-pci,addr=0x%x.1", in),
 		"-vnc", "unix:" + VNCSocket(machine),
 	}
+}
+
+// smbiosArgs give QEMU the machine's system information. vmspawn splits what
+// it is given as a shell does, so the value is quoted for its spaces; config
+// refuses a quote in one.
+func smbiosArgs(s *config.SMBIOS) []string {
+	arg := "type=1"
+	for _, f := range s.Fields() {
+		arg += "," + f[0] + "=" + strings.ReplaceAll(f[1], "%", "%%")
+	}
+	return []string{"-smbios", "'" + arg + "'"}
 }
 
 // cardSlot is the first PCI device number of the cards: above where
