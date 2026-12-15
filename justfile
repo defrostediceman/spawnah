@@ -6,7 +6,6 @@ dist := root / "dist"
 
 _pin := 'v=$(sed -nE "s/^FROM[[:space:]]+([^[:space:]]+)[[:space:]]+AS[[:space:]]+$2[[:space:]]*\r?$/\1/Ip" "$1"); [ -n "$v" ] && [ "$(printf "%s\n" "$v" | wc -l)" -eq 1 ] || { echo "$1: need exactly one FROM ... AS $2" >&2; exit 1; }; printf %s "$v"'
 go_image := shell(_pin, root / "tools/Containerfile", "go")
-commitlint_image := shell(_pin, root / "tools/Containerfile", "commitlint")
 cosign_image := shell(_pin, root / "tools/Containerfile", "cosign")
 fedora_image := shell(_pin, root / "tools/Containerfile", "fedora")
 go_volume := "spawnah-go"
@@ -212,11 +211,14 @@ licence-check:
 vuln:
     just go {{ tool }} govulncheck ./...
 
+# Lints the commits after FROM up to TO, or TITLE, with the shared config, as CI does
 [group('ci')]
-commitlint from to="HEAD":
-    podman run --rm -v "{{ root }}:{{ root }}:ro,z" -w "{{ root }}" -e GIT_CONFIG_COUNT=1 \
-        -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0="{{ root }}" \
-        {{ commitlint_image }} --config commitlint.config.mjs --from "{{ from }}" --to "{{ to }}" --verbose
+[positional-arguments]
+commitlint from="origin/main" to="HEAD":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    d=$({{ just_executable() }} --justfile {{ justfile() }} _actions)
+    FROM=$1 TO=$2 exec {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . lint
 
 [group('ci')]
 build out=dist:
