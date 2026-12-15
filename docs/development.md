@@ -113,6 +113,7 @@ with `just install-release`.
 | Path | What |
 |---|---|
 | `cmd/spawnah` | The CLI |
+| `justfile`, `just/` | The recipes, a file an area. The root file runs alone too, for the README's one-line install |
 | `internal/config` | The TOML spec: parsing, defaults, validation |
 | `internal/resource` | The resources a spec describes, their names and content hashes |
 | `internal/host` | Finding spawnah's resources on this host |

@@ -1,0 +1,145 @@
+# The binaries & RPMs, & the checks on them
+
+fedora_image := shell(_pin, root / "tools/Containerfile", "fedora")
+nfpm := "go tool -modfile=tools/nfpm/go.mod nfpm"
+
+_lib := '''
+version() {
+    local v="${RELEASE_TAG:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}"
+    [[ "$v" =~ ^[0-9A-Za-z._-]+$ ]] || { echo "unsafe version '$v'" >&2; return 1; }
+    printf '%s' "$v"
+}
+gobuild() { # out version arch
+    # reproducible: no paths, VCS stamp or build ID
+    local out commit
+    out=$(realpath "$1")
+    commit=$(git rev-parse HEAD 2>/dev/null || echo unknown)
+    [[ -z "$(git status --porcelain --untracked-files=all -- cmd internal go.mod go.sum 2>/dev/null)" ]] || commit+="-dirty"
+    CGO_ENABLED=0 GO_OUT="$out" just go env GOOS=linux GOARCH="$3" go build -trimpath -buildvcs=false \
+        -ldflags "-s -w -buildid= -X main.version=$2 -X main.commit=$commit" -o "$out/spawnah-linux-$3" ./cmd/spawnah
+}
+'''
+
+[group('ci')]
+build out=dist:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{ _lib }}
+    v=$(version)
+    mkdir -p "{{ out }}"
+    for arch in amd64 arm64; do gobuild "{{ out }}" "$v" "$arch"; done
+
+# RPMs of the binaries in dir, for dnf and for system extensions
+[group('ci')]
+[positional-arguments]
+rpm dir=dist:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{ _lib }}
+    dir=$(realpath "${1:-{{ dist }}}") v=$(version)
+    # substituted into sed and YAML below
+    [[ "$dir" =~ ^[A-Za-z0-9._/+-]+$ ]] || { echo "rpm: $dir: use a plainer path" >&2; exit 1; }
+    v=${v#v}
+    if ! [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+        [[ -z "${RELEASE_TAG:-}" ]] || { echo "rpm: no RPM version for $RELEASE_TAG" >&2; exit 1; }
+        v=0.0.0-dev
+    fi
+    epoch=$(git log -1 --format=%ct 2>/dev/null || echo 0)
+    rm -f "$dir"/spawnah-*.rpm
+    for arch in amd64 arm64; do
+        case $arch in
+            amd64) rpmarch=x86_64 firmware=edk2-ovmf recommends="swtpm-tools, seabios-bin, qemu-device-display-virtio-vga" ;;
+            arm64) rpmarch=aarch64 firmware=edk2-aarch64 recommends="swtpm-tools, qemu-device-display-virtio-gpu-pci" ;;
+        esac
+        conf="$dir/.nfpm-$arch.yaml"
+        sed -e "s|@ARCH@|$arch|" -e "s|@VERSION@|$v|" -e "s|@BIN@|$dir/spawnah-linux-$arch|" \
+            -e "s|@FIRMWARE@|$firmware|" -e "s|@RECOMMENDS@|$recommends|" packaging/nfpm.yaml > "$conf"
+        # the file's name keeps the tag's "-": GitHub renames a "~"
+        GO_OUT="$dir" just go env SOURCE_DATE_EPOCH="$epoch" \
+            {{ nfpm }} package -f "$conf" -p rpm -t "$dir/spawnah-$v-1.$rpmarch.rpm"
+        rm "$conf"
+    done
+    ls "$dir"/*.rpm
+
+# Each RPM's files under /usr only, its needs all in Fedora, and the x86_64
+# one installed in a clean Fedora
+[group('ci')]
+rpm-check dir=dist:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    d=$(realpath "{{ dir }}")
+    # tmpfiles is not run: the image has no systemd
+    podman run --rm -v "$d:/rpms:ro,z" {{ fedora_image }} bash -euo pipefail -c '
+        shopt -s failglob
+        # a mirror that fails is said as such, not as a missing package
+        for arch in x86_64 aarch64; do
+            for try in 1 2 3; do
+                dnf -q makecache --forcearch="$arch" && break
+                (( try < 3 )) || { echo "dnf could not fetch Fedora metadata for $arch" >&2; exit 1; }
+                sleep 10
+            done
+        done
+        for r in /rpms/spawnah-*.rpm; do
+            files=$(rpm -qlp --nosignature "$r")
+            needs=$(rpm -qp --nosignature --requires --recommends "$r")
+            arch=$(rpm -qp --nosignature --qf "%{ARCH}" "$r")
+            if grep -v "^/usr/" <<<"$files"; then echo "$r: files outside /usr" >&2; exit 1; fi
+            firmware=edk2-ovmf
+            [[ "$arch" == x86_64 ]] || firmware=edk2-aarch64
+            grep -qx "$firmware" <<<"$needs" || { echo "$r: needs $firmware" >&2; exit 1; }
+            while IFS= read -r need; do
+                [[ -z "$need" || "$need" == rpmlib\(* ]] && continue
+                [[ -n "$(dnf -q -C repoquery --forcearch="$arch" --arch="$arch,noarch" --whatprovides "$need")" ]] \
+                    || { echo "$r: nothing in Fedora provides $need" >&2; exit 1; }
+            done <<<"$needs"
+        done
+        # rpm 6 refuses a package with no GPG signature; these are signed with Cosign
+        rpm -i --nodeps --nosignature /rpms/spawnah-*.x86_64.rpm
+        spawnah version
+        for f in /usr/bin/spawnah /usr/lib/tmpfiles.d/spawnah.conf /usr/share/bash-completion/completions/spawnah \
+            /usr/share/zsh/site-functions/_spawnah /usr/share/fish/vendor_completions.d/spawnah.fish \
+            /usr/share/man/man1/spawnah.1; do
+            test -s "$f" || { echo "rpm-check: $f is missing" >&2; exit 1; }
+        done
+        [[ "$(spawnah completion bash)" == "$(< /usr/share/bash-completion/completions/spawnah)" ]] \
+            || { echo "rpm-check: the bash completion is not what spawnah makes" >&2; exit 1; }
+        echo "rpm-check: $(ls /rpms/spawnah-*.rpm | wc -l) rpms"'
+
+[group('ci')]
+static-check dir=dist:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    n=0 d=$(realpath "{{ dir }}")
+    for f in "$d"/spawnah-linux-{amd64,arm64}; do
+        [[ -e "$f" ]] || continue
+        n=$((n + 1))
+        fail() { echo "$f: $1" >&2; exit 1; }
+        # readelf only warns on a truncated file
+        hdr=$(GO_OUT="$d" just go env LC_ALL=C readelf -lW "$f" 2>&1) || fail "$hdr"
+        dyn=$(GO_OUT="$d" just go env LC_ALL=C readelf -dW "$f" 2>&1) || fail "$dyn"
+        sec=$(GO_OUT="$d" just go env LC_ALL=C readelf -SW "$f" 2>&1) || fail "$sec"
+        ! printf '%s\n' "$hdr" "$dyn" "$sec" | grep -Eq '^readelf: (Warning|Error)|<(no-strings|corrupt)>' \
+            || fail "is not an ELF file readelf can read"
+        ! grep -q INTERP <<<"$hdr" || fail "has a dynamic loader"
+        grep -q "There is no dynamic section" <<<"$dyn" || fail "is dynamically linked"
+        ! grep -Eq '\.(symtab|strtab|stab|gnu_debugdata|z?debug)| SYMTAB ' <<<"$sec" || fail "carries symbols or debug info"
+        info=$(GO_OUT="$d" just go go version -m "$f")
+        grep -q $'\tbuild\tCGO_ENABLED=0$' <<<"$info" || fail "was built with cgo"
+        grep -q $'\tbuild\t-trimpath=true$' <<<"$info" || fail "was built without -trimpath"
+    done
+    (( n > 0 )) || { echo "no binaries in {{ dir }}" >&2; exit 1; }
+    echo "static-check: $n binaries static & stripped"
+
+[group('ci')]
+reproducible:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p "{{ dist }}"
+    a=$(mktemp -d "{{ dist }}/repro-a.XXXXXX") b=$(mktemp -d "{{ dist }}/repro-b.XXXXXX")
+    trap 'rm -rf "$a" "$b"' EXIT
+    just build "$a"
+    just rpm "$a"
+    GO_FRESH_CACHE=1 just build "$b"
+    just rpm "$b"
+    diff -r "$a" "$b"
+    echo "reproducible: $(ls "$a" | wc -l) binaries & rpms byte-identical"
