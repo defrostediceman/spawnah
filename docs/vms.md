@@ -299,11 +299,12 @@ memory  = "2G"
 - vmspawn boots the file under UEFI, read where it is at every start. A UKI
   whose root file system is in its own initrd runs from memory, and starts
   afresh each time.
-- vmspawn needs a root file system for every VM, so spawnah gives it an
-  empty directory, and vmspawn then adds `root=root rootfstype=virtiofs` to
-  the kernel's command line. A UKI whose root is in its initrd never looks
-  at it. With
-  Secure Boot on, a signed UKI takes no arguments but its own.
+- vmspawn needs a root file system for every VM, so spawnah gives it an empty
+  directory, served by the host's `virtiofsd` (see [the
+  requirements](requirements.md)), and vmspawn then adds `root=root
+  rootfstype=virtiofs` to the kernel's command line. A UKI whose root is in
+  its initrd never looks at it. With Secure Boot on, a signed UKI takes no
+  arguments but its own.
 - `up` keeps a sum of the file: a new one is a change, and restarts the VM.
   Write a new file beside the old and rename it over, so a start never reads
   half of one.
