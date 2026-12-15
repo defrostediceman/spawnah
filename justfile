@@ -365,8 +365,17 @@ release-assets tag out=(dist / "release"):
     RELEASE_TAG="$tag" just build "$out"
     just static-check "$out"
     RELEASE_TAG="$tag" just rpm "$out"
-    (cd "$out" && sha256sum spawnah-linux-amd64 spawnah-linux-arm64 spawnah-*.rpm > SHA256SUMS)
-    cat "$out/SHA256SUMS"
+
+# SHA256SUMS of the binaries & RPMs in DIR, once the RPMs are signed: signing changes them
+[group('release')]
+[positional-arguments]
+release-sums dir:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "$1"
+    shopt -s failglob
+    sha256sum spawnah-linux-amd64 spawnah-linux-arm64 spawnah-*.rpm > SHA256SUMS
+    cat SHA256SUMS
 
 # The next release's tag, from the conventional commits since the last release, or nothing
 [group('release')]
@@ -569,19 +578,27 @@ release-publish tag ref:
     gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$tag" --generate-notes "${pre[@]}" \
         spawnah-linux-amd64 spawnah-linux-arm64 spawnah-*.rpm SHA256SUMS ./*.sigstore.json
 
+# CI fills ASSETS with release-assets & signs its RPMs with a throwaway key first; without it the
+# RPMs stay unsigned.
 # The release, signed with a throwaway key & published nowhere: what CI runs on each PR
 [group('release')]
-release-dry-run:
+[positional-arguments]
+release-dry-run assets="":
     #!/usr/bin/env bash
     set -euo pipefail
     tag=v0.0.0-dryrun
     # outside the checkout, as in CI: a recipe that runs just from the wrong directory fails here too
     work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/release-dry-run.XXXXXX") image=localhost/spawnah-release-dry-run:$$
     trap 'rm -rf "$work"; podman rmi -f "$image" >/dev/null 2>&1 || true' EXIT
-    just release-assets "$tag" "$work/assets"
+    assets=${1:-}
+    if [[ -z "$assets" ]]; then
+        assets=$work/assets
+        just release-assets "$tag" "$assets"
+    fi
+    just release-sums "$assets"
     echo '{}' > "$work/provenance.json"
-    RELEASE_DRY_RUN=1 just release-sign "$tag" "$work/assets" "$work/provenance.json"
-    just release-image "$work/assets" "$image"
+    RELEASE_DRY_RUN=1 just release-sign "$tag" "$assets" "$work/provenance.json"
+    just release-image "$assets" "$image"
     just release-unpack "$image" "$work/unpacked"
     just release-files "$tag" "$work/unpacked"
     echo "release-dry-run: built, signed, packed & unpacked as a release would be"
