@@ -28,7 +28,7 @@ const (
 )
 
 // releaseSigners are the workflows a release of tag may be signed by, as the certificate names
-// them. Releases are built by this repository's release.yml, and later by the shared release
+// them: the shared one only as called at @main, as every repository calls it. Releases are built by this repository's release.yml, and later by the shared release
 // workflow of defrostediceman/actions, which signs every repository's releases: so a signature
 // counts only with this repository and the tag as its source, checked as well.
 func releaseSigners(tag string) []string {
@@ -47,7 +47,7 @@ func verifyRelease(ctx context.Context, e env, file, bundle, tag string) error {
 			"--cert-identity", signer, "--cert-oidc-issuer", releaseIssuer,
 			"--source-ref", "refs/tags/"+tag, "--deny-self-hosted-runners")
 		if err != nil {
-			errs = append(errs, fmt.Errorf("GitHub provenance from %s: %w", signer, err))
+			errs = append(errs, fmt.Errorf("provenance from %s: %w", signer, err))
 			continue
 		}
 		_, err = e.run(ctx, "cosign", "verify-blob", file, "--bundle", bundle,
@@ -55,7 +55,7 @@ func verifyRelease(ctx context.Context, e env, file, bundle, tag string) error {
 			"--certificate-github-workflow-repository", releaseRepo,
 			"--certificate-github-workflow-ref", "refs/tags/"+tag)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("Sigstore signature from %s: %w", signer, err))
+			errs = append(errs, fmt.Errorf("signature from %s: %w", signer, err))
 			continue
 		}
 		return nil

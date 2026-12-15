@@ -61,6 +61,17 @@ func TestUpdateSigners(t *testing.T) {
 	if _, out, installed := runUpdate(t, provenanceOnly); installed {
 		t.Errorf("installed with no good signature: %s", out)
 	}
+	// provenance from one signer and a signature from the other is neither
+	shared := releaseSigners("v1.2.3")[0]
+	mixed := func(call []string) error {
+		if (call[0] == "gh") == slices.Contains(call, shared) {
+			return nil
+		}
+		return fmt.Errorf("not signed by that")
+	}
+	if _, out, installed := runUpdate(t, mixed); installed {
+		t.Errorf("installed with provenance and signature from different signers: %s", out)
+	}
 }
 
 // runUpdate runs update against a fake release v1.2.3, verify answering each gh attestation and
