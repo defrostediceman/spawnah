@@ -603,12 +603,29 @@ release-dry-run assets="":
     just release-files "$tag" "$work/unpacked"
     echo "release-dry-run: built, signed, packed & unpacked as a release would be"
 
-[group('ci')]
-runner-podman:
+# The shared actions at main, cached
+[private]
+_actions:
     #!/usr/bin/env bash
     set -euo pipefail
-    [[ "${CI:-}" == true ]] || { echo "runner-podman is for CI runners only" >&2; exit 1; }
-    sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0 || true
-    mkdir -p ~/.config/containers
-    printf '[engine]\ncgroup_manager="cgroupfs"\nevents_logger="file"\n' > ~/.config/containers/containers.conf
-    podman --version
+    d=${XDG_CACHE_HOME:-$HOME/.cache}/defrostediceman-actions/repo
+    if [[ ! -d "$d/.git" ]]; then
+        rm -rf "$d.new"
+        git clone -q https://github.com/defrostediceman/actions "$d.new"
+        rm -rf "$d" && mv "$d.new" "$d"
+    elif git -C "$d" fetch -q origin main; then
+        git -C "$d" checkout -q --force --detach FETCH_HEAD && git -C "$d" clean -qfdx
+    else
+        echo "offline: using the cached actions at $(git -C "$d" rev-parse --short HEAD)" >&2
+    fi
+    echo "$d"
+
+# CI under act, with the shared actions: just act [JOB] [WORKFLOW] [EVENT], e.g. just act ci .github/workflows/pr.yml
+[group('ci')]
+[positional-arguments]
+act *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    d=$({{ just_executable() }} --justfile {{ justfile() }} _actions)
+    # the shared actions at the same commit as the recipe
+    ACTIONS=${ACTIONS:-$d} exec {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . act "$@"

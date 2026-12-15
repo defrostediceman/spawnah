@@ -24,14 +24,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: defrostediceman/actions/checkout@20ec79442ed24b2cc11a0568f344b99fe631a7a1 # main
+      - uses: defrostediceman/actions/checkout@main
         with:
           fetch-depth: 0
-      - uses: defrostediceman/actions/setup-just@20ec79442ed24b2cc11a0568f344b99fe631a7a1 # main
+      - uses: defrostediceman/actions/setup-just@main
       - env:
           GH_TOKEN: ${{ github.token }}
         run: just release-verify-tag "$TAG"
-      - run: just runner-podman
+      - uses: defrostediceman/actions/setup-podman@main
       - run: just release-commitlint "$GITHUB_SHA"
       - run: just ci
       - run: just test-e2e
@@ -52,9 +52,9 @@ jobs:
     outputs:
       ref: ${{ steps.stash.outputs.ref }}
     steps:
-      - uses: defrostediceman/actions/checkout@20ec79442ed24b2cc11a0568f344b99fe631a7a1 # main
-      - uses: defrostediceman/actions/setup-just@20ec79442ed24b2cc11a0568f344b99fe631a7a1 # main
-      - run: just runner-podman
+      - uses: defrostediceman/actions/checkout@main
+      - uses: defrostediceman/actions/setup-just@main
+      - uses: defrostediceman/actions/setup-podman@main
       - run: just release-assets "$TAG" "$RUNNER_TEMP/release"
       # The RPMs signed with the shared post-quantum key, before the sums & Sigstore signatures.
       - uses: defrostediceman/actions/rpm-sign@main
@@ -84,9 +84,9 @@ jobs:
       contents: write
       packages: read
     steps:
-      - uses: defrostediceman/actions/checkout@20ec79442ed24b2cc11a0568f344b99fe631a7a1 # main
-      - uses: defrostediceman/actions/setup-just@20ec79442ed24b2cc11a0568f344b99fe631a7a1 # main
-      - run: just runner-podman
+      - uses: defrostediceman/actions/checkout@main
+      - uses: defrostediceman/actions/setup-just@main
+      - uses: defrostediceman/actions/setup-podman@main
       - env:
           GH_TOKEN: ${{ github.token }}
           REF: ${{ needs.build.outputs.ref }}
