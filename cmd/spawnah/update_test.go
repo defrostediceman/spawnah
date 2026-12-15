@@ -17,13 +17,62 @@ import (
 )
 
 func TestUpdateVerifiesBeforeInstall(t *testing.T) {
+	calls, out, installed := runUpdate(t, func([]string) error { return nil })
+	if !installed {
+		t.Fatalf("not installed: %s", out)
+	}
+	joined := fmt.Sprint(calls)
+	shared := "https://github.com/defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main"
+	for _, want := range []string{"-R " + releaseRepo, "--cert-identity " + shared, "--source-ref refs/tags/v1.2.3",
+		"--deny-self-hosted-runners", "--certificate-identity " + shared,
+		"--certificate-github-workflow-repository " + releaseRepo, "--certificate-github-workflow-ref refs/tags/v1.2.3"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("commands do not contain %q: %s", want, joined)
+		}
+	}
+}
+
+// A release signed by this repository's own release workflow, as every one before the shared
+// workflow, still installs; one that neither signed does not.
+func TestUpdateSigners(t *testing.T) {
+	own := "https://github.com/" + releaseRepo + "/.github/workflows/release.yml@refs/tags/v1.2.3"
+	signedBy := func(signer string) func([]string) error {
+		return func(call []string) error {
+			if !slices.Contains(call, signer) {
+				return fmt.Errorf("not signed by that")
+			}
+			return nil
+		}
+	}
+	if _, out, installed := runUpdate(t, signedBy(own)); !installed {
+		t.Errorf("a release from %s was not installed: %s", own, out)
+	}
+	other := "https://github.com/defrostediceman/crampon/.github/workflows/release.yml@refs/tags/v1.2.3"
+	if _, out, installed := runUpdate(t, signedBy(other)); installed || !strings.Contains(out, "could not be verified") {
+		t.Errorf("a release from %s was installed, or not said: %s", other, out)
+	}
+	// both checks must pass for the one signer
+	provenanceOnly := func(call []string) error {
+		if call[0] == "cosign" {
+			return fmt.Errorf("bad signature")
+		}
+		return nil
+	}
+	if _, out, installed := runUpdate(t, provenanceOnly); installed {
+		t.Errorf("installed with no good signature: %s", out)
+	}
+}
+
+// runUpdate runs update against a fake release v1.2.3, verify answering each gh attestation and
+// cosign call.
+func runUpdate(t *testing.T, verify func(call []string) error) (calls [][]string, output string, installed bool) {
+	t.Helper()
 	if runtime.GOOS != "linux" || (runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64") {
 		t.Skip("release binaries are for Linux amd64 and arm64")
 	}
 	var out bytes.Buffer
 	payload := []byte("verified release binary")
 	sum := fmt.Sprintf("%x", sha256.Sum256(payload))
-	var calls [][]string
 	runner := func(_ context.Context, name string, args ...string) ([]byte, error) {
 		call := append([]string{name}, args...)
 		calls = append(calls, call)
@@ -48,16 +97,14 @@ func TestUpdateVerifiesBeforeInstall(t *testing.T) {
 				t.Fatal(err)
 			}
 			return nil, nil
-		case len(call) > 2 && call[0] == "gh" && call[1] == "attestation":
-			return nil, nil
-		case len(call) > 2 && call[0] == "cosign" && call[1] == "verify-blob":
-			return nil, nil
+		case len(call) > 2 && call[0] == "gh" && call[1] == "attestation",
+			len(call) > 2 && call[0] == "cosign" && call[1] == "verify-blob":
+			return nil, verify(call)
 		default:
 			t.Fatalf("unexpected command: %q", call)
 			return nil, nil
 		}
 	}
-	installed := false
 	e := env{
 		stdout: &out, stderr: &out, run: runner, bin: "/usr/local/bin/spawnah",
 		checkBin: func(string) error { return nil },
@@ -70,15 +117,11 @@ func TestUpdateVerifiesBeforeInstall(t *testing.T) {
 			return nil
 		},
 	}
-	if code := cmdUpdate(e, nil); code != exitOK || !installed {
+	code := cmdUpdate(e, nil)
+	if installed != (code == exitOK) {
 		t.Fatalf("code %d, installed %v, output %q", code, installed, out.String())
 	}
-	joined := fmt.Sprint(calls)
-	for _, want := range []string{"--signer-workflow " + releaseWorkflow, "--source-ref refs/tags/v1.2.3", "--deny-self-hosted-runners", "--certificate-identity https://github.com/" + releaseWorkflow + "@refs/tags/v1.2.3"} {
-		if !strings.Contains(joined, want) {
-			t.Errorf("commands do not contain %q: %s", want, joined)
-		}
-	}
+	return calls, out.String(), installed
 }
 
 func TestChecksumsAndAtomicReplacement(t *testing.T) {

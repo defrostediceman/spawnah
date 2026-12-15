@@ -23,10 +23,45 @@ import (
 )
 
 const (
-	releaseRepo     = "defrostediceman/spawnah"
-	releaseWorkflow = "defrostediceman/spawnah/.github/workflows/release.yml"
-	releaseIssuer   = "https://token.actions.githubusercontent.com"
+	releaseRepo   = "defrostediceman/spawnah"
+	releaseIssuer = "https://token.actions.githubusercontent.com"
 )
+
+// releaseSigners are the workflows a release of tag may be signed by, as the certificate names
+// them. Releases are built by this repository's release.yml, and later by the shared release
+// workflow of defrostediceman/actions, which signs every repository's releases: so a signature
+// counts only with this repository and the tag as its source, checked as well.
+func releaseSigners(tag string) []string {
+	return []string{
+		"https://github.com/defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main",
+		"https://github.com/" + releaseRepo + "/.github/workflows/release.yml@refs/tags/" + tag,
+	}
+}
+
+// verifyRelease checks the GitHub provenance and the Sigstore bundle of file, both from one of
+// the signers, for this repository at the tag.
+func verifyRelease(ctx context.Context, e env, file, bundle, tag string) error {
+	var errs []error
+	for _, signer := range releaseSigners(tag) {
+		_, err := e.run(ctx, "gh", "attestation", "verify", file, "-R", releaseRepo,
+			"--cert-identity", signer, "--cert-oidc-issuer", releaseIssuer,
+			"--source-ref", "refs/tags/"+tag, "--deny-self-hosted-runners")
+		if err != nil {
+			errs = append(errs, fmt.Errorf("GitHub provenance from %s: %w", signer, err))
+			continue
+		}
+		_, err = e.run(ctx, "cosign", "verify-blob", file, "--bundle", bundle,
+			"--certificate-identity", signer, "--certificate-oidc-issuer", releaseIssuer,
+			"--certificate-github-workflow-repository", releaseRepo,
+			"--certificate-github-workflow-ref", "refs/tags/"+tag)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("Sigstore signature from %s: %w", signer, err))
+			continue
+		}
+		return nil
+	}
+	return errors.Join(errs...)
+}
 
 var releaseTagRE = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$`)
 
@@ -90,16 +125,8 @@ func cmdUpdate(e env, args []string) int {
 		}
 		return e.fail(fmt.Errorf("downloaded binary checksum is %s, want %s", got, want))
 	}
-	_, err = e.run(ctx, "gh", "attestation", "verify", binary, "-R", releaseRepo,
-		"--signer-workflow", releaseWorkflow, "--source-ref", "refs/tags/"+selected, "--deny-self-hosted-runners")
-	if err != nil {
-		return e.fail(hint.Wrap(err, "GitHub build provenance could not be verified; nothing was installed"))
-	}
-	identity := "https://github.com/" + releaseWorkflow + "@refs/tags/" + selected
-	_, err = e.run(ctx, "cosign", "verify-blob", binary, "--bundle", filepath.Join(dir, bundle),
-		"--certificate-identity", identity, "--certificate-oidc-issuer", releaseIssuer)
-	if err != nil {
-		return e.fail(hint.Wrap(err, "install cosign and verify its availability in PATH; nothing was installed"))
+	if err := verifyRelease(ctx, e, binary, filepath.Join(dir, bundle), selected); err != nil {
+		return e.fail(hint.Wrap(err, "the release could not be verified, so nothing was installed; gh and cosign must be in PATH"))
 	}
 	if err := e.checkBin(e.bin); err != nil {
 		return e.fail(err)
