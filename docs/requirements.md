@@ -10,9 +10,15 @@ no rootless mode.
 - KVM
 - `ssh-keygen` (openssh-clients; Debian: openssh-client), which vmspawn runs at every start
 - podman, to pull images and run `bootc install`; its `pull` must have `--policy` (6.1 is what is tested)
+- For a VM with `display = "vnc"`, QEMU's graphics card, which Fedora packages
+  apart from QEMU: `qemu-device-display-virtio-vga`, or
+  `qemu-device-display-virtio-gpu-pci` on aarch64. The RPM recommends it, so
+  `dnf` installs it unless weak dependencies are off. Without it such a VM does
+  not start
 
 `spawnah check` reports each of these as ok or failed, and the two that only
-some VMs need (Secure Boot firmware and `swtpm`) as ok or missing. Where
+some VMs need (Secure Boot firmware and `swtpm`) as ok or missing. It does not
+look for the graphics card. Where
 firewalld runs, it also says which zone each `nat` or `routed` network's
 bridge is in, and warns of one in none, whose guests firewalld cuts off.
 
