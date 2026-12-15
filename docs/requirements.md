@@ -16,9 +16,9 @@ no rootless mode.
   `dnf` installs it unless weak dependencies are off. Without it such a VM does
   not start
 
-`spawnah check` reports each of these as ok or failed, and the two that only
-some VMs need (Secure Boot firmware and `swtpm`) as ok or missing. It does not
-look for the graphics card. Where
+`spawnah check` reports each of these but the graphics card as ok or failed,
+and the two others that only some VMs need (Secure Boot firmware and `swtpm`)
+as ok or missing. Where
 firewalld runs, it also says which zone each `nat` or `routed` network's
 bridge is in, and warns of one in none, whose guests firewalld cuts off.
 
