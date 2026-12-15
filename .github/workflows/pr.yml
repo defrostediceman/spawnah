@@ -20,14 +20,10 @@ jobs:
       - uses: defrostediceman/actions/checkout@main
         with:
           fetch-depth: 0
-      - uses: defrostediceman/actions/setup-just@main
-      - uses: defrostediceman/actions/setup-podman@main
-      - env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          if [[ -z "$BASE_SHA" ]]; then HEAD_SHA=$GITHUB_SHA BASE_SHA=$(git merge-base origin/main "$GITHUB_SHA"); fi
-          just commitlint "$BASE_SHA" "$HEAD_SHA"
+      - uses: defrostediceman/actions/lint@main
+        with:
+          from: ${{ github.event.pull_request.base.sha }}
+          to: ${{ github.event.pull_request.head.sha }}
 
   ci:
     name: just ci
