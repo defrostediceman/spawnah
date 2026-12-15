@@ -63,6 +63,7 @@ name no host path and run no command of the client's on the host. Refused:
 - credentials, credential commands, secrets and files;
 - host bridges, `bridge` or a card's;
 - `disk_from`, `uki` and `secure_boot_vars`;
+- `smbios`;
 - an SSH key given as a file, not written out;
 - an image that is not a registry's, named in full, such as
   `oci-archive:` or `localhost/`, or not in the policy's `images`;

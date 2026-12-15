@@ -32,6 +32,7 @@ other key:
 | `vm.NAME.log_console` | `false` | Keep what the VM prints on its console in the host's journal. See [the console](vms.md#console--exec) |
 | `vm.NAME.tpm` | `false` | A virtual TPM whose state is kept with the disk |
 | `vm.NAME.display` | none | `vnc`: a graphics card whose screen QEMU serves as VNC, on a socket only root may open. Changing it restarts the VM. See [the display](vms.md#display) |
+| `vm.NAME.smbios` | QEMU's | What the machine says it is: a table of `manufacturer`, `product`, `version`, `serial`, `sku` and `family`. Changing it restarts the VM. See [the machine's identity](vms.md#machine-identity) |
 | `vm.NAME.firmware` | `uefi` | `uefi` or `bios`. A BIOS has no Secure Boot. Changing it restarts the VM on the disk it has, so the image must boot either way: a stock fedora-bootc disk does |
 | `vm.NAME.secure_boot` | `false` | Boot with Secure Boot enforced, using the firmware's vendor keys |
 | `vm.NAME.secure_boot_vars` | none | A file of firmware variables holding your own Secure Boot keys, in place of the vendor's. See [Secure Boot](vms.md#secure-boot) |

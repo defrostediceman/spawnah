@@ -124,6 +124,7 @@ func TestAPIPlan(t *testing.T) {
 
 	for _, c := range []struct{ spec, id, says string }{
 		{`{"vm": {"r1": {"disk_from": "/etc/shadow"}}}`, "vm.r1", "vm.r1.disk_from: not allowed"},
+		{`{"vm": {"r1": {"image": "quay.io/a/b:1", "smbios": {"serial": "x"}}}}`, "vm.r1", "vm.r1.smbios: not allowed"},
 		{`{"vm": {"r1": {"image": "x", "cards": [{"bridge": "br0"}]}}}`, "vm.r1", "vm.r1.cards[0].bridge: not allowed"},
 		{`{"vm": {"r1": {"image": "quay.io/a/b:1", "inject": {"credentials": {"a": "/etc/shadow"}}}}}`, "vm.r1", "inject.credentials: not allowed"},
 		{`{"vm": {"r1": {"image": "oci-archive:/root/x.tar"}}}`, "vm.r1", "not an image in a registry"},

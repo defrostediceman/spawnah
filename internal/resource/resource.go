@@ -139,9 +139,11 @@ type VM struct {
 	// Console is "serial" for a VM whose console is its first serial port.
 	Console string `json:"console,omitempty"`
 	// Display is "vnc" for a VM whose screen is served over VNC.
-	Display     string   `json:"display,omitempty"`
-	Hostname    string   `json:"hostname,omitempty"`
-	RootSSHKeys []string `json:"root_ssh_keys,omitempty"`
+	Display string `json:"display,omitempty"`
+	// SMBIOS is nil for a VM that keeps QEMU's, so that it keeps its hash.
+	SMBIOS      *config.SMBIOS `json:"smbios,omitempty"`
+	Hostname    string         `json:"hostname,omitempty"`
+	RootSSHKeys []string       `json:"root_ssh_keys,omitempty"`
 	// ConsoleAutologin is omitted when off so that VMs made before the
 	// setting existed keep their hash.
 	ConsoleAutologin bool `json:"console_autologin,omitempty"`
@@ -385,6 +387,9 @@ func FromConfig(c *config.Config) []Resource {
 			CredentialCommands: v.Inject.CredentialCommands,
 			CredentialEnv:      v.Inject.CredentialEnv,
 			Secrets:            v.Inject.Secrets,
+		}
+		if v.SMBIOS != (config.SMBIOS{}) {
+			spec.SMBIOS = &v.SMBIOS
 		}
 		if len(v.Inject.Files) > 0 {
 			spec.Files = v.Inject.Files
