@@ -28,9 +28,10 @@ const (
 )
 
 // releaseSigners are the workflows a release of tag may be signed by, as the certificate names
-// them: the shared one only as called at @main, as every repository calls it. Releases are built by this repository's release.yml, and later by the shared release
-// workflow of defrostediceman/actions, which signs every repository's releases: so a signature
-// counts only with this repository and the tag as its source, checked as well.
+// them: the shared release workflow of defrostediceman/actions, only as called at @main, or for
+// v0.9.1 and before this repository's own release.yml. The shared one signs every repository's
+// releases: so a signature counts only with this repository and the tag as its source, checked
+// as well.
 func releaseSigners(tag string) []string {
 	return []string{
 		"https://github.com/defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main",

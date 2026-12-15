@@ -1,0 +1,26 @@
+name: Release
+
+# Started by Tag on the tag it makes, or by a tag pushed by hand, such as a
+# prerelease. The shared workflow signs, so spawnah update & install-release
+# look for its name, & main's: see releaseSigners in cmd/spawnah/update.go.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  release:
+    name: Release
+    if: github.ref_type == 'tag'
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+    uses: defrostediceman/actions/.github/workflows/release.yaml@main
+    with:
+      check: ci test-e2e
+      assets: release-assets
+    secrets:
+      RPM_SIGNING_KEY: ${{ secrets.RPM_SIGNING_KEY }}

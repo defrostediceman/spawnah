@@ -27,5 +27,3 @@ jobs:
         with:
           fetch-depth: 0
       - uses: defrostediceman/actions/release-tag@main
-        with:
-          workflow: release.yml
