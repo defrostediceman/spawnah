@@ -57,7 +57,7 @@ jobs:
       - run: just runner-podman
       - run: just release-assets "$TAG" "$RUNNER_TEMP/release"
       # The RPMs signed with the shared post-quantum key, before the sums & Sigstore signatures.
-      - uses: defrostediceman/actions/rpm-sign@f0d1df3b93e9d55144c783c064bdce5c96ad2612 # main
+      - uses: defrostediceman/actions/rpm-sign@main
         with:
           dir: ${{ runner.temp }}/release
           key: ${{ secrets.RPM_SIGNING_KEY }}
