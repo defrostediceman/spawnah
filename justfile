@@ -246,8 +246,8 @@ rpm dir=dist:
     rm -f "$dir"/spawnah-*.rpm
     for arch in amd64 arm64; do
         case $arch in
-            amd64) rpmarch=x86_64 firmware=edk2-ovmf recommends="swtpm-tools, seabios-bin" ;;
-            arm64) rpmarch=aarch64 firmware=edk2-aarch64 recommends="swtpm-tools" ;;
+            amd64) rpmarch=x86_64 firmware=edk2-ovmf recommends="swtpm-tools, seabios-bin, qemu-device-display-virtio-vga" ;;
+            arm64) rpmarch=aarch64 firmware=edk2-aarch64 recommends="swtpm-tools, qemu-device-display-virtio-gpu-pci" ;;
         esac
         conf="$dir/.nfpm-$arch.yaml"
         sed -e "s|@ARCH@|$arch|" -e "s|@VERSION@|$v|" -e "s|@BIN@|$dir/spawnah-linux-$arch|" \
