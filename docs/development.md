@@ -12,9 +12,9 @@ just --list
 ```
 
 Dependabot opens a PR each week for newer Go modules, the Go tools in
-`tools/go.mod`, the images pinned in `tools/Containerfile` (Go itself among
-them) and the outside actions the workflows pin. The shared actions of
-`defrostediceman/actions` are used at `main`, so they need no update here.
+`tools/go.mod`, and the images pinned in `tools/Containerfile` (Go itself among
+them). The workflows use only the shared actions of
+`defrostediceman/actions`, at `main`, so they need no update here.
 
 `just act` runs a workflow under act on this host, as CI would, by default every
 job of `pr.yml` (`just act list` names them): see `defrostediceman/actions`.
@@ -57,8 +57,8 @@ directory that is new or empty. The binaries match a release's; the RPMs do not,
 since a release's are signed and each signature differs.
 
 Each PR builds a release's files and takes them through the shared dry run, which
-signs a copy with keys made for the run and checks it as a release is checked. The
-provenance and the upload do not run, so nothing reaches Sigstore's public log or
+signs a copy with keys made for the run and checks its files, sums and signatures. The
+identity, the provenance and the upload are a release's alone, so nothing reaches Sigstore's public log or
 GitHub's releases. `just release-dry-run` does the same locally.
 
 The completion scripts and the manual page the RPMs install, under
