@@ -68,8 +68,9 @@ It asks for `sudo` only when putting the verified binary in place.
 
 Each release also has RPMs, for `dnf install` or a system extension, in
 `SHA256SUMS` and signed with Cosign as the binaries are, and with
-defrostediceman's post-quantum RPM key (Fedora 45 or later), which `rpm -K` and
-`dnf` check once it is imported:
+defrostediceman's post-quantum RPM key (Fedora 45 or later), which `rpm -K`
+checks once it is imported, as does `dnf install --setopt=localpkg_gpgcheck=1`
+for a downloaded RPM:
 
 ```bash
 sudo rpm --import https://raw.githubusercontent.com/defrostediceman/actions/main/RPM-GPG-KEY-defrostediceman
