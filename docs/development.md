@@ -38,17 +38,26 @@ Both binaries are stamped with that SemVer tag
 and commit SHA. The workflow publishes the binaries, an RPM for each
 (`spawnah-VERSION-1.x86_64.rpm` and `.aarch64.rpm`, VERSION being the tag
 without its `v`), `SHA256SUMS`, a GitHub
-build-provenance attestation, and keyless Sigstore bundles. A tag with a
+build-provenance attestation, and keyless Sigstore bundles. The RPMs are also
+signed with defrostediceman's shared post-quantum RPM key by
+`defrostediceman/actions/rpm-sign`, before the sums and the Sigstore signatures
+are made over them; the key is the `RPM_SIGNING_KEY` secret of the repository's
+`release` environment, which only `v*` tags may use, and the signing fails unless
+it is the private half of the published key. A tag with a
 prerelease part makes a prerelease. Tests run in a job of their own; only the
 job that builds may sign, and it hands the files to the one that publishes as
 the image `ghcr.io/defrostediceman/spawnah-release:TAG`. `just release-assets TAG DIR` builds the
-same files locally, into a directory that is new or empty.
+binaries and unsigned RPMs locally, into a directory that is new or empty, and
+`just release-sums DIR` writes their `SHA256SUMS`. The binaries match a release's;
+the RPMs do not, since a release's are signed and each signature differs.
 
-Each PR runs `just release-dry-run`: the release's own recipes build, sign,
-pack and unpack the files, and `just release-files` checks the result holds
-exactly the files a release publishes. It signs with a throwaway key, offline
+Each PR runs `just release-assets`, signs the RPMs with a key made for the run
+through `rpm-sign`, then `just release-dry-run DIR`: the release's own recipes
+sum, sign, pack and unpack the files, and `just release-files` checks the result
+holds exactly the files a release publishes. It signs with a throwaway key, offline
 once it has fetched Sigstore's trust root, and the provenance is a placeholder; the GHCR hand-off and the upload do not
 run, so nothing reaches Sigstore's public log, GHCR or GitHub's releases.
+`just release-dry-run` with no directory builds its own, with unsigned RPMs.
 
 The completion scripts and the manual page the RPMs install, under
 `packaging/`, are made from the commands' table in
