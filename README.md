@@ -67,8 +67,17 @@ just install-release v0.1.0 /var/opt/spawnah/bin
 It asks for `sudo` only when putting the verified binary in place.
 
 Each release also has RPMs, for `dnf install` or a system extension, in
-`SHA256SUMS` and signed with Cosign as the binaries are (not with a GPG key,
-so `rpm -K` cannot check them). They hold `/usr/bin/spawnah`, a
+`SHA256SUMS` and signed with Cosign as the binaries are, and with
+defrostediceman's post-quantum RPM key (Fedora 45 or later), which `rpm -K` and
+`dnf` check once it is imported:
+
+```bash
+sudo rpm --import https://raw.githubusercontent.com/defrostediceman/actions/main/RPM-GPG-KEY-defrostediceman
+rpm -q gpg-pubkey --qf '%{version} %{summary}\n' | grep defrostediceman
+# e3319381aa1f348d60172dd3b390925606d84e2cd2b8793b439f6918ef6ebb26 defrostediceman package signing public key
+```
+
+They hold `/usr/bin/spawnah`, a
 `tmpfiles.d` file for spawnah's directories, firewalld's `spawnah` zone,
 completion for bash, zsh and fish, and the manual page, all under `/usr`,
 and run nothing at install beyond `systemd-tmpfiles`. Elsewhere,

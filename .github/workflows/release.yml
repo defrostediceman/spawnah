@@ -41,7 +41,9 @@ jobs:
     name: Build & sign
     needs: check
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
+    # Holds RPM_SIGNING_KEY, and only v* tags may use it.
+    environment: release
     permissions:
       attestations: write
       contents: read
@@ -54,6 +56,12 @@ jobs:
       - uses: defrostediceman/actions/setup-just@20ec79442ed24b2cc11a0568f344b99fe631a7a1 # main
       - run: just runner-podman
       - run: just release-assets "$TAG" "$RUNNER_TEMP/release"
+      # The RPMs signed with the shared post-quantum key, before the sums & Sigstore signatures.
+      - uses: defrostediceman/actions/rpm-sign@main
+        with:
+          dir: ${{ runner.temp }}/release
+          key: ${{ secrets.RPM_SIGNING_KEY }}
+      - run: just release-sums "$RUNNER_TEMP/release"
       # GitHub's attestation store, which gh attestation verify and spawnah update read.
       - id: attest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
