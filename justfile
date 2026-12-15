@@ -620,12 +620,14 @@ _actions:
     fi
     echo "$d"
 
-# CI under act, with the shared actions: just act [JOB] [WORKFLOW] [EVENT], e.g. just act ci .github/workflows/pr.yml
+# CI under act, with the shared actions: just act [JOB] [WORKFLOW] [EVENT], by default every job of
+# pr.yml. e2e uses sudo on this host, as just test-e2e does.
 [group('ci')]
 [positional-arguments]
 act *args:
     #!/usr/bin/env bash
     set -euo pipefail
+    (( $# >= 2 )) || set -- "${1:-all}" .github/workflows/pr.yml
     d=$({{ just_executable() }} --justfile {{ justfile() }} _actions)
     # the shared actions at the same commit as the recipe
     ACTIONS=${ACTIONS:-$d} exec {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . act "$@"

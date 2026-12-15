@@ -13,7 +13,11 @@ just --list
 
 Dependabot opens a PR each week for newer Go modules, the Go tools in
 `tools/go.mod`, the images pinned in `tools/Containerfile` (Go itself among
-them) and the actions the workflows use.
+them) and the outside actions the workflows pin. The shared actions of
+`defrostediceman/actions` are used at `main`, so they need no update here.
+
+`just act` runs a workflow under act on this host, as CI would, by default every
+job of `pr.yml` (`just act list` names them): see `defrostediceman/actions`.
 
 Releases are made by the workflows, with nothing to merge, approve or tag by
 hand. On each push to `main`, the Tag workflow picks the next version from the
