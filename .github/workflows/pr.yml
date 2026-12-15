@@ -58,7 +58,7 @@ jobs:
       - uses: defrostediceman/actions/setup-just@20ec79442ed24b2cc11a0568f344b99fe631a7a1 # main
       - run: just runner-podman
       - run: just release-assets v0.0.0-dryrun "$RUNNER_TEMP/assets"
-      - uses: defrostediceman/actions/rpm-sign@main
+      - uses: defrostediceman/actions/rpm-sign@f0d1df3b93e9d55144c783c064bdce5c96ad2612 # main
         with:
           dir: ${{ runner.temp }}/assets
           test: true
