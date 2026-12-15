@@ -1,8 +1,8 @@
 name: Tag
 
-# Tags main when the conventional commits since the last release call for one
-# (just release-next), and starts Release on that tag: a tag this workflow's
-# token pushes starts no workflow by itself.
+# Tags main when the conventional commits since the last release call for one,
+# and starts Release on that tag: a tag this workflow's token makes starts no
+# workflow by itself.
 on:
   push:
     branches: [main]
@@ -26,7 +26,6 @@ jobs:
       - uses: defrostediceman/actions/checkout@main
         with:
           fetch-depth: 0
-      - uses: defrostediceman/actions/setup-just@main
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: just release-main
+      - uses: defrostediceman/actions/release-tag@main
+        with:
+          workflow: release.yml

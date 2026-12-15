@@ -27,10 +27,8 @@ jobs:
       - uses: defrostediceman/actions/checkout@main
         with:
           fetch-depth: 0
+      - uses: defrostediceman/actions/verify-tag@main
       - uses: defrostediceman/actions/setup-just@main
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: just release-verify-tag "$TAG"
       - uses: defrostediceman/actions/setup-podman@main
       - run: just release-commitlint "$GITHUB_SHA"
       - run: just ci
