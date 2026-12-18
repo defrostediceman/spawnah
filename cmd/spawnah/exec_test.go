@@ -155,6 +155,16 @@ func TestExecWithoutSpec(t *testing.T) {
 	}
 	f.writeSpec("project = \"ci\"\n[vm.runner1]\nimage = \"x\"\n")
 	f.install()
+	// Not spawnah's names: a-b's c would be the machine of a's b-c. And a
+	// network's unit, broken, is none of exec's business.
+	for file, unit := range map[string]string{
+		"spawnah-a-b-vm-c.service":    "[Service]\nExecStart=/bin/true\n\n[X-Spawnah]\nProject=a-b\nKind=vm\nName=c\nHash=x\nSpec={}\n",
+		"spawnah-other-net-x.service": "[Service]\nExecStart=/bin/true\n",
+	} {
+		if err := os.WriteFile(filepath.Join(f.env.unitDir, file), []byte(unit), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	t.Chdir(t.TempDir()) // no spawnah.toml here
 	var shown []string
 	f.env.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
@@ -182,7 +192,7 @@ func TestExecWithoutSpec(t *testing.T) {
 		!strings.Contains(out, `"vm.runner1" is installed more than once`) || !strings.Contains(out, "ci/vm.runner1, lab/vm.runner1") {
 		t.Errorf("ambiguous: code %d, %q\n%s", code, got, out)
 	}
-	for _, arg := range []string{"nope", "lab/vm.web", "ci/web", "network.x", "vm.lab/runner1"} {
+	for _, arg := range []string{"nope", "lab/vm.web", "ci/web", "network.x", "vm.lab/runner1", "a-b/c", "vm.c"} {
 		if code, out, got := exec(arg); code != exitError || len(got) != 0 || !strings.Contains(out, "is installed") {
 			t.Errorf("exec %s: code %d, %q\n%s", arg, code, got, out)
 		}
@@ -205,15 +215,18 @@ func TestExecPsNames(t *testing.T) {
 		}
 		return nil, errors.New("not running")
 	}
-	for arg, machine := range map[string]string{"vm.runner1": "lab-runner1", "runner1": "lab-runner1", "container.web": "lab-web"} {
+	for arg, machine := range map[string]string{"vm.runner1": "lab-runner1", "runner1": "lab-runner1", "container.web": "lab-web",
+		"lab/vm.runner1": "lab-runner1", "lab/web": "lab-web"} {
 		f.out.Reset()
 		shown = nil
 		if code := run(f.env, []string{"exec", "-f", f.specPath, arg, "true"}); code != exitError || len(shown) == 0 || shown[0] != machine {
 			t.Errorf("exec %s: code %d, machinectl show %q\n%s", arg, code, shown, f.out.String())
 		}
 	}
-	f.out.Reset()
-	if code := run(f.env, []string{"exec", "-f", f.specPath, "container.runner1"}); code != exitError || !strings.Contains(f.out.String(), "no VM or container") {
-		t.Errorf("container.runner1: code %d\n%s", code, f.out.String())
+	for _, arg := range []string{"container.runner1", "ci/vm.runner1"} {
+		f.out.Reset()
+		if code := run(f.env, []string{"exec", "-f", f.specPath, arg}); code != exitError || !strings.Contains(f.out.String(), "no VM or container") {
+			t.Errorf("%s: code %d\n%s", arg, code, f.out.String())
+		}
 	}
 }
