@@ -187,8 +187,9 @@ func DestroyAll(existing []host.Existing) []Action {
 var symbols = map[Op]string{Create: "+", Update: "~", Replace: "-/+", Delete: "-", Start: ">", Refresh: "^"}
 
 // derived are spec fields worked out from others; a change in one is never
-// the reason to show.
-var derived = map[string]bool{"bridge": true, "gateway": true, "machine": true}
+// the reason to show. containers is a network's that is no longer set: a unit
+// with it is the same network, so its going is no change either.
+var derived = map[string]bool{"bridge": true, "gateway": true, "machine": true, "containers": true}
 
 func changes(desired, existing string) []string {
 	var want, have map[string]any

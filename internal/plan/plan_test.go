@@ -50,6 +50,16 @@ func TestDiffSameAs(t *testing.T) {
 	if got := summarise(Diff([]resource.Resource{d}, []host.Existing{have(net("lan", "other"))})); got != "~network.lan" {
 		t.Errorf("got %q, want ~network.lan", got)
 	}
+	// A real change to a network written with containers on record names only
+	// what changed.
+	d.Network = &resource.Network{Mode: "nat", IsolateGuests: true}
+	e := have(net("lan", "other"))
+	old := *d.Network
+	old.IsolateGuests, old.Containers = false, true
+	e.Spec = (resource.Resource{Kind: resource.KindNetwork, Network: &old}).SpecJSON()
+	if got := Diff([]resource.Resource{d}, []host.Existing{e}); len(got) != 1 || strings.Join(got[0].Changes, ",") != "isolate_guests" {
+		t.Errorf("changes = %v, want only isolate_guests", got)
+	}
 }
 
 func TestDiffOpsAndOrder(t *testing.T) {
