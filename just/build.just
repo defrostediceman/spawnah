@@ -229,7 +229,9 @@ sysext-merge-test dir=dist:
     sudo systemd-sysext refresh
     systemd-sysext status
     /usr/bin/spawnah version
-    /usr/bin/spawnah config -f examples/lab.toml >/dev/null
+    spec=$(mktemp --suffix=.toml)
+    printf '%s\n' 'project = "lab"' '[vm_template.t]' 'image = "quay.io/example/x:1"' '[vm.a]' 'template = "t"' > "$spec"
+    /usr/bin/spawnah config -f "$spec" | grep -qx '  \[vm.a\]' || { echo "sysext-merge-test: spawnah config did not fill the template in" >&2; exit 1; }
     for f in /usr/lib/tmpfiles.d/spawnah.conf /usr/share/man/man1/spawnah.1 /usr/share/bash-completion/completions/spawnah; do
         test -s "$f" || { echo "sysext-merge-test: $f is not merged" >&2; exit 1; }
     done
