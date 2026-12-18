@@ -117,11 +117,21 @@ sysext-check dir=dist:
             release=$(<"$out/root$id")
             [[ $release == "ID=_any"$'"'"'\n'"'"'"ARCHITECTURE=$arch"$'"'"'\n'"'"'"SYSEXT_SCOPE=system" ]] || fail "${raw[0]}: $id says: $release"
             [[ $(stat -c %u:%g:%a "$out/root/usr/bin/spawnah") == 0:0:755 ]] || fail "${raw[0]}: spawnah has the wrong owner or mode"
-            [[ $(rpm2cpio "${rpm[0]}" | cpio -i --quiet --to-stdout ./usr/bin/spawnah | sha256sum) == "$(sha256sum < "$out/root/usr/bin/spawnah")" ]] \
-                || fail "${raw[0]} does not hold the spawnah of ${rpm[0]}"
-            labels=$(unsquashfs -q -pf /dev/stdout "${raw[0]}" | grep -ac " x security\.selinux=system_u:object_r:")
+            mkdir "$out/rpm"
+            rpm2cpio "${rpm[0]}" > "$out/payload.cpio"
+            (cd "$out/rpm" && cpio -idm --quiet < "$out/payload.cpio")
+            while IFS= read -r f; do
+                [[ $f == "$id" ]] && continue
+                [[ $(sha256sum < "$out/rpm$f") == "$(sha256sum < "$out/root$f")" ]] || fail "${raw[0]}: $f is not the one in ${rpm[0]}"
+            done <<<"$want"
+            # the definitions only: unsquashfs puts every file'"'"'s data after them
+            unsquashfs -q -no-progress -pf "$out/listing.pf" "${raw[0]}"
+            awk '"'"'/^[^ ]+ (x [^ ]+|[A-Z]( .*)?)$/ { print; next } { exit }'"'"' "$out/listing.pf" > "$out/defs"
+            grep -qx "${id#/} x user.extension-release.strict=false" "$out/defs" || fail "${raw[0]}: $id is not marked strict=false, so it merges only as spawnah.raw"
+            labels=$(grep -ac " x security\.selinux=system_u:object_r:[a-z_]*_t:s0$" "$out/defs")
             paths=$(cd "$out/root" && find usr | wc -l)
             (( labels == paths )) || fail "${raw[0]}: $labels SELinux labels for $paths paths"
+            grep -aqx "usr/bin/spawnah x security.selinux=system_u:object_r:bin_t:s0" "$out/defs" || fail "${raw[0]}: /usr/bin/spawnah is not bin_t"
             [[ $arch == "$native" ]] || continue
             "$out/root/usr/bin/spawnah" version
         done
@@ -222,12 +232,15 @@ sysext-merge-test dir=dist:
     case $(uname -m) in x86_64) arch=x86-64 ;; aarch64) arch=arm64 ;; esac
     shopt -s failglob
     raw=("{{ dir }}"/spawnah_*_"$arch".raw)
-    command -v systemd-sysext >/dev/null || { sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq systemd-container; }
+    command -v systemd-sysext >/dev/null || { sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq systemd; }
     [[ ! -e /usr/bin/spawnah ]] || { echo "/usr/bin/spawnah is there already" >&2; exit 1; }
-    sudo install -D -m 0644 "${raw[0]}" "/run/extensions/spawnah.raw"
-    trap 'sudo systemd-sysext unmerge || true; sudo rm -f /run/extensions/spawnah.raw' EXIT
+    # under its release name, as systemd-sysupdate keeps it: merged by its strict=false mark
+    file=/run/extensions/${raw[0]##*/}
+    sudo install -D -m 0644 "${raw[0]}" "$file"
+    trap 'sudo systemd-sysext unmerge || true; sudo rm -f "$file"' EXIT
     sudo systemd-sysext refresh
     systemd-sysext status
+    systemd-sysext list --json=short | grep -q '"name":"spawnah_' || { echo "sysext-merge-test: not merged under its release name" >&2; exit 1; }
     /usr/bin/spawnah version
     spec=$(mktemp --suffix=.toml)
     printf '%s\n' 'project = "lab"' '[vm_template.t]' 'image = "quay.io/example/x:1"' '[vm.a]' 'template = "t"' > "$spec"
