@@ -77,6 +77,10 @@ Commands:
             container: spawnah cp [-f FILE] SRC DEST, one of them NAME:PATH
   config    Print the spec as spawnah reads it, each VM's template filled
             in: spawnah config [-f FILE]
+  export    Print the spec as plain systemd files, to run it without
+            spawnah: networkd's for networks, nspawn's for containers, a
+            vmspawn service for each VM; with -o DIR, write them under DIR:
+            spawnah export [-f FILE] [-o DIR] [NAME...]
   inspect   All spawnah knows of the VMs, containers or networks named, as
             JSON, or each through --format '{{.state}} {{.address}}':
             spawnah inspect [-f FILE] [--format TEMPLATE] NAME...
@@ -248,6 +252,8 @@ func run(e env, args []string) int {
 		return cmdCheck(e)
 	case "config":
 		return cmdConfig(e, args[1:])
+	case "export":
+		return cmdExport(e, args[1:])
 	case "update":
 		return cmdUpdate(e, args[1:])
 	case "images":

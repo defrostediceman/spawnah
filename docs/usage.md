@@ -14,6 +14,7 @@ spawnah logs    -f lab.toml -F web    # what it printed, and goes on printing
 spawnah stats   -f lab.toml           # processor, memory and disk each one uses
 spawnah inspect -f lab.toml web       # all spawnah knows of it, as JSON
 spawnah config  -f lab.toml           # the spec as spawnah reads it, templates filled in
+spawnah export  -f lab.toml           # the spec as plain systemd files, to run without spawnah
 spawnah cp      -f lab.toml FILE web:/etc/   # a file or directory, either way
 spawnah stop    -f lab.toml web       # also start and restart
 spawnah down    -f lab.toml           # stop everything, keep disks
@@ -29,8 +30,8 @@ Installed otherwise, load a shell's from `spawnah completion`, as
 `source <(spawnah completion bash)` in `~/.bashrc`.
 
 `plan` exits 0 when the host matches the spec, 2 when it does not and 1 on
-error. Everything but `plan`, `status`, `logs`, `stats`, `inspect`, `check` and `ps`
-without a name needs root. `up` and
+error. Everything but `plan`, `status`, `logs`, `stats`, `inspect`, `config`, `export`, `check` and `ps`
+without a name needs root. `export` is described in [Export](export.md). `up` and
 `destroy` ask before anything that loses data (replacing or deleting a VM's
 disk) unless given `-y`, and change nothing if the question goes unanswered.
 Asked or not, they say how many VMs lose their disks and which.

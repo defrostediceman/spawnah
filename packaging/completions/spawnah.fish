@@ -13,6 +13,7 @@ complete -c spawnah -n __fish_use_subcommand -a ps -d 'installed VMs and contain
 complete -c spawnah -n __fish_use_subcommand -a top -d 'the processes running in a VM or container'
 complete -c spawnah -n __fish_use_subcommand -a cp -d 'copy between the host and a running container'
 complete -c spawnah -n __fish_use_subcommand -a config -d 'the spec as spawnah reads it, templates filled in'
+complete -c spawnah -n __fish_use_subcommand -a export -d 'the spec as plain systemd files, to run without spawnah'
 complete -c spawnah -n __fish_use_subcommand -a inspect -d 'all spawnah knows of what is named, as JSON'
 complete -c spawnah -n __fish_use_subcommand -a stats -d 'processor, memory and disk use'
 complete -c spawnah -n __fish_use_subcommand -a exec -d 'run a command, or a shell, in a VM or container'
@@ -78,6 +79,10 @@ complete -c spawnah -n '__fish_seen_subcommand_from cp' -s f -r -F -d 'spec file
 complete -c spawnah -n '__fish_seen_subcommand_from cp' -s v -d 'show the output of a command that failed'
 complete -c spawnah -n '__fish_seen_subcommand_from cp' -F
 complete -c spawnah -n '__fish_seen_subcommand_from config' -s f -r -F -d 'spec file'
+complete -c spawnah -n '__fish_seen_subcommand_from export' -s f -r -F -d 'spec file'
+complete -c spawnah -n '__fish_seen_subcommand_from export' -s l -x -d 'only the VMs with this label'
+complete -c spawnah -n '__fish_seen_subcommand_from export' -s e -x -d 'only the VMs of this environment'
+complete -c spawnah -n '__fish_seen_subcommand_from export' -s o -x -d 'write the files under this directory'
 complete -c spawnah -n '__fish_seen_subcommand_from inspect' -s f -r -F -d 'spec file'
 complete -c spawnah -n '__fish_seen_subcommand_from inspect' -s v -d 'show the output of a command that failed'
 complete -c spawnah -n '__fish_seen_subcommand_from inspect' -l format -x -d 'print each through this Go template'

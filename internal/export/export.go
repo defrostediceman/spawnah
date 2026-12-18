@@ -1,0 +1,691 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
+// Package export renders a spec's resources as plain systemd configuration:
+// systemd-networkd files for its networks, nspawn's own settings files for
+// its containers and a service running systemd-vmspawn for each VM, so that
+// they can be run without spawnah.
+package export
+
+import (
+	"fmt"
+	"net/netip"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/defrostediceman/spawnah/internal/config"
+	"github.com/defrostediceman/spawnah/internal/resource"
+	"github.com/defrostediceman/spawnah/internal/unit"
+)
+
+// Where each kind of file goes on a host.
+const (
+	NetworkDir = "/etc/systemd/network"
+	NspawnDir  = "/etc/systemd/nspawn"
+	UnitDir    = "/etc/systemd/system"
+	// MachinesDir is where nspawn looks for a container's root.
+	MachinesDir = "/var/lib/machines"
+	// VMDir holds each VM's disk and state, a directory per machine.
+	VMDir = "/var/lib/vmspawn"
+)
+
+// File is one file to put on a host, at Path.
+type File struct {
+	Path    string
+	Content string
+}
+
+// VMUnit is the service an exported VM runs under.
+func VMUnit(machine string) string { return "vmspawn-" + machine + ".service" }
+
+// ContainerUnit is the service nspawn runs a container under, from its
+// .nspawn file.
+func ContainerUnit(machine string) string { return "systemd-nspawn@" + machine + ".service" }
+
+// Render returns the files for the resources pick picks out, and the
+// networks they are on, with a warning for each setting that does not carry
+// over. all is every resource of the spec: addresses are reserved on a
+// network for every guest of the spec, picked or not.
+func Render(all []resource.Resource, pick func(resource.Resource) bool) ([]File, []string) {
+	x := exporter{nets: map[string]*resource.Network{}, kinds: map[string]resource.Resource{}}
+	used := map[string]bool{}
+	for _, r := range all {
+		switch r.Kind {
+		case resource.KindNetwork:
+			x.nets[r.Name] = r.Network
+		default:
+			x.kinds[r.Name] = r
+			if pick(r) {
+				for _, n := range guestNetworks(r) {
+					used[n] = true
+				}
+			}
+		}
+	}
+	for _, r := range all {
+		switch {
+		case r.Kind == resource.KindNetwork && (used[r.Name] || pick(r)):
+			x.network(r, all)
+		case r.Kind == resource.KindVM && pick(r):
+			x.vm(r)
+		case r.Kind == resource.KindContainer && pick(r):
+			x.container(r)
+		}
+	}
+	return x.files, x.warnings
+}
+
+type exporter struct {
+	nets     map[string]*resource.Network
+	kinds    map[string]resource.Resource
+	files    []File
+	warnings []string
+}
+
+func (x *exporter) add(path, content string) {
+	x.files = append(x.files, File{Path: path, Content: content})
+}
+
+func (x *exporter) warn(r resource.Resource, setting, format string, args ...any) {
+	x.warnings = append(x.warnings, fmt.Sprintf("%s: %s: %s", r.ID(), setting, fmt.Sprintf(format, args...)))
+}
+
+func header(r resource.Resource) string {
+	kind := map[resource.Kind]string{resource.KindNetwork: "network", resource.KindVM: "vm", resource.KindContainer: "container"}[r.Kind]
+	return fmt.Sprintf("# Exported by spawnah from %s %s of project %s.\n", kind, r.Name, r.Project)
+}
+
+func guestNetworks(r resource.Resource) []string {
+	var out []string
+	if v := r.VM; v != nil {
+		if v.Network != "" {
+			out = append(out, v.Network)
+		}
+		for _, n := range v.NICs {
+			if n.Network != "" {
+				out = append(out, n.Network)
+			}
+		}
+	}
+	if ct := r.Container; ct != nil {
+		for _, n := range ct.NICs {
+			out = append(out, n.Network)
+		}
+	}
+	return out
+}
+
+// lease is an address reserved for a card on a network.
+type lease struct{ mac, ip string }
+
+func leases(all []resource.Resource, network string) []lease {
+	var out []lease
+	for _, r := range all {
+		if v := r.VM; v != nil {
+			if v.Network == network && v.IP != "" {
+				out = append(out, lease{v.MAC, v.IP})
+			}
+			for _, n := range v.NICs {
+				if n.Network == network && n.IP != "" {
+					out = append(out, lease{n.MAC, n.IP})
+				}
+			}
+		}
+		if ct := r.Container; ct != nil && len(ct.NICs) > 0 && ct.NICs[0].Network == network && ct.IP != "" {
+			out = append(out, lease{ct.NICs[0].MAC, ct.IP})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ip < out[j].ip })
+	return out
+}
+
+func (x *exporter) network(r resource.Resource, all []resource.Resource) {
+	n := r.Network
+	x.add(filepath.Join(NetworkDir, n.Bridge+".netdev"), header(r)+fmt.Sprintf(`[NetDev]
+Name=%s
+Kind=bridge
+`, n.Bridge))
+
+	var b strings.Builder
+	b.WriteString(header(r))
+	fmt.Fprintf(&b, "[Match]\nName=%s\n\n[Link]\nRequiredForOnline=no\n\n[Network]\n", n.Bridge)
+	if n.Mode != config.ModeSwitch {
+		fmt.Fprintf(&b, "Address=%s\n", netip.PrefixFrom(n.Gateway, n.Subnet.Bits()))
+	}
+	// spawnah's networks are IPv4 only.
+	b.WriteString("ConfigureWithoutCarrier=yes\nLinkLocalAddressing=no\nIPv6AcceptRA=no\n")
+	if n.Mode == config.ModeSwitch {
+		x.add(filepath.Join(NetworkDir, n.Bridge+".network"), b.String())
+		return
+	}
+	b.WriteString("DHCPServer=yes\n")
+	switch n.Mode {
+	case config.ModeNAT:
+		b.WriteString("IPMasquerade=ipv4\n")
+	case config.ModeRouted:
+		b.WriteString("IPv4Forwarding=yes\n")
+	}
+	// A router and DNS servers only where there is a way out, and the
+	// network gives the default route.
+	out := n.Mode != config.ModeIsolated && !n.NoDefaultRoute
+	fmt.Fprintf(&b, "\n[DHCPServer]\nEmitRouter=%s\nEmitDNS=%s\n", yesNo(out), yesNo(out))
+	for _, l := range leases(all, r.Name) {
+		fmt.Fprintf(&b, "\n[DHCPServerStaticLease]\nMACAddress=%s\nAddress=%s\n", l.mac, l.ip)
+	}
+	x.add(filepath.Join(NetworkDir, n.Bridge+".network"), b.String())
+
+	x.warn(r, "mode", "guests are not held to their own MAC and addresses: spawnah's guard has no networkd equivalent")
+	if n.Mode == config.ModeIsolated {
+		x.warn(r, "mode", "guests can reach the host: networkd has no firewall to keep them from it, only no forwarding to the outside")
+	}
+	if n.IsolateGuests && n.Mode != config.ModeIsolated {
+		x.warn(r, "isolate_guests", "ports are isolated on the bridge, but guests can still reach each other by way of the host")
+	}
+}
+
+func yesNo(b bool) string {
+	if b {
+		return "yes"
+	}
+	return "no"
+}
+
+// portNetwork is the .network file that has networkd put a VM's tap, or a
+// container's veth, on its bridge. Named to come before systemd's own files
+// for vt-* and vb-* links.
+func (x *exporter) portNetwork(r resource.Resource, name, kind, bridge string, isolated bool) {
+	var b strings.Builder
+	b.WriteString(header(r))
+	fmt.Fprintf(&b, "[Match]\nName=%s\nKind=%s\n\n[Link]\nRequiredForOnline=no\n\n[Network]\n", name, kind)
+	if bridge != "" {
+		fmt.Fprintf(&b, "Bridge=%s\n", bridge)
+	} else {
+		// nspawn puts it on the bridge.
+		b.WriteString("KeepMaster=yes\n")
+	}
+	b.WriteString("LinkLocalAddressing=no\nIPv6AcceptRA=no\n")
+	if isolated {
+		b.WriteString("\n[Bridge]\nIsolated=yes\n")
+	}
+	x.add(filepath.Join(NetworkDir, "10-"+name+".network"), b.String())
+}
+
+func (x *exporter) isolated(network string) bool {
+	n := x.nets[network]
+	return n != nil && n.IsolateGuests
+}
+
+// deps are the Wants= and After= of a guest's units on those it depends on.
+func (x *exporter) deps(names []string) string {
+	var b strings.Builder
+	for _, name := range names {
+		d, ok := x.kinds[name]
+		if !ok {
+			continue
+		}
+		u := VMUnit(resource.MachineName(d.Project, d.Name))
+		if d.Kind == resource.KindContainer {
+			u = ContainerUnit(resource.MachineName(d.Project, d.Name))
+		}
+		fmt.Fprintf(&b, "Wants=%s\nAfter=%s\n", u, u)
+	}
+	return b.String()
+}
+
+// Placeholders for what systemd fills in, which QuoteArgs would escape.
+const (
+	credsDir = "\x00d\x00"
+	instance = "\x00i\x00"
+)
+
+func execLine(args ...string) string {
+	return strings.NewReplacer(credsDir, "%d", instance, "%i").Replace(unit.QuoteArgs(args...))
+}
+
+// credential is a --set-credential value: vmspawn reads C escapes in it.
+func credential(s string) string {
+	return strings.NewReplacer(`\`, `\\`, "\n", `\n`).Replace(s)
+}
+
+func (x *exporter) vm(r resource.Resource) {
+	v := r.VM
+	dir := filepath.Join(VMDir, v.Machine)
+	name := VMUnit(v.Machine)
+
+	args := []string{"/usr/bin/systemd-vmspawn", "--machine=" + v.Machine}
+	if v.UKI != "" {
+		args = append(args, "--linux="+v.UKI, "--directory="+unit.UKIRoot(dir))
+	} else {
+		args = append(args, "--image="+filepath.Join(dir, "disk.raw"))
+	}
+	console := "headless"
+	if v.LogConsole {
+		console = "read-only"
+	}
+	args = append(args, fmt.Sprintf("--cpus=%d", v.CPUs), fmt.Sprintf("--ram=%d", v.Memory), "--console="+console, "--keep-unit")
+	if v.Console == "serial" {
+		args = append(args, "--console-transport=serial")
+	}
+	if v.Ephemeral {
+		args = append(args, "--ephemeral")
+	}
+	if v.Data > 0 {
+		args = append(args, "--bind-volume=fs:"+resource.DataVolume(r.Project, r.Name)+"::read-only=no")
+	}
+	if v.TPM {
+		args = append(args, "--tpm=yes", "--tpm-state="+filepath.Join(dir, "tpm"))
+	} else {
+		args = append(args, "--tpm=no")
+	}
+	switch {
+	case v.Firmware == "bios":
+		args = append(args, "--firmware=bios")
+	case v.SecureBoot && v.SecureBootVars != "":
+		args = append(args, "--secure-boot=yes", "--efi-nvram-template="+v.SecureBootVars,
+			"--efi-nvram-state="+filepath.Join(dir, unit.OwnVars(v.SecureBootVarsSum)))
+	case v.SecureBoot:
+		args = append(args, "--secure-boot=yes", "--firmware-features=enrolled-keys",
+			"--efi-nvram-state="+filepath.Join(dir, "efi-vars-secure-boot"))
+	default:
+		args = append(args, "--secure-boot=no", "--efi-nvram-state="+filepath.Join(dir, "efi-vars"))
+	}
+	// What spawnah writes to files before each start is given as it is.
+	if v.ConsoleAutologin {
+		args = append(args, "--set-credential="+unit.ConsoleCred(v)+":"+credential(unit.ConsoleDropIn))
+	}
+	if v.RebootOnPanic {
+		args = append(args, "--set-credential="+unit.CredSysctl+":"+credential(unit.PanicSysctl))
+	}
+	if len(v.RootSSHKeys) > 0 {
+		args = append(args, "--set-credential="+unit.CredSSHKeys+":"+credential(strings.Join(v.RootSSHKeys, "\n")+"\n"))
+	}
+	if v.Hostname != "" {
+		args = append(args, "--set-credential="+unit.CredHostname+":"+credential(v.Hostname))
+	}
+	var service strings.Builder
+	for _, cred := range sortedNames(v.Credentials) {
+		from := v.Credentials[cred]
+		if resource.Encrypted(from) {
+			fmt.Fprintf(&service, "LoadCredentialEncrypted=%s:%s\n", cred, from)
+			from = credsDir + "/" + cred
+		}
+		args = append(args, "--load-credential="+cred+":"+from)
+	}
+
+	var deps strings.Builder
+	cards := false
+	card := func(tap, network, hostBridge string) {
+		cards = true
+		bridge := hostBridge
+		if network != "" {
+			bridge = x.nets[network].Bridge
+		} else {
+			x.warn(r, "bridge", "networkd puts the tap on %s only if %s is a bridge networkd makes, from a .netdev of its own", hostBridge, hostBridge)
+		}
+		x.portNetwork(r, tap, "tun", bridge, network != "" && x.isolated(network))
+	}
+	if v.Network != "" || v.HostBridge != "" {
+		card(unit.TapName(v.Machine), v.Network, v.HostBridge)
+	}
+	for _, n := range v.NICs {
+		card(n.Tap, n.Network, n.HostBridge)
+	}
+	if cards {
+		// networkd puts the taps QEMU makes on their bridges.
+		deps.WriteString("Wants=systemd-networkd.service\nAfter=systemd-networkd.service\n")
+	}
+	if v.HostBridge != "" || hasHostBridge(v.NICs) {
+		deps.WriteString("Wants=network-online.target\nAfter=network-online.target\n")
+	}
+	deps.WriteString(x.deps(v.DependsOn))
+
+	if v.Display == "vnc" {
+		fmt.Fprintf(&service, "RuntimeDirectory=%s\nRuntimeDirectoryMode=0700\n", strings.TrimSuffix(name, ".service"))
+	}
+	vnc := filepath.Join("/run", strings.TrimSuffix(name, ".service"), "vnc")
+	if extra := unit.QEMUExtra(v, vnc); len(extra) > 0 {
+		fmt.Fprintf(&service, "Environment=\"SYSTEMD_VMSPAWN_QEMU_EXTRA=%s\"\n", strings.Join(extra, " "))
+	}
+	fmt.Fprintf(&service, "ExecStart=%s\nKillMode=mixed\nTimeoutStopSec=120\n", execLine(args...))
+	restart := map[string]string{"": "on-failure", "always": "always", "never": "no"}[v.Restart]
+	if v.Ephemeral {
+		restart = "always"
+	}
+	fmt.Fprintf(&service, "Restart=%s\n", restart)
+	if v.Ephemeral && v.MaxUptime > 0 {
+		fmt.Fprintf(&service, "RuntimeMaxSec=%d\n", v.MaxUptime)
+	}
+	if v.LogConsole {
+		service.WriteString("LogRateLimitIntervalSec=0\n")
+	}
+
+	var b strings.Builder
+	b.WriteString(header(r))
+	if v.UKI != "" {
+		fmt.Fprintf(&b, "# %s must be an empty directory.\n", unit.UKIRoot(dir))
+	} else {
+		fmt.Fprintf(&b, "# The VM's disk must be at %s: spawnah keeps it, and its TPM and firmware\n# variables, in %s.\n",
+			filepath.Join(dir, "disk.raw"), resource.VMDir(r.Project, r.Name))
+	}
+	if v.Data > 0 {
+		fmt.Fprintf(&b, "# Its data disk is %s.\n", resource.DataPath(r.Project, r.Name))
+	}
+	if !v.Manual {
+		fmt.Fprintf(&b, "# Start it at boot with: systemctl enable %s\n", name)
+	}
+	fmt.Fprintf(&b, "[Unit]\nDescription=VM %s\n%s\n[Service]\nType=exec\n%s", v.Machine, deps.String(), service.String())
+	if !v.Manual {
+		b.WriteString("\n[Install]\nWantedBy=multi-user.target\n")
+	}
+	x.add(filepath.Join(UnitDir, name), b.String())
+
+	if len(v.CredentialCommands) > 0 {
+		x.warn(r, "inject.credential_commands", "not carried over: spawnah runs them before each start; load what they make with --load-credential")
+	}
+	if len(v.Files) > 0 {
+		x.warn(r, "inject.files", "not carried over: spawnah writes them into the guest through a tmpfiles.extra credential it makes before each start")
+	}
+	if v.HealthyStatus != "" {
+		x.warn(r, "healthy_status", "not carried over: only spawnah watches for it")
+	}
+	if v.Ephemeral && v.Image != "" {
+		x.warn(r, "ephemeral", "a moved image is not changed over to between runs: that is spawnah refresh's")
+	}
+}
+
+func hasHostBridge(nics []resource.NIC) bool {
+	for _, n := range nics {
+		if n.HostBridge != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// nspawnName is what nspawn calls an interface it makes: prefix and the
+// name, when that fits an interface's 15 characters.
+func nspawnName(prefix, name string) (string, bool) {
+	return prefix + name, len(prefix+name) <= 15
+}
+
+func (x *exporter) container(r resource.Resource) {
+	ct := r.Container
+	root := filepath.Join(MachinesDir, ct.Machine)
+
+	var exec strings.Builder
+	exec.WriteString("[Exec]\nBoot=no\n# nspawn's small init is PID 1 and the program PID 2, so a stop reaches it.\nProcessTwo=yes\nKillSignal=SIGRTMIN+3\nPrivateUsers=pick\n")
+	switch {
+	case !ct.OwnNetwork():
+		exec.WriteString("ResolvConf=copy-host\n")
+	case ct.Isolated:
+		exec.WriteString("ResolvConf=off\n")
+	default:
+		exec.WriteString("ResolvConf=copy-uplink\n")
+	}
+	var unknown []string
+	if ct.User != "" {
+		if user, _, _ := strings.Cut(ct.User, ":"); user != "root" && user != "0" {
+			fmt.Fprintf(&exec, "User=%s\n", user)
+		}
+	} else {
+		unknown = append(unknown, "user")
+	}
+	if ct.Workdir != "" {
+		fmt.Fprintf(&exec, "WorkingDirectory=%s\n", ct.Workdir)
+	} else {
+		unknown = append(unknown, "working directory")
+	}
+	unknown = append(unknown, "environment")
+	for _, k := range sortedNames(ct.Env) {
+		fmt.Fprintf(&exec, "Environment=%s\n", nspawnQuote(k+"="+ct.Env[k]))
+	}
+	if len(ct.Capabilities) > 0 {
+		fmt.Fprintf(&exec, "Capability=%s\n", strings.Join(ct.Capabilities, " "))
+	}
+	var argv []string
+	switch {
+	case ct.Entrypoint != nil:
+		argv = append(append(argv, ct.Entrypoint...), ct.Command...)
+	case ct.Command != nil:
+		argv = ct.Command
+		unknown = append([]string{"entrypoint"}, unknown...)
+	default:
+		unknown = append([]string{"entrypoint", "command"}, unknown...)
+	}
+	if len(argv) > 0 {
+		words := make([]string, len(argv))
+		for i, a := range argv {
+			words[i] = nspawnQuote(a)
+		}
+		fmt.Fprintf(&exec, "Parameters=%s\n", strings.Join(words, " "))
+	}
+
+	var files strings.Builder
+	files.WriteString("\n[Files]\nVolatile=overlay\nPrivateUsersOwnership=map\n")
+	for _, bind := range ct.Binds {
+		if pair, ok := strings.CutSuffix(bind, ":ro"); ok {
+			fmt.Fprintf(&files, "BindReadOnly=%s\n", pair)
+		} else {
+			fmt.Fprintf(&files, "Bind=%s:idmap\n", bind)
+		}
+	}
+
+	var ifaces []iface
+	var devices []string
+	var net strings.Builder
+	net.WriteString("\n[Network]\n")
+	if !ct.OwnNetwork() {
+		net.WriteString("Private=no\nVirtualEthernet=no\n")
+	}
+	bridged := false
+	for i, nic := range ct.NICs {
+		if i > 0 {
+			x.warn(r, "networks", "only its first network, %s, is carried over: a .nspawn file has one Bridge=; not %s", ct.NICs[0].Network, nic.Network)
+			continue
+		}
+		bridged = true
+		fmt.Fprintf(&net, "Bridge=%s\n", nic.Bridge)
+		devices = append(devices, nic.Bridge)
+		in := iface{name: "host0", mac: nic.MAC}
+		n := x.nets[nic.Network]
+		switch {
+		case nic.Switch:
+		case ct.IP == "":
+			x.warn(r, "ip", "nothing gives it an address on %s without spawnah: give it an ip", nic.Network)
+		default:
+			ip, _ := netip.ParseAddr(ct.IP)
+			in.addr = netip.PrefixFrom(ip, n.Subnet.Bits())
+			if n.Mode != config.ModeIsolated && !n.NoDefaultRoute {
+				in.gw = n.Gateway
+			}
+		}
+		ifaces = append(ifaces, in)
+		if n.IsolateGuests {
+			if veth, ok := nspawnName("vb-", ct.Machine); ok {
+				x.portNetwork(r, veth, "veth", "", true)
+			} else {
+				x.warn(r, "networks", "%s's isolate_guests does not hold it: its veth's name is too long to match", nic.Network)
+			}
+		}
+	}
+	if hl := ct.HostLink; hl != nil {
+		var in iface
+		in.addr, _ = netip.ParsePrefix(hl.Address)
+		if hl.Gateway != "" {
+			in.gw, _ = netip.ParseAddr(hl.Gateway)
+		}
+		ok := true
+		switch hl.Kind {
+		case "bridge":
+			if bridged {
+				x.warn(r, "bridge", "not carried over: a .nspawn file has one Bridge=, and its first network has it")
+				ok = false
+				break
+			}
+			bridged = true
+			fmt.Fprintf(&net, "Bridge=%s\n", hl.Parent)
+			in.name, in.mac = "host0", hl.MAC
+		case "macvlan":
+			fmt.Fprintf(&net, "MACVLAN=%s\n", hl.Parent)
+			in.name, ok = nspawnName("mv-", hl.Parent)
+			in.mac = hl.MAC
+		case "ipvlan":
+			fmt.Fprintf(&net, "IPVLAN=%s\n", hl.Parent)
+			in.name, ok = nspawnName("iv-", hl.Parent)
+		default:
+			fmt.Fprintf(&net, "Interface=%s\n", hl.Parent)
+			in.name = hl.Parent
+		}
+		if ok {
+			devices = append(devices, hl.Parent)
+			ifaces = append(ifaces, in)
+		} else if hl.Kind != "bridge" {
+			devices = append(devices, hl.Parent)
+			x.warn(r, hl.Kind, "its address is not set: nspawn's name for the interface on %s cannot be told", hl.Parent)
+		}
+	}
+	if ct.OwnNetwork() && !bridged {
+		net.WriteString("VirtualEthernet=no\n")
+	}
+
+	var nspawn strings.Builder
+	nspawn.WriteString(header(r))
+	fmt.Fprintf(&nspawn, `# The image's root must be at %[1]s, as:
+#   podman create --name %[2]s %[3]s
+#   mkdir %[1]s && podman export %[2]s | tar -x -C %[1]s
+#   podman rm %[2]s
+`, root, ct.Machine, ct.Image)
+	if !ct.Manual {
+		fmt.Fprintf(&nspawn, "# Start it at boot with: systemctl enable %s\n", ContainerUnit(ct.Machine))
+	}
+	nspawn.WriteString(exec.String() + files.String() + net.String())
+	x.add(filepath.Join(NspawnDir, ct.Machine+".nspawn"), nspawn.String())
+
+	// The rest is the service's: a drop-in for systemd-nspawn@.service.
+	var unitDeps, service strings.Builder
+	for _, d := range devices {
+		dev := deviceUnit(d)
+		fmt.Fprintf(&unitDeps, "Requires=%s\nAfter=%s\n", dev, dev)
+	}
+	unitDeps.WriteString(x.deps(ct.DependsOn))
+	if ct.Memory > 0 {
+		fmt.Fprintf(&service, "MemoryMax=%d\n", ct.Memory)
+	}
+	if ct.CPUQuota > 0 {
+		fmt.Fprintf(&service, "CPUQuota=%d%%\n", ct.CPUQuota)
+	}
+	restart := map[string]string{"": "always", "on-failure": "on-failure", "never": "no"}[ct.Restart]
+	fmt.Fprintf(&service, "Restart=%s\nRestartSec=1\nRestartSteps=10\nRestartMaxDelaySec=300\n", restart)
+	if len(ct.Credentials) > 0 {
+		// A .nspawn file passes no credentials: the template's command line
+		// is given again, with them.
+		args := []string{"/usr/bin/systemd-nspawn", "--quiet", "--keep-unit", "--boot", "--link-journal=try-guest",
+			"--network-veth", "-U", "--settings=override", "--machine=" + instance}
+		for _, cred := range sortedNames(ct.Credentials) {
+			from := ct.Credentials[cred]
+			if resource.Encrypted(from) {
+				fmt.Fprintf(&service, "LoadCredentialEncrypted=%s:%s\n", cred, from)
+			} else {
+				fmt.Fprintf(&service, "LoadCredential=%s:%s\n", cred, from)
+			}
+			args = append(args, "--load-credential="+cred+":"+credsDir+"/"+cred)
+		}
+		fmt.Fprintf(&service, "ExecStart=\nExecStart=%s\n", execLine(args...))
+	}
+	if script := addressScript(ct.Machine, ifaces); script != "" {
+		// Nothing in a container that runs one program sets its addresses.
+		fmt.Fprintf(&service, "ExecStartPost=%s\n", execLine("/bin/sh", "-ec", script))
+	}
+	var dropIn strings.Builder
+	dropIn.WriteString(header(r))
+	if unitDeps.Len() > 0 {
+		fmt.Fprintf(&dropIn, "[Unit]\n%s\n", unitDeps.String())
+	}
+	fmt.Fprintf(&dropIn, "[Service]\n%s", service.String())
+	x.add(filepath.Join(UnitDir, ContainerUnit(ct.Machine)+".d", "spawnah.conf"), dropIn.String())
+
+	x.warn(r, "image", "its own %s are not read, as spawnah reads them from the unpacked image: only the spec's are used", list(unknown))
+	if len(argv) == 0 {
+		x.warn(r, "command", "none in the spec, so nspawn would run a shell: give the container a command, or add Parameters= to %s.nspawn", ct.Machine)
+	}
+}
+
+// iface is a container's interface: what nspawn calls it, its MAC, its
+// address and the default route through it.
+type iface struct {
+	name, mac string
+	addr      netip.Prefix
+	gw        netip.Addr
+}
+
+// addressScript sets the interfaces' addresses, from the host, in the
+// container's network namespace.
+func addressScript(machine string, ifaces []iface) string {
+	if len(ifaces) == 0 {
+		return ""
+	}
+	var cmds []string
+	ip := func(args string) { cmds = append(cmds, `nsenter -t "$pid" -n ip `+args) }
+	for _, in := range ifaces {
+		if in.mac != "" {
+			ip("link set dev " + in.name + " address " + in.mac)
+		}
+		ip("link set dev " + in.name + " up")
+		if in.addr.IsValid() {
+			ip("address add " + in.addr.String() + " dev " + in.name)
+		}
+	}
+	// The host's network's gateway is preferred, as spawnah prefers it.
+	for i := len(ifaces) - 1; i >= 0; i-- {
+		if ifaces[i].gw.IsValid() {
+			ip("route add default via " + ifaces[i].gw.String() + " dev " + ifaces[i].name)
+			break
+		}
+	}
+	return "pid=$(machinectl show --property=Leader --value " + machine + "); " + strings.Join(cmds, "; ")
+}
+
+// deviceUnit is systemd's unit for a network interface.
+func deviceUnit(ifname string) string {
+	var b strings.Builder
+	b.WriteString("sys-subsystem-net-devices-")
+	for i := 0; i < len(ifname); i++ {
+		c := ifname[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '_', c == ':', c == '.' && i > 0:
+			b.WriteByte(c)
+		default:
+			fmt.Fprintf(&b, `\x%02x`, c)
+		}
+	}
+	return b.String() + ".device"
+}
+
+// nspawnQuote is a word for a .nspawn file's lists, which are split at
+// spaces and unquoted.
+func nspawnQuote(s string) string {
+	if s != "" && !strings.ContainsAny(s, " \t\"'\\") {
+		return s
+	}
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
+}
+
+func list(words []string) string {
+	switch len(words) {
+	case 1:
+		return words[0]
+	case 2:
+		return words[0] + " and " + words[1]
+	}
+	return strings.Join(words[:len(words)-1], ", ") + " and " + words[len(words)-1]
+}
+
+func sortedNames[V any](m map[string]V) []string {
+	names := make([]string, 0, len(m))
+	for name := range m {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}

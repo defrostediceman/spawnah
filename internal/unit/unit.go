@@ -159,17 +159,8 @@ func vmService(r resource.Resource, o Options) string {
 		run = append(run, "--log-console")
 		restart += "\nLogRateLimitIntervalSec=0"
 	}
-	// Every card is one QEMU is asked for outright, with a tap of a name
-	// spawnah chose, at a PCI address of its own, so the guest names it the
-	// same whatever systemd-vmspawn puts where.
-	var extra []string
 	var attaches [][]string
 	hostBridge := v.HostBridge != ""
-	card := func(i int, tap, mac string) {
-		id := fmt.Sprintf("nic%d", i)
-		extra = append(extra, "-netdev", "tap,id="+id+",ifname="+tap+",script=no,downscript=no",
-			"-device", "virtio-net-pci,netdev="+id+",mac="+mac+","+CardAddr(i))
-	}
 	for _, name := range append([]string{v.Network}, nicNetworks(v.NICs)...) {
 		if name == "" {
 			continue
@@ -177,26 +168,14 @@ func vmService(r resource.Resource, o Options) string {
 		netUnit := resource.UnitName(r.Project, resource.KindNetwork, name)
 		deps += fmt.Sprintf("Requires=%s\nAfter=%s\n", netUnit, netUnit)
 	}
-	first := 0
-	if v.Bridge != "" || v.HostBridge != "" {
-		card(0, TapName(v.Machine), v.MAC)
-		first = 1
-	}
-	for i, n := range v.NICs {
-		card(first+i, n.Tap, n.MAC)
+	for _, n := range v.NICs {
 		to := n.Bridge
 		if n.HostBridge != "" {
 			to, hostBridge = n.HostBridge, true
 		}
 		attaches = append(attaches, []string{o.Bin, "internal", "tap-attach", "--tap", n.Tap, "--bridge", to, "--timeout", "30s"})
 	}
-	if v.Display == "vnc" {
-		extra = append(extra, displayArgs(v.Machine)...)
-	}
-	if v.SMBIOS != nil {
-		extra = append(extra, smbiosArgs(v.SMBIOS)...)
-	}
-	if len(extra) > 0 {
+	if extra := QEMUExtra(v, VNCSocket(v.Machine)); len(extra) > 0 {
 		mac += "Environment=\"SYSTEMD_VMSPAWN_QEMU_EXTRA=" + strings.Join(extra, " ") + "\"\n"
 	}
 	bridge := v.Bridge
@@ -313,6 +292,38 @@ func nicNetworks(nics []resource.NIC) []string {
 	return out
 }
 
+// QEMUExtra is what a VM's unit has vmspawn pass QEMU. Every card is one
+// QEMU is asked for outright, with a tap of a name spawnah chose, at a PCI
+// address of its own, so the guest names it the same whatever
+// systemd-vmspawn puts where. Then its screen, served on the socket vnc,
+// and its system information.
+func QEMUExtra(v *resource.VM, vnc string) []string {
+	var extra []string
+	card := func(i int, tap, mac string) {
+		id := fmt.Sprintf("nic%d", i)
+		extra = append(extra, "-netdev", "tap,id="+id+",ifname="+tap+",script=no,downscript=no",
+			"-device", "virtio-net-pci,netdev="+id+",mac="+mac+","+CardAddr(i))
+	}
+	first := 0
+	if v.Bridge != "" || v.HostBridge != "" {
+		card(0, TapName(v.Machine), v.MAC)
+		first = 1
+	}
+	for i, n := range v.NICs {
+		card(first+i, n.Tap, n.MAC)
+	}
+	if v.Display == "vnc" {
+		extra = append(extra, displayArgs(vnc)...)
+	}
+	if v.SMBIOS != nil {
+		extra = append(extra, smbiosArgs(v.SMBIOS)...)
+	}
+	return extra
+}
+
+// QuoteArgs is a command line as a unit file's Exec lines take it.
+func QuoteArgs(args ...string) string { return quoteArgs(args...) }
+
 // TapName is the host's interface for a VM's first card.
 func TapName(machine string) string {
 	// An interface name holds 15 characters. A machine whose name does not
@@ -341,7 +352,7 @@ func VNCSocket(machine string) string {
 // opens no window, and VNC is not one. A keyboard and an absolute pointer go
 // with it: aarch64 has no PS/2 to fall back on, and a pointer that moves by
 // steps drifts from the viewer's.
-func displayArgs(machine string) []string {
+func displayArgs(socket string) []string {
 	// x86 firmware and boot loaders draw on a VGA; aarch64 has none.
 	card := "virtio-vga"
 	if runtime.GOARCH == "arm64" {
@@ -352,7 +363,7 @@ func displayArgs(machine string) []string {
 		"-device", fmt.Sprintf("%s,addr=0x%x", card, displaySlot),
 		"-device", fmt.Sprintf("virtio-keyboard-pci,addr=0x%x.0,multifunction=on", in),
 		"-device", fmt.Sprintf("virtio-tablet-pci,addr=0x%x.1", in),
-		"-vnc", "unix:" + VNCSocket(machine),
+		"-vnc", "unix:" + socket,
 	}
 }
 
