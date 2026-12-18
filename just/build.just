@@ -129,9 +129,11 @@ sysext-check dir=dist:
             awk '"'"'/^[^ ]+ (x [^ ]+|[A-Z]( .*)?)$/ { print; next } { exit }'"'"' "$out/listing.pf" > "$out/defs"
             grep -qx "${id#/} x user.extension-release.strict=false" "$out/defs" || fail "${raw[0]}: $id is not marked strict=false, so it merges only as spawnah.raw"
             labels=$(grep -ac " x security\.selinux=system_u:object_r:[a-z_]*_t:s0$" "$out/defs")
-            paths=$(cd "$out/root" && find usr | wc -l)
+            # and the root, which mounts as unlabeled_t without one
+            paths=$(( $(cd "$out/root" && find usr | wc -l) + 1 ))
             (( labels == paths )) || fail "${raw[0]}: $labels SELinux labels for $paths paths"
             grep -aqx "usr/bin/spawnah x security.selinux=system_u:object_r:bin_t:s0" "$out/defs" || fail "${raw[0]}: /usr/bin/spawnah is not bin_t"
+            grep -aqx "/ x security.selinux=system_u:object_r:root_t:s0" "$out/defs" || fail "${raw[0]}: its root is not root_t"
             [[ $arch == "$native" ]] || continue
             "$out/root/usr/bin/spawnah" version
         done
