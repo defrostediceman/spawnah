@@ -134,25 +134,33 @@ func canonical(v any, t reflect.Type) (any, error) {
 				if name == "" {
 					name = f.Name
 				}
-				fields[strings.ToLower(name)] = f
 				fields[name] = f
 			}
-			for k, x := range v {
-				f, ok := fields[k]
-				if !ok {
-					f, ok = fields[strings.ToLower(k)]
+			// The field a key is, as toml.Decode finds it: by name, or else
+			// by name in any case, as strings.EqualFold has it.
+			field := func(k string) (string, reflect.StructField, bool) {
+				if f, ok := fields[k]; ok {
+					return k, f, true
 				}
+				for name, f := range fields {
+					if strings.EqualFold(name, k) {
+						return name, f, true
+					}
+				}
+				return "", reflect.StructField{}, false
+			}
+			written := map[string]string{}
+			for k, x := range v {
+				name, f, ok := field(k)
 				if !ok {
 					out[k] = x // unknown: Parse has said so already
 					continue
 				}
-				name, _, _ := strings.Cut(f.Tag.Get("toml"), ",")
-				if name == "" {
-					name = f.Name
+				if was, dup := written[name]; dup {
+					a, b := min(was, k), max(was, k)
+					return nil, fmt.Errorf("%s: %q and %q are one key, written twice: write it once, as %q", name, a, b, name)
 				}
-				if _, dup := out[name]; dup {
-					return nil, fmt.Errorf("%s: written twice, in different cases: write it once, as %s", k, name)
-				}
+				written[name] = k
 				y, err := canonical(x, f.Type)
 				if err != nil {
 					return nil, fmt.Errorf("%s.%w", name, err)
