@@ -28,3 +28,5 @@ jobs:
       assets: release-assets
     secrets:
       RPM_SIGNING_KEY: ${{ secrets.RPM_SIGNING_KEY }}
+      # SHA256SUMS.gpg, for systemd-sysupdate's Verify=yes
+      SUMS_SIGNING_KEY: ${{ secrets.SUMS_SIGNING_KEY }}

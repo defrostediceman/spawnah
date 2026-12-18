@@ -107,9 +107,33 @@ sudo systemd-sysext refresh
 ```
 
 Keep one spawnah image in `/var/lib/extensions`: two would both be merged.
-The names are the ones systemd-sysupdate's pattern `spawnah_@v_%a.raw` reads,
-but a release has no `SHA256SUMS.gpg`, so sysupdate cannot check one: it
-would need `Verify=no`, with nothing but HTTPS behind what it installs.
+systemd-sysupdate can keep it up to date instead, with `Verify=yes`: from
+v0.13.0, each release's `SHA256SUMS` is also signed as `SHA256SUMS.gpg` by
+[defrostediceman's sums key](https://github.com/defrostediceman/actions#sums-signing-key),
+fingerprint `8C6B7F56D40A521D14B12B90A119E03F2C621DB5`, which the host needs in
+`/etc/systemd/import-pubring.pgp`. A transfer such as
+`/etc/sysupdate.spawnah.d/spawnah.transfer`, with `systemd-sysupdate -C spawnah update`:
+
+```ini
+[Transfer]
+Verify=yes
+
+[Source]
+Type=url-file
+Path=https://github.com/defrostediceman/spawnah/releases/latest/download/
+MatchPattern=spawnah_@v_%a.raw
+
+[Target]
+Type=regular-file
+Path=/var/lib/extensions.d/
+MatchPattern=spawnah_@v_%a.raw
+CurrentSymlink=/var/lib/extensions/spawnah.raw
+InstancesMax=2
+```
+
+It keeps two versions in `/var/lib/extensions.d`, and points
+`/var/lib/extensions/spawnah.raw` at the newest, so only that one merges;
+`systemd-sysext refresh` then takes it up. `latest` skips prereleases.
 
 A newer image is installed the same way. `spawnah update` updates only a copy
 outside `/usr`: one from an RPM or an extension is updated as it came.
