@@ -46,7 +46,7 @@ func specFlags(more ...cliFlag) []cliFlag {
 var cliCommands = []cliCommand{
 	{name: "plan", about: "show what would change", flags: specFlags(flagLabel, flagEnv, flagJSON, flagReplace)},
 	{name: "up", about: "make this host match the spec", flags: specFlags(flagLabel, flagEnv, flagReplace, flagYes)},
-	{name: "refresh", about: "new disks for ephemeral VMs whose image has moved", flags: specFlags(flagLabel, flagEnv, flagYes)},
+	{name: "refresh", about: "ephemeral VMs & running containers onto images that have moved", flags: specFlags(flagLabel, flagEnv, flagYes)},
 	{name: "down", about: "stop everything, keeping disks", flags: specFlags(flagLabel, flagEnv)},
 	{name: "destroy", about: "remove everything, disks included", flags: specFlags(flagLabel, flagEnv, flagYes)},
 	{name: "start", about: "start the VMs and containers named", flags: specFlags()},

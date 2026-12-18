@@ -61,7 +61,7 @@ From the same operators, once their runners were on spawnah.
 | Longer project and VM names for a VM on a network | Built. A first card whose tap name, `vt-` and the machine's, would not fit an interface name gets a sum instead, as further cards do. Machines whose names fit keep the tap they had |
 | Environments: the same VMs several times over in one spec | Built. `env.ENV.vm.NAME` and `env.ENV.network.NAME` are the project's `ENV-NAME`, find their own environment's networks first, and are labelled `env`; `-e ENV` picks one out |
 | A serial number on the data disk | Later. vmspawn's `--bind-volume` gives none; a filesystem label works today |
-| An ephemeral VM moves to a new image between its runs, unattended | Built. A moved tag is a refresh for an ephemeral VM: a new disk waits for its next start. `spawnah refresh` does only that, for a timer |
+| An ephemeral VM moves to a new image between its runs, unattended | Built. A moved tag is a refresh for an ephemeral VM: a new disk waits for its next start. `spawnah refresh` does only that, and restarts a running container whose image alone moved, for a timer |
 | Removing one cached disk by name | Built. `spawnah images rm DISK...` |
 | Secrets kept encrypted on the host | Built. Files encrypted with `systemd-creds` for credential commands (`inject.secrets`), for the guest (`inject.credentials`) and for pulling (`auth_file`). The runners' token then sits on the host as ciphertext |
 | A credential encrypted to the guest's own TPM | Later. So that the host passes on ciphertext only that guest can read, for long-lived secrets of a VM that keeps its TPM |

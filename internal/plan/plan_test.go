@@ -310,3 +310,34 @@ func TestReplaceDiskless(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+// A container whose image has moved and nothing else is an Update that a
+// refresh may do; with any other change, or a unit changed by hand, it is not.
+func TestDiffContainerImageOnly(t *testing.T) {
+	want := resource.Resource{Project: "lab", Kind: resource.KindContainer, Name: "mirror", Hash: "a",
+		ImageDigest: "sha256:new", Container: &resource.Container{Image: "example.org/zot:latest"}}
+	ct := func(hash, digest string, edited bool) host.Existing {
+		e := have(want)
+		e.Hash, e.ImageDigest, e.Edited = hash, digest, edited
+		return e
+	}
+	for _, tc := range []struct {
+		name         string
+		e            host.Existing
+		update, only bool
+	}{
+		{"moved", ct("a", "sha256:old", false), true, true},
+		{"not on record", ct("a", "", false), true, true},
+		{"moved & changed", ct("b", "sha256:old", false), true, false},
+		{"moved & edited", ct("a", "sha256:old", true), true, false},
+		{"not moved", ct("a", "sha256:new", false), false, false},
+	} {
+		got := Diff([]resource.Resource{want}, []host.Existing{tc.e})
+		switch {
+		case !tc.update && len(got) != 0:
+			t.Errorf("%s: want nothing, got %s", tc.name, summarise(got))
+		case tc.update && (len(got) != 1 || got[0].Op != Update || got[0].ImageOnly != tc.only):
+			t.Errorf("%s: got %s, want an update, image only %v", tc.name, summarise(got), tc.only)
+		}
+	}
+}
