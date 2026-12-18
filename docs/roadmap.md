@@ -134,7 +134,7 @@ In scope, not needed yet.
 
 | Item | Reason |
 |---|---|
-| Snapshots, export to other formats | Not part of making a host match a spec |
+| Snapshots, export to other formats | Snapshots are not part of making a host match a spec. Export is built, as systemd files: `spawnah export` writes networkd files, `.nspawn` files and vmspawn services, so the same guests run without spawnah. See [Export](export.md) |
 | A libvirt backend | Not planned. spawnah replaces libvirt on a host; it does not drive it. To be looked at again if a UI becomes a requirement |
 | A second way to create, change or destroy a resource, beside the spec | `start`, `stop` and `restart` only run or stop what the spec already describes. What exists is still the spec's to say, so two descriptions of the host cannot drift apart |
 | A rootless mode | Disks can be built without root (bcvk does it in a VM), but bridges, firewall rules, taps and system units cannot. A user's spawnah would support only part of the spec, so spawnah runs as root only |

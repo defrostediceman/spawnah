@@ -34,7 +34,8 @@ Plan: 1 to update, 1 to replace.
 
 Also `refresh`, for ephemeral VMs and running containers whose image has moved, `images`, the cached
 disks, and `start`, `stop`, `restart`, `ps`, `top`, `logs`, `stats`, `inspect`
-and `cp`, which behave as podman's do.
+and `cp`, which behave as podman's do. `export` prints the spec as plain
+systemd files, to run it without spawnah.
 
 ## Install
 
@@ -166,6 +167,7 @@ it and only root can write.
 | [VMs](docs/vms.md) | Console, exec, Secure Boot, ephemeral VMs, data disks, guest images |
 | [Containers](docs/containers.md) | OCI images under `systemd-nspawn` |
 | [Networks](docs/networks.md) | NAT, routed and isolated networks, several cards |
+| [Export](docs/export.md) | The spec as networkd, nspawn and vmspawn files |
 | [Images](docs/images.md) | bootc images, the disk cache, templates of your own |
 | [Credentials, files & secrets](docs/credentials.md) | What reaches the guest, and how |
 | [Requirements & limits](docs/requirements.md) | What the host needs |

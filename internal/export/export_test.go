@@ -1,0 +1,348 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
+package export
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/defrostediceman/spawnah/internal/config"
+	"github.com/defrostediceman/spawnah/internal/resource"
+)
+
+func render(t *testing.T, spec string, names ...string) (map[string]string, []string) {
+	t.Helper()
+	c, err := config.Parse("project = \"lab\"\n"+spec, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, warnings := Render(resource.FromConfig(c), func(r resource.Resource) bool {
+		if len(names) == 0 {
+			return true
+		}
+		for _, n := range names {
+			if r.Name == n {
+				return true
+			}
+		}
+		return false
+	})
+	out := map[string]string{}
+	for _, f := range files {
+		if _, ok := out[f.Path]; ok {
+			t.Errorf("%s twice", f.Path)
+		}
+		out[f.Path] = f.Content
+	}
+	return out, warnings
+}
+
+func bridge(name string) string { return resource.BridgeName("lab", name) }
+
+func netFile(name, ext string) string { return NetworkDir + "/" + bridge(name) + ext }
+
+func check(t *testing.T, what, got string, want, not []string) {
+	t.Helper()
+	for _, w := range want {
+		if !strings.Contains(got, w) {
+			t.Errorf("%s has no %q:\n%s", what, w, got)
+		}
+	}
+	for _, n := range not {
+		if strings.Contains(got, n) {
+			t.Errorf("%s has %q:\n%s", what, n, got)
+		}
+	}
+}
+
+func warned(t *testing.T, warnings []string, want ...string) {
+	t.Helper()
+	for _, w := range want {
+		found := false
+		for _, got := range warnings {
+			found = found || strings.HasPrefix(got, w)
+		}
+		if !found {
+			t.Errorf("no warning %q in %q", w, warnings)
+		}
+	}
+}
+
+func TestNetworks(t *testing.T) {
+	for _, tc := range []struct {
+		name, spec string
+		want, not  []string
+		warn       []string
+	}{
+		{
+			name: "nat",
+			spec: `[network.lan]
+subnet = "10.50.0.0/24"
+[vm.web]
+image = "quay.io/fedora/fedora-bootc:45"
+networks = ["lan"]
+ip = "10.50.0.11"
+mac = "52:54:00:00:00:11"
+`,
+			want: []string{"[Match]\nName=" + bridge("lan") + "\n", "Address=10.50.0.1/24\n", "ConfigureWithoutCarrier=yes\n",
+				"DHCPServer=yes\n", "IPMasquerade=ipv4\n", "EmitRouter=yes\nEmitDNS=yes\n",
+				"[DHCPServerStaticLease]\nMACAddress=52:54:00:00:00:11\nAddress=10.50.0.11\n"},
+			not:  []string{"IPv4Forwarding"},
+			warn: []string{"network.lan: mode: "},
+		},
+		{
+			name: "routed",
+			spec: "[network.lan]\nsubnet = \"10.50.0.0/24\"\nmode = \"routed\"\n",
+			want: []string{"IPv4Forwarding=yes\n", "EmitRouter=yes\n"},
+			not:  []string{"IPMasquerade", "StaticLease"},
+		},
+		{
+			name: "isolated",
+			spec: "[network.lan]\nsubnet = \"10.50.0.0/24\"\nmode = \"isolated\"\n",
+			want: []string{"DHCPServer=yes\n", "EmitRouter=no\nEmitDNS=no\n"},
+			not:  []string{"IPMasquerade", "IPv4Forwarding"},
+			warn: []string{"network.lan: mode: guests can reach the host"},
+		},
+		{
+			name: "no default route",
+			spec: "[network.lan]\nsubnet = \"10.50.0.0/24\"\ndefault_route = false\n",
+			want: []string{"IPMasquerade=ipv4\n", "EmitRouter=no\nEmitDNS=no\n"},
+		},
+		{
+			name: "switch",
+			spec: "[network.lan]\nmode = \"switch\"\n",
+			want: []string{"ConfigureWithoutCarrier=yes\n"},
+			not:  []string{"Address=", "DHCPServer", "IPMasquerade"},
+		},
+		{
+			name: "isolate guests",
+			spec: "[network.lan]\nsubnet = \"10.50.0.0/24\"\nisolate_guests = true\n",
+			want: []string{"IPMasquerade=ipv4\n"},
+			warn: []string{"network.lan: isolate_guests: "},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files, warnings := render(t, tc.spec)
+			if got := files[netFile("lan", ".netdev")]; !strings.Contains(got, "[NetDev]\nName="+bridge("lan")+"\nKind=bridge\n") {
+				t.Errorf("netdev:\n%s", got)
+			}
+			check(t, "network", files[netFile("lan", ".network")], tc.want, tc.not)
+			warned(t, warnings, tc.warn...)
+		})
+	}
+}
+
+func TestVM(t *testing.T) {
+	files, warnings := render(t, `
+[network.lan]
+subnet = "10.50.0.0/24"
+isolate_guests = true
+
+[network.back]
+subnet = "10.60.0.0/24"
+
+[vm.db]
+image = "quay.io/fedora/fedora-bootc:45"
+
+[vm.web]
+image = "quay.io/fedora/fedora-bootc:45"
+memory = "2G"
+cpus = 2
+networks = ["lan", "back"]
+mac = "52:54:00:00:00:11"
+ip = "10.50.0.11"
+tpm = true
+data = "10G"
+ephemeral = true
+max_uptime = "1h"
+healthy_status = "ok"
+depends_on = ["db"]
+display = "vnc"
+inject = { hostname = "web", root_ssh_keys = ["ssh-ed25519 AAAA one", "ssh-ed25519 AAAA two"], credential_commands = { token = ["/usr/bin/true"] } }
+`, "web")
+	svc := files[UnitDir+"/vmspawn-lab-web.service"]
+	check(t, "unit", svc, []string{
+		"ExecStart=/usr/bin/systemd-vmspawn --machine=lab-web --image=/var/lib/vmspawn/lab-web/disk.raw --cpus=2 --ram=2147483648 --console=headless --keep-unit --ephemeral",
+		"--bind-volume=fs:spawnah-lab-web::read-only=no",
+		"--tpm=yes --tpm-state=/var/lib/vmspawn/lab-web/tpm",
+		"--set-credential=system.hostname:web",
+		`"--set-credential=ssh.authorized_keys.root:ssh-ed25519 AAAA one\\nssh-ed25519 AAAA two\\n"`,
+		"ifname=vt-lab-web,", "mac=52:54:00:00:00:11,addr=0xc.0", "-vnc unix:/run/vmspawn-lab-web/vnc",
+		"RuntimeDirectory=vmspawn-lab-web\n",
+		"Restart=always\nRuntimeMaxSec=3600\n",
+		"Wants=vmspawn-lab-db.service\nAfter=vmspawn-lab-db.service\n",
+		"Wants=systemd-networkd.service\n",
+		"[Install]\nWantedBy=multi-user.target\n",
+	}, []string{"spawnah internal", "/var/lib/spawnah/lab/vms/web/disk.raw --"})
+	check(t, "first card", files[NetworkDir+"/10-vt-lab-web.network"],
+		[]string{"Name=vt-lab-web\nKind=tun\n", "Bridge=" + bridge("lan") + "\n", "[Bridge]\nIsolated=yes\n"}, nil)
+	tap := resource.ExtraTap("lab", "web", "network back")
+	check(t, "second card", files[NetworkDir+"/10-"+tap+".network"],
+		[]string{"Bridge=" + bridge("back") + "\n"}, []string{"Isolated"})
+	// The networks it is on, and not the VM it depends on.
+	for _, want := range []string{netFile("lan", ".netdev"), netFile("back", ".network")} {
+		if _, ok := files[want]; !ok {
+			t.Errorf("no %s", want)
+		}
+	}
+	if _, ok := files[UnitDir+"/vmspawn-lab-db.service"]; ok {
+		t.Error("exported a VM that was not named")
+	}
+	warned(t, warnings, "vm.web: inject.credential_commands: ", "vm.web: ephemeral: ", "vm.web: healthy_status: ")
+}
+
+func TestVMOther(t *testing.T) {
+	files, warnings := render(t, `
+[vm.web]
+image = "quay.io/fedora/fedora-bootc:45"
+bridge = "br0"
+autostart = false
+restart = "never"
+secure_boot = true
+log_console = true
+inject = { console_autologin = true, reboot_on_panic = true, credentials = { a = "/etc/lab/a", b = "/etc/lab/b.cred" }, files = { "/etc/motd" = "/etc/motd" } }
+`)
+	svc := files[UnitDir+"/vmspawn-lab-web.service"]
+	check(t, "unit", svc, []string{
+		"--console=read-only", "--secure-boot=yes --firmware-features=enrolled-keys",
+		`"--set-credential=sysctl.extra:kernel.panic = 10\\n"`, "$${TERM}",
+		"LoadCredentialEncrypted=b:/etc/lab/b.cred\n", "--load-credential=a:/etc/lab/a --load-credential=b:%d/b",
+		"Restart=no\n", "LogRateLimitIntervalSec=0\n", "Wants=network-online.target\n",
+	}, []string{"[Install]", "enable"})
+	check(t, "card", files[NetworkDir+"/10-vt-lab-web.network"], []string{"Bridge=br0\n"}, nil)
+	warned(t, warnings, "vm.web: bridge: ", "vm.web: inject.files: ")
+	for _, w := range warnings {
+		if strings.Contains(w, "ephemeral") {
+			t.Errorf("unexpected warning %q", w)
+		}
+	}
+}
+
+func TestContainer(t *testing.T) {
+	files, warnings := render(t, `
+[network.lan]
+subnet = "10.50.0.0/24"
+isolate_guests = true
+
+[network.back]
+subnet = "10.60.0.0/24"
+
+[vm.db]
+image = "quay.io/fedora/fedora-bootc:45"
+
+[container.web]
+image = "docker.io/library/caddy:2"
+entrypoint = ["/usr/bin/caddy"]
+command = ["run", "--config", "/etc/caddy/Caddy file"]
+env = { B = "two words", A = "1" }
+workdir = "/srv"
+user = "1000"
+binds = ["/srv/site:/srv:ro", "/var/lib/caddy:/data"]
+capabilities = ["CAP_NET_RAW"]
+credentials = { key = "/etc/lab/key.cred" }
+memory = "256M"
+cpus = 1.5
+restart = "on-failure"
+depends_on = ["db"]
+networks = ["lan", "back"]
+mac = "52:54:00:00:00:30"
+ip = "10.50.0.30"
+`, "web")
+	ns := files[NspawnDir+"/lab-web.nspawn"]
+	check(t, ".nspawn", ns, []string{
+		"must be at /var/lib/machines/lab-web", "podman export lab-web | tar -x -C /var/lib/machines/lab-web",
+		"[Exec]\nBoot=no\n", "ProcessTwo=yes\n", "PrivateUsers=pick\n", "ResolvConf=copy-uplink\n",
+		"User=1000\n", "WorkingDirectory=/srv\n", "Environment=A=1\nEnvironment=\"B=two words\"\n",
+		"Capability=CAP_NET_RAW\n", `Parameters=/usr/bin/caddy run --config "/etc/caddy/Caddy file"` + "\n",
+		"Volatile=overlay\n", "PrivateUsersOwnership=map\n", "BindReadOnly=/srv/site:/srv\n", "Bind=/var/lib/caddy:/data:idmap\n",
+		"[Network]\nBridge=" + bridge("lan") + "\n",
+	}, []string{"Private=no", "VirtualEthernet=no"})
+	dropIn := files[UnitDir+"/systemd-nspawn@lab-web.service.d/spawnah.conf"]
+	dev := `sys-subsystem-net-devices-sp\x2d` + strings.TrimPrefix(bridge("lan"), "sp-") + ".device"
+	check(t, "drop-in", dropIn, []string{
+		"Requires=" + dev + "\nAfter=" + dev + "\n",
+		"Wants=vmspawn-lab-db.service\nAfter=vmspawn-lab-db.service\n",
+		"MemoryMax=268435456\n", "CPUQuota=150%\n", "Restart=on-failure\n",
+		"LoadCredentialEncrypted=key:/etc/lab/key.cred\n",
+		"ExecStart=\nExecStart=/usr/bin/systemd-nspawn --quiet --keep-unit --boot --link-journal=try-guest --network-veth -U --settings=override --machine=%i --load-credential=key:%d/key\n",
+		"machinectl show --property=Leader --value lab-web",
+		"ip link set dev host0 address 52:54:00:00:00:30", "ip address add 10.50.0.30/24 dev host0",
+		"ip route add default via 10.50.0.1 dev host0", "$$pid",
+	}, nil)
+	check(t, "port", files[NetworkDir+"/10-vb-lab-web.network"],
+		[]string{"Name=vb-lab-web\nKind=veth\n", "KeepMaster=yes\n", "[Bridge]\nIsolated=yes\n"}, []string{"Bridge=sp-"})
+	check(t, "lease", files[netFile("lan", ".network")],
+		[]string{"MACAddress=52:54:00:00:00:30\nAddress=10.50.0.30\n"}, nil)
+	warned(t, warnings, "container.web: networks: only its first network, lan,", "container.web: image: its own environment are")
+}
+
+func TestContainerHostNetworks(t *testing.T) {
+	for _, tc := range []struct {
+		name, spec string
+		want, not  []string
+		warn       []string
+	}{
+		{
+			name: "the host's",
+			spec: "",
+			want: []string{"ResolvConf=copy-host\n", "[Network]\nPrivate=no\nVirtualEthernet=no\n"},
+			not:  []string{"ExecStartPost", "Requires="},
+			warn: []string{"container.web: command: "},
+		},
+		{
+			name: "macvlan",
+			spec: "macvlan = \"eth1\"\naddress = \"192.168.1.50/24\"\ngateway = \"192.168.1.1\"\n",
+			want: []string{"MACVLAN=eth1\n", "VirtualEthernet=no\n", "ResolvConf=copy-uplink\n",
+				"ip address add 192.168.1.50/24 dev mv-eth1", "ip route add default via 192.168.1.1 dev mv-eth1",
+				`Requires=sys-subsystem-net-devices-eth1.device`},
+		},
+		{
+			name: "ipvlan, no way out",
+			spec: "ipvlan = \"eth1\"\naddress = \"192.168.1.50/24\"\n",
+			want: []string{"IPVLAN=eth1\n", "ResolvConf=off\n", "ip address add 192.168.1.50/24 dev iv-eth1"},
+			not:  []string{"route add", "link set dev iv-eth1 address"},
+		},
+		{
+			name: "bridge",
+			spec: "bridge = \"br0\"\naddress = \"192.168.1.50/24\"\n",
+			want: []string{"[Network]\nBridge=br0\n", "dev host0"},
+			not:  []string{"VirtualEthernet=no"},
+		},
+		{
+			name: "interface",
+			spec: "interface = \"eth5\"\naddress = \"192.168.1.50/24\"\n",
+			want: []string{"Interface=eth5\n", "VirtualEthernet=no\n", "ip address add 192.168.1.50/24 dev eth5"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files, warnings := render(t, "[container.web]\nimage = \"docker.io/library/caddy:2\"\n"+tc.spec)
+			all := files[NspawnDir+"/lab-web.nspawn"] + files[UnitDir+"/systemd-nspawn@lab-web.service.d/spawnah.conf"]
+			check(t, "files", all, tc.want, tc.not)
+			warned(t, warnings, tc.warn...)
+		})
+	}
+}
+
+func TestContainerNoIP(t *testing.T) {
+	_, warnings := render(t, `
+[network.lan]
+subnet = "10.50.0.0/24"
+
+[container.web]
+image = "docker.io/library/caddy:2"
+networks = ["lan"]
+`)
+	warned(t, warnings, "container.web: ip: ")
+}
+
+func TestDeviceUnit(t *testing.T) {
+	for in, want := range map[string]string{
+		"sp-0123456789": `sys-subsystem-net-devices-sp\x2d0123456789.device`,
+		"eth0.22":       "sys-subsystem-net-devices-eth0.22.device",
+	} {
+		if got := deviceUnit(in); got != want {
+			t.Errorf("deviceUnit(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
