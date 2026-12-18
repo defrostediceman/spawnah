@@ -10,7 +10,7 @@ _spawnah() {
     fi
     local flags= values= fileflags= subs= files=
     if ((cword == 1)); then
-        mapfile -t COMPREPLY < <(compgen -W "plan up refresh down destroy start stop restart status ps top cp inspect stats exec logs images image rmi import api check update completion version help" -- "$cur")
+        mapfile -t COMPREPLY < <(compgen -W "plan up refresh down destroy start stop restart status ps top cp config inspect stats exec logs images image rmi import api check update completion version help" -- "$cur")
         return
     fi
     case ${words[1]} in
@@ -26,6 +26,7 @@ _spawnah() {
     ps) flags="-f -v -l -e --json" values="-f -l -e" fileflags="-f" ;;
     top) flags="-f -v -l -e --json" values="-f -l -e" fileflags="-f" ;;
     cp) flags="-f -v" values="-f" fileflags="-f" files="1" ;;
+    config) flags="-f" values="-f" fileflags="-f" ;;
     inspect) flags="-f -v --format" values="-f --format" fileflags="-f" ;;
     stats) flags="-f -v -l -e --json --no-stream" values="-f -l -e" fileflags="-f" ;;
     exec) flags="-f -v -u -i -t --console --escape" values="-f -u --escape" fileflags="-f" ;;

@@ -55,6 +55,9 @@ The processes running in a VM or container, as ps NAME
 .B cp
 Copy a file or directory between the host and a running container: spawnah cp [\-f FILE] SRC DEST, one of them NAME:PATH
 .TP
+.B config
+Print the spec as spawnah reads it, each VM's template filled in: spawnah config [\-f FILE]
+.TP
 .B inspect
 All spawnah knows of the VMs, containers or networks named, as JSON, or each through \-\-format '{{.state}} {{.address}}': spawnah inspect [\-f FILE] [\-\-format TEMPLATE] NAME...
 .TP

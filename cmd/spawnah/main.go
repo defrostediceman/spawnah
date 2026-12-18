@@ -74,6 +74,8 @@ Commands:
   top       The processes running in a VM or container, as ps NAME
   cp        Copy a file or directory between the host and a running
             container: spawnah cp [-f FILE] SRC DEST, one of them NAME:PATH
+  config    Print the spec as spawnah reads it, each VM's template filled
+            in: spawnah config [-f FILE]
   inspect   All spawnah knows of the VMs, containers or networks named, as
             JSON, or each through --format '{{.state}} {{.address}}':
             spawnah inspect [-f FILE] [--format TEMPLATE] NAME...
@@ -241,6 +243,8 @@ func run(e env, args []string) int {
 		return cmdSpec(e, args[0], args[1:])
 	case "check":
 		return cmdCheck(e)
+	case "config":
+		return cmdConfig(e, args[1:])
 	case "update":
 		return cmdUpdate(e, args[1:])
 	case "images":
