@@ -6,6 +6,7 @@ package config
 import (
 	"bytes"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -68,10 +69,17 @@ func templateErrors(c *Config) []error {
 // strings becomes the VM's name: within an environment, the name it will have
 // as the project's, "<env>-<name>".
 func expandTemplates(data string) (string, error) {
-	var doc map[string]any
-	if _, err := toml.Decode(data, &doc); err != nil {
+	var raw map[string]any
+	if _, err := toml.Decode(data, &raw); err != nil {
 		return "", err
 	}
+	// The keys as Parse names them, so that two spellings of one key, as
+	// memory in a template and Memory in a VM, are merged as one.
+	canon, err := canonical(raw, reflect.TypeFor[Config]())
+	if err != nil {
+		return "", err
+	}
+	doc := canon.(map[string]any)
 	templates, _ := doc["vm_template"].(map[string]any)
 	delete(doc, "vm_template")
 	expand := func(vms map[string]any, prefix string) {
@@ -81,10 +89,10 @@ func expandTemplates(data string) (string, error) {
 				continue
 			}
 			t, _ := vm["template"].(string)
+			delete(vm, "template")
 			if t == "" {
 				continue
 			}
-			delete(vm, "template")
 			tmpl, _ := templates[t].(map[string]any)
 			vms[name] = merge(withName(tmpl, prefix+name).(map[string]any), vm)
 		}
@@ -102,6 +110,95 @@ func expandTemplates(data string) (string, error) {
 		}
 	}
 	return encode(doc)
+}
+
+// canonical is v with each key of a struct's table written as the struct's
+// toml tag names it, which toml.Decode takes in any case. Keys of maps, such
+// as labels, are kept as written. Two spellings of one key in a table are an
+// error: which is used would depend on the order a map gives them in.
+func canonical(v any, t reflect.Type) (any, error) {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch v := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		switch t.Kind() {
+		case reflect.Struct:
+			fields := map[string]reflect.StructField{}
+			for _, f := range reflect.VisibleFields(t) {
+				name, _, _ := strings.Cut(f.Tag.Get("toml"), ",")
+				if !f.IsExported() || name == "-" {
+					continue
+				}
+				if name == "" {
+					name = f.Name
+				}
+				fields[strings.ToLower(name)] = f
+				fields[name] = f
+			}
+			for k, x := range v {
+				f, ok := fields[k]
+				if !ok {
+					f, ok = fields[strings.ToLower(k)]
+				}
+				if !ok {
+					out[k] = x // unknown: Parse has said so already
+					continue
+				}
+				name, _, _ := strings.Cut(f.Tag.Get("toml"), ",")
+				if name == "" {
+					name = f.Name
+				}
+				if _, dup := out[name]; dup {
+					return nil, fmt.Errorf("%s: written twice, in different cases: write it once, as %s", k, name)
+				}
+				y, err := canonical(x, f.Type)
+				if err != nil {
+					return nil, fmt.Errorf("%s.%w", name, err)
+				}
+				out[name] = y
+			}
+		case reflect.Map:
+			for k, x := range v {
+				y, err := canonical(x, t.Elem())
+				if err != nil {
+					return nil, fmt.Errorf("%s.%w", k, err)
+				}
+				out[k] = y
+			}
+		default:
+			return v, nil
+		}
+		return out, nil
+	case []map[string]any:
+		if t.Kind() != reflect.Slice {
+			return v, nil
+		}
+		out := make([]map[string]any, len(v))
+		for i, x := range v {
+			y, err := canonical(x, t.Elem())
+			if err != nil {
+				return nil, err
+			}
+			out[i] = y.(map[string]any)
+		}
+		return out, nil
+	case []any:
+		if t.Kind() != reflect.Slice {
+			return v, nil
+		}
+		out := make([]any, len(v))
+		for i, x := range v {
+			y, err := canonical(x, t.Elem())
+			if err != nil {
+				return nil, err
+			}
+			out[i] = y
+		}
+		return out, nil
+	}
+	return v, nil
 }
 
 // withName is a deep copy of v, with NameToken in its strings made name.

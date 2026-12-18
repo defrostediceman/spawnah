@@ -236,3 +236,40 @@ func TestExpanded(t *testing.T) {
 		t.Error("Expanded changed a spec with no templates")
 	}
 }
+
+// toml.Decode takes a struct's keys in any case, so templates must too.
+func TestTemplateKeysInAnyCase(t *testing.T) {
+	spec := `
+project = "lab"
+[VM_Template.t]
+Image = "quay.io/fedora/fedora-bootc:45"
+Memory = "4G"
+cpus = 4
+[Vm.a]
+Template = "t"
+memory = "2G"
+`
+	for range 20 { // a map's order, which must not decide
+		c, err := Parse(spec, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := c.VMs["a"]
+		if v.Memory != 2*GiB || v.CPUs != 4 || v.Image == "" || v.Template != "" {
+			t.Fatalf("a = memory %v, cpus %d, image %q, template %q: want the VM's memory and the template's other keys",
+				v.Memory, v.CPUs, v.Image, v.Template)
+		}
+	}
+	_, err := Parse(`
+project = "lab"
+[vm_template.t]
+image = "quay.io/fedora/fedora-bootc:45"
+memory = "4G"
+Memory = "2G"
+[vm.a]
+template = "t"
+`, t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "in different cases") {
+		t.Errorf("one key twice in a table: err = %v", err)
+	}
+}
