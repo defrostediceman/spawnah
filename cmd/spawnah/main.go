@@ -84,6 +84,8 @@ Commands:
             spawnah stats [-f FILE] [--no-stream] [--json] [NAME...]
   exec      Run a command, or a shell, in a running VM or container:
             spawnah exec [-f FILE] [-u USER] [-it] NAME [COMMAND [ARG...]];
+            NAME as spawnah ps shows it, such as vm.web or lab/vm.web,
+            found among what is installed when there is no spec;
             with --console, attach this terminal to a VM's console, which
             --escape '^A' changes the key to detach from (default ^])
   logs      Show what a container's program, or a VM, has printed, from
@@ -453,9 +455,16 @@ func cmdSpec(e env, name string, args []string) int {
 	defer stop()
 
 	cfg, err := config.Load(*file)
+	target := fs.Arg(0)
 	// Only the spec file itself being missing: a file the spec names, such
 	// as a key, can be missing too.
 	var missing *os.PathError
+	if errors.As(err, &missing) && missing.Path == *file && errors.Is(missing, os.ErrNotExist) && !fileSet && name == "exec" {
+		// What is installed says which project the name is in, as ps lists it.
+		if cfg, target, err = installedTarget(e, target); err != nil {
+			return e.fail(err)
+		}
+	}
 	if errors.As(err, &missing) && missing.Path == *file && errors.Is(missing, os.ErrNotExist) {
 		if !fileSet && (name == "status" || name == "ps" && fs.NArg() == 0) {
 			if len(e.selector) > 0 {
@@ -548,7 +557,7 @@ func cmdSpec(e env, name string, args []string) int {
 		case *pipes:
 			mode = console.Pipes
 		}
-		code, err := cmdExec(ctx, e, cfg, fs.Arg(0), argv, execOpts{user: *user, mode: mode, console: *attach, escape: *escape})
+		code, err := cmdExec(ctx, e, cfg, target, argv, execOpts{user: *user, mode: mode, console: *attach, escape: *escape})
 		if err != nil {
 			return e.fail(err)
 		}
