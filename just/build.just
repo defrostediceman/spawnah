@@ -63,7 +63,8 @@ rpm dir=dist:
 
 # A systemd-sysext image of each RPM in dir, for image-based hosts such as bootc: the RPM's files,
 # for any distribution with systemd 252 or later, and the RPM's architecture, built by the shared
-# sysext recipe. Its needs, such as QEMU, are not in it: the host has them.
+# sysext recipe. Its needs, such as QEMU, are not in it: the host has them. Named for its
+# architecture only, spawnah-x86-64.raw, so that releases/latest/download/ always finds the newest.
 [group('ci')]
 [positional-arguments]
 sysext dir=dist:
@@ -83,6 +84,7 @@ sysext dir=dist:
         SYSEXT_NAME=spawnah SYSEXT_VERSION="$v" SYSEXT_ARCH="$arch" SYSEXT_RPMS="$r" GITHUB_OUTPUT= \
             {{ just_executable() }} --justfile "$actions/just/shared.just" --working-directory "{{ root }}" sysext "$dir" \
             2> >(grep -v "has scriptlets or triggers" >&2)
+        mv -- "$dir/spawnah-$v-$arch.raw" "$dir/spawnah-$arch.raw"
     done
     ls "$dir"/*.raw
 
@@ -102,9 +104,8 @@ sysext-check dir=dist:
         case $(uname -m) in x86_64) native=x86-64 ;; aarch64) native=arm64 ;; esac
         for pair in x86_64:x86-64 aarch64:arm64; do
             rarch=${pair%:*} arch=${pair#*:}
-            rpm=(spawnah-*-1."$rarch".rpm) raw=(spawnah-*-"$arch".raw)
-            (( ${#rpm[@]} == 1 && ${#raw[@]} == 1 )) || fail "not one RPM and one image for $arch"
-            [[ ${raw[0]} == "${rpm[0]%-1."$rarch".rpm}-$arch.raw" ]] || fail "${raw[0]} is not the image of ${rpm[0]}"
+            rpm=(spawnah-*-1."$rarch".rpm) raw=(spawnah-"$arch".raw)
+            (( ${#rpm[@]} == 1 )) || fail "not one RPM for $arch"
             want=$( (rpm -qp --nosignature --qf "[%{FILEMODES:perms} %{FILENAMES}\n]" "${rpm[0]}"; echo "- $id") \
                 | awk "\$1 !~ /^d/ {print \$2}" | LC_ALL=C sort)
             out=$(mktemp -d)
@@ -122,7 +123,8 @@ sysext-check dir=dist:
             [[ $arch == "$native" ]] || continue
             "$out/root/usr/bin/spawnah" version
         done
-        echo "sysext-check: $(ls spawnah-*.raw | wc -l) images"'
+        [[ $(ls spawnah-*.raw) == $'"'"'spawnah-arm64.raw\nspawnah-x86-64.raw'"'"' ]] || fail "not exactly the two images: $(ls spawnah-*.raw)"
+        echo "sysext-check: 2 images"'
 
 # Each RPM's files under /usr only, its needs all in Fedora, and the x86_64
 # one installed in a clean Fedora
@@ -217,7 +219,7 @@ sysext-merge-test dir=dist:
     [[ "${ACT:-}" != true ]] || { echo "sysext-merge-test changes /usr: not under act, which runs on this host" >&2; exit 1; }
     case $(uname -m) in x86_64) arch=x86-64 ;; aarch64) arch=arm64 ;; esac
     shopt -s failglob
-    raw=("{{ dir }}"/spawnah-*-"$arch".raw)
+    raw=("{{ dir }}/spawnah-$arch.raw")
     command -v systemd-sysext >/dev/null || { sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq systemd-container; }
     [[ ! -e /usr/bin/spawnah ]] || { echo "/usr/bin/spawnah is there already" >&2; exit 1; }
     sudo install -D -m 0644 "${raw[0]}" "/run/extensions/spawnah.raw"
