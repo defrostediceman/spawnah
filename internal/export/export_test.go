@@ -17,7 +17,7 @@ func render(t *testing.T, spec string, names ...string) (map[string]string, []st
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, warnings := Render(resource.FromConfig(c), func(r resource.Resource) bool {
+	files, warnings, err := Render(resource.FromConfig(c), func(r resource.Resource) bool {
 		if len(names) == 0 {
 			return true
 		}
@@ -28,6 +28,9 @@ func render(t *testing.T, spec string, names ...string) (map[string]string, []st
 		}
 		return false
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	out := map[string]string{}
 	for _, f := range files {
 		if _, ok := out[f.Path]; ok {
@@ -40,7 +43,7 @@ func render(t *testing.T, spec string, names ...string) (map[string]string, []st
 
 func bridge(name string) string { return resource.BridgeName("lab", name) }
 
-func netFile(name, ext string) string { return NetworkDir + "/" + bridge(name) + ext }
+func netFile(name, ext string) string { return NetworkDir + "/10-" + bridge(name) + ext }
 
 func check(t *testing.T, what, got string, want, not []string) {
 	t.Helper()
@@ -87,22 +90,23 @@ mac = "52:54:00:00:00:11"
 `,
 			want: []string{"[Match]\nName=" + bridge("lan") + "\n", "Address=10.50.0.1/24\n", "ConfigureWithoutCarrier=yes\n",
 				"DHCPServer=yes\n", "IPMasquerade=ipv4\n", "EmitRouter=yes\nEmitDNS=yes\n",
+				"DefaultLeaseTimeSec=600\nMaxLeaseTimeSec=600\n",
 				"[DHCPServerStaticLease]\nMACAddress=52:54:00:00:00:11\nAddress=10.50.0.11\n"},
 			not:  []string{"IPv4Forwarding"},
-			warn: []string{"network.lan: mode: "},
+			warn: []string{"network.lan: mode: guests are not held", "network.lan: mode: new connections", "network.lan: ip: networkd gives a reserved address"},
 		},
 		{
 			name: "routed",
 			spec: "[network.lan]\nsubnet = \"10.50.0.0/24\"\nmode = \"routed\"\n",
 			want: []string{"IPv4Forwarding=yes\n", "EmitRouter=yes\n"},
-			not:  []string{"IPMasquerade", "StaticLease"},
+			not:  []string{"IPMasquerade", "StaticLease", "LeaseTimeSec"},
 		},
 		{
 			name: "isolated",
 			spec: "[network.lan]\nsubnet = \"10.50.0.0/24\"\nmode = \"isolated\"\n",
-			want: []string{"DHCPServer=yes\n", "EmitRouter=no\nEmitDNS=no\n"},
-			not:  []string{"IPMasquerade", "IPv4Forwarding"},
-			warn: []string{"network.lan: mode: guests can reach the host"},
+			want: []string{"DHCPServer=yes\n", "IPv4Forwarding=no\n", "EmitRouter=no\nEmitDNS=no\n"},
+			not:  []string{"IPMasquerade"},
+			warn: []string{"network.lan: mode: guests can still reach the host"},
 		},
 		{
 			name: "no default route",
@@ -171,10 +175,11 @@ inject = { hostname = "web", root_ssh_keys = ["ssh-ed25519 AAAA one", "ssh-ed255
 		"ifname=vt-lab-web,", "mac=52:54:00:00:00:11,addr=0xc.0", "-vnc unix:/run/vmspawn-lab-web/vnc",
 		"RuntimeDirectory=vmspawn-lab-web\n",
 		"Restart=always\nRuntimeMaxSec=3600\n",
-		"Wants=vmspawn-lab-db.service\nAfter=vmspawn-lab-db.service\n",
-		"Wants=systemd-networkd.service\n",
+		"\nAfter=vmspawn-lab-db.service\n",
+		"Wants=systemd-networkd.service\n", "TemporaryFileSystem=/var/tmp:mode=0700\n",
+		"volume /var/lib/storage/spawnah-lab-web.volume, which must exist already",
 		"[Install]\nWantedBy=multi-user.target\n",
-	}, []string{"spawnah internal", "/var/lib/spawnah/lab/vms/web/disk.raw --"})
+	}, []string{"spawnah internal", "/var/lib/spawnah/lab/vms/web/disk.raw --", "Wants=vmspawn-lab-db"})
 	check(t, "first card", files[NetworkDir+"/10-vt-lab-web.network"],
 		[]string{"Name=vt-lab-web\nKind=tun\n", "Bridge=" + bridge("lan") + "\n", "[Bridge]\nIsolated=yes\n"}, nil)
 	tap := resource.ExtraTap("lab", "web", "network back")
@@ -262,19 +267,21 @@ ip = "10.50.0.30"
 	dev := `sys-subsystem-net-devices-sp\x2d` + strings.TrimPrefix(bridge("lan"), "sp-") + ".device"
 	check(t, "drop-in", dropIn, []string{
 		"Requires=" + dev + "\nAfter=" + dev + "\n",
-		"Wants=vmspawn-lab-db.service\nAfter=vmspawn-lab-db.service\n",
+		"Wants=systemd-networkd.service\nAfter=systemd-networkd.service\n",
+		"\nAfter=vmspawn-lab-db.service\n",
 		"MemoryMax=268435456\n", "CPUQuota=150%\n", "Restart=on-failure\n",
 		"LoadCredentialEncrypted=key:/etc/lab/key.cred\n",
 		"ExecStart=\nExecStart=/usr/bin/systemd-nspawn --quiet --keep-unit --boot --link-journal=try-guest --network-veth -U --settings=override --machine=%i --load-credential=key:%d/key\n",
 		"machinectl show --property=Leader --value lab-web",
 		"ip link set dev host0 address 52:54:00:00:00:30", "ip address add 10.50.0.30/24 dev host0",
 		"ip route add default via 10.50.0.1 dev host0", "$$pid",
-	}, nil)
+	}, []string{"Wants=vmspawn-lab-db"})
 	check(t, "port", files[NetworkDir+"/10-vb-lab-web.network"],
 		[]string{"Name=vb-lab-web\nKind=veth\n", "KeepMaster=yes\n", "[Bridge]\nIsolated=yes\n"}, []string{"Bridge=sp-"})
 	check(t, "lease", files[netFile("lan", ".network")],
 		[]string{"MACAddress=52:54:00:00:00:30\nAddress=10.50.0.30\n"}, nil)
-	warned(t, warnings, "container.web: networks: only its first network, lan,", "container.web: image: its own environment are")
+	warned(t, warnings, "container.web: networks: only its first network, lan,", "container.web: image: its own environment are",
+		"container.web: networks: its program may start before")
 }
 
 func TestContainerHostNetworks(t *testing.T) {
@@ -287,7 +294,7 @@ func TestContainerHostNetworks(t *testing.T) {
 			name: "the host's",
 			spec: "",
 			want: []string{"ResolvConf=copy-host\n", "[Network]\nPrivate=no\nVirtualEthernet=no\n"},
-			not:  []string{"ExecStartPost", "Requires="},
+			not:  []string{"ExecStartPost", "Requires=", "systemd-networkd"},
 			warn: []string{"container.web: command: "},
 		},
 		{
@@ -344,5 +351,47 @@ func TestDeviceUnit(t *testing.T) {
 		if got := deviceUnit(in); got != want {
 			t.Errorf("deviceUnit(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestQuote(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"plain", "plain"},
+		{"two words", `"two words"`},
+		{"tab\there", "\"tab\there\""},
+		{`say "hi"`, `'say "hi"'`},
+		{`a"b`, `'a"b'`},
+		{"it's", `"it's"`},
+		{`back\slash`, `back\slash`},
+		{`a \ b`, `"a \ b"`},
+		{"$HOME", "$HOME"},
+		{"100%", "100%"},
+		{"", `""`},
+	} {
+		var x exporter
+		if got := x.quote(resource.Resource{}, "command", tc.in); got != tc.want || x.err != nil {
+			t.Errorf("quote(%q) = %q, %v; want %q", tc.in, got, x.err, tc.want)
+		}
+	}
+	for _, in := range []string{`it's "quoted"`, "two\nlines"} {
+		var x exporter
+		if x.quote(resource.Resource{Kind: resource.KindContainer, Name: "web"}, "command", in); x.err == nil {
+			t.Errorf("quote(%q) took it", in)
+		}
+	}
+}
+
+func TestUnquotable(t *testing.T) {
+	c, err := config.Parse(`project = "lab"
+[container.web]
+image = "docker.io/library/caddy:2"
+command = ["sh", "-c", "echo \"it's\""]
+`, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, _, err := Render(resource.FromConfig(c), func(resource.Resource) bool { return true })
+	if err == nil || files != nil || !strings.Contains(err.Error(), "container.web: command: ") {
+		t.Errorf("files %v, err %v", files, err)
 	}
 }

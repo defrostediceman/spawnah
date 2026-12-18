@@ -53,7 +53,7 @@ func TestExport(t *testing.T) {
 		t.Fatalf("code %d\n%s", code, errs)
 	}
 	for _, want := range []string{
-		"# /etc/systemd/network/" + lan + ".netdev\n", "# /etc/systemd/network/" + back + ".network\n",
+		"# /etc/systemd/network/10-" + lan + ".netdev\n", "# /etc/systemd/network/10-" + back + ".network\n",
 		"# /etc/systemd/system/vmspawn-lab-web.service\n", "# /etc/systemd/nspawn/lab-db.nspawn\n",
 		"# /etc/systemd/system/systemd-nspawn@lab-db.service.d/spawnah.conf\n",
 	} {
@@ -61,7 +61,7 @@ func TestExport(t *testing.T) {
 			t.Errorf("no %q in:\n%s", want, out)
 		}
 	}
-	if !strings.Contains(errs, "warning: network.back: mode: guests can reach the host") {
+	if !strings.Contains(errs, "warning: network.back: mode: guests can still reach the host") {
 		t.Errorf("warnings:\n%s", errs)
 	}
 
@@ -105,5 +105,8 @@ func TestExportDir(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "etc/systemd/system/vmspawn-lab-web.service")); err == nil {
 		t.Error("wrote some files before refusing")
+	}
+	if _, _, errs := exportRun(f, "-o", dir); !strings.Contains(errs, "warning: network.back: ") {
+		t.Errorf("no warnings with the refusal:\n%s", errs)
 	}
 }

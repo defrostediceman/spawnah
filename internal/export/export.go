@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/defrostediceman/spawnah/internal/config"
+	"github.com/defrostediceman/spawnah/internal/hint"
 	"github.com/defrostediceman/spawnah/internal/resource"
 	"github.com/defrostediceman/spawnah/internal/unit"
 )
@@ -46,8 +47,9 @@ func ContainerUnit(machine string) string { return "systemd-nspawn@" + machine +
 // Render returns the files for the resources pick picks out, and the
 // networks they are on, with a warning for each setting that does not carry
 // over. all is every resource of the spec: addresses are reserved on a
-// network for every guest of the spec, picked or not.
-func Render(all []resource.Resource, pick func(resource.Resource) bool) ([]File, []string) {
+// network for every guest of the spec, picked or not. The error is for a
+// value a file cannot hold.
+func Render(all []resource.Resource, pick func(resource.Resource) bool) ([]File, []string, error) {
 	x := exporter{nets: map[string]*resource.Network{}, kinds: map[string]resource.Resource{}}
 	used := map[string]bool{}
 	for _, r := range all {
@@ -73,7 +75,10 @@ func Render(all []resource.Resource, pick func(resource.Resource) bool) ([]File,
 			x.container(r)
 		}
 	}
-	return x.files, x.warnings
+	if x.err != nil {
+		return nil, x.warnings, x.err
+	}
+	return x.files, x.warnings, nil
 }
 
 type exporter struct {
@@ -81,6 +86,7 @@ type exporter struct {
 	kinds    map[string]resource.Resource
 	files    []File
 	warnings []string
+	err      error
 }
 
 func (x *exporter) add(path, content string) {
@@ -142,7 +148,7 @@ func leases(all []resource.Resource, network string) []lease {
 
 func (x *exporter) network(r resource.Resource, all []resource.Resource) {
 	n := r.Network
-	x.add(filepath.Join(NetworkDir, n.Bridge+".netdev"), header(r)+fmt.Sprintf(`[NetDev]
+	x.add(filepath.Join(NetworkDir, "10-"+n.Bridge+".netdev"), header(r)+fmt.Sprintf(`[NetDev]
 Name=%s
 Kind=bridge
 `, n.Bridge))
@@ -156,7 +162,7 @@ Kind=bridge
 	// spawnah's networks are IPv4 only.
 	b.WriteString("ConfigureWithoutCarrier=yes\nLinkLocalAddressing=no\nIPv6AcceptRA=no\n")
 	if n.Mode == config.ModeSwitch {
-		x.add(filepath.Join(NetworkDir, n.Bridge+".network"), b.String())
+		x.add(filepath.Join(NetworkDir, "10-"+n.Bridge+".network"), b.String())
 		return
 	}
 	b.WriteString("DHCPServer=yes\n")
@@ -165,24 +171,43 @@ Kind=bridge
 		b.WriteString("IPMasquerade=ipv4\n")
 	case config.ModeRouted:
 		b.WriteString("IPv4Forwarding=yes\n")
+	case config.ModeIsolated:
+		// Else another network's forwarding would reach this one too.
+		b.WriteString("IPv4Forwarding=no\n")
 	}
 	// A router and DNS servers only where there is a way out, and the
 	// network gives the default route.
 	out := n.Mode != config.ModeIsolated && !n.NoDefaultRoute
 	fmt.Fprintf(&b, "\n[DHCPServer]\nEmitRouter=%s\nEmitDNS=%s\n", yesNo(out), yesNo(out))
-	for _, l := range leases(all, r.Name) {
+	reserved := leases(all, r.Name)
+	if len(reserved) > 0 {
+		// networkd gives a reserved address to the first client ID that
+		// takes it: a short lease lets a guest whose ID changed have it
+		// sooner.
+		fmt.Fprintf(&b, "DefaultLeaseTimeSec=%d\nMaxLeaseTimeSec=%d\n", leaseTime, leaseTime)
+	}
+	for _, l := range reserved {
 		fmt.Fprintf(&b, "\n[DHCPServerStaticLease]\nMACAddress=%s\nAddress=%s\n", l.mac, l.ip)
 	}
-	x.add(filepath.Join(NetworkDir, n.Bridge+".network"), b.String())
+	x.add(filepath.Join(NetworkDir, "10-"+n.Bridge+".network"), b.String())
 
 	x.warn(r, "mode", "guests are not held to their own MAC and addresses: spawnah's guard has no networkd equivalent")
 	if n.Mode == config.ModeIsolated {
-		x.warn(r, "mode", "guests can reach the host: networkd has no firewall to keep them from it, only no forwarding to the outside")
+		x.warn(r, "mode", "guests can still reach the host: networkd keeps them in only by not forwarding, and has no firewall")
+	}
+	if n.Mode == config.ModeNAT {
+		x.warn(r, "mode", "new connections to the guests from the host's other links and networks are let in: spawnah's firewall drops them, and networkd has none")
+	}
+	if len(reserved) > 0 {
+		x.warn(r, "ip", "networkd gives a reserved address to the first client ID that takes it: a guest whose ID changes (a new machine-id, an ephemeral VM, a reinstall) waits for that lease to end, up to %d minutes, or for its file in /var/lib/systemd/network/dhcp-server-lease/ to be deleted", leaseTime/60)
 	}
 	if n.IsolateGuests && n.Mode != config.ModeIsolated {
 		x.warn(r, "isolate_guests", "ports are isolated on the bridge, but guests can still reach each other by way of the host")
 	}
 }
+
+// leaseTime is the lease, in seconds, on a network with reserved addresses.
+const leaseTime = 600
 
 func yesNo(b bool) string {
 	if b {
@@ -216,7 +241,7 @@ func (x *exporter) isolated(network string) bool {
 	return n != nil && n.IsolateGuests
 }
 
-// deps are the Wants= and After= of a guest's units on those it depends on.
+// deps are the After= of a guest's units on those it depends on.
 func (x *exporter) deps(names []string) string {
 	var b strings.Builder
 	for _, name := range names {
@@ -228,7 +253,9 @@ func (x *exporter) deps(names []string) string {
 		if d.Kind == resource.KindContainer {
 			u = ContainerUnit(resource.MachineName(d.Project, d.Name))
 		}
-		fmt.Fprintf(&b, "Wants=%s\nAfter=%s\n", u, u)
+		// Order only, as spawnah's: a guest that does not start by
+		// itself is not started for another.
+		fmt.Fprintf(&b, "After=%s\n", u)
 	}
 	return b.String()
 }
@@ -347,7 +374,9 @@ func (x *exporter) vm(r resource.Resource) {
 	if extra := unit.QEMUExtra(v, vnc); len(extra) > 0 {
 		fmt.Fprintf(&service, "Environment=\"SYSTEMD_VMSPAWN_QEMU_EXTRA=%s\"\n", strings.Join(extra, " "))
 	}
-	fmt.Fprintf(&service, "ExecStart=%s\nKillMode=mixed\nTimeoutStopSec=120\n", execLine(args...))
+	// vmspawn copies credentials to /var/tmp for QEMU, and a killed vmspawn
+	// leaves them there.
+	fmt.Fprintf(&service, "TemporaryFileSystem=/var/tmp:mode=0700\nExecStart=%s\nKillMode=mixed\nTimeoutStopSec=120\n", execLine(args...))
 	restart := map[string]string{"": "on-failure", "always": "always", "never": "no"}[v.Restart]
 	if v.Ephemeral {
 		restart = "always"
@@ -369,7 +398,7 @@ func (x *exporter) vm(r resource.Resource) {
 			filepath.Join(dir, "disk.raw"), resource.VMDir(r.Project, r.Name))
 	}
 	if v.Data > 0 {
-		fmt.Fprintf(&b, "# Its data disk is %s.\n", resource.DataPath(r.Project, r.Name))
+		fmt.Fprintf(&b, "# Its data disk is the volume %s, which must exist already: spawnah's is there.\n", resource.DataPath(r.Project, r.Name))
 	}
 	if !v.Manual {
 		fmt.Fprintf(&b, "# Start it at boot with: systemctl enable %s\n", name)
@@ -438,7 +467,7 @@ func (x *exporter) container(r resource.Resource) {
 	}
 	unknown = append(unknown, "environment")
 	for _, k := range sortedNames(ct.Env) {
-		fmt.Fprintf(&exec, "Environment=%s\n", nspawnQuote(k+"="+ct.Env[k]))
+		fmt.Fprintf(&exec, "Environment=%s\n", x.quote(r, "env", k+"="+ct.Env[k]))
 	}
 	if len(ct.Capabilities) > 0 {
 		fmt.Fprintf(&exec, "Capability=%s\n", strings.Join(ct.Capabilities, " "))
@@ -456,7 +485,7 @@ func (x *exporter) container(r resource.Resource) {
 	if len(argv) > 0 {
 		words := make([]string, len(argv))
 		for i, a := range argv {
-			words[i] = nspawnQuote(a)
+			words[i] = x.quote(r, "command", a)
 		}
 		fmt.Fprintf(&exec, "Parameters=%s\n", strings.Join(words, " "))
 	}
@@ -568,6 +597,9 @@ func (x *exporter) container(r resource.Resource) {
 		dev := deviceUnit(d)
 		fmt.Fprintf(&unitDeps, "Requires=%s\nAfter=%s\n", dev, dev)
 	}
+	if len(ct.NICs) > 0 {
+		unitDeps.WriteString("Wants=systemd-networkd.service\nAfter=systemd-networkd.service\n")
+	}
 	unitDeps.WriteString(x.deps(ct.DependsOn))
 	if ct.Memory > 0 {
 		fmt.Fprintf(&service, "MemoryMax=%d\n", ct.Memory)
@@ -594,6 +626,7 @@ func (x *exporter) container(r resource.Resource) {
 		fmt.Fprintf(&service, "ExecStart=\nExecStart=%s\n", execLine(args...))
 	}
 	if script := addressScript(ct.Machine, ifaces); script != "" {
+		x.warn(r, "networks", "its program may start before its MAC and addresses are set, from the host, just after nspawn starts it")
 		// Nothing in a container that runs one program sets its addresses.
 		fmt.Fprintf(&service, "ExecStartPost=%s\n", execLine("/bin/sh", "-ec", script))
 	}
@@ -662,13 +695,29 @@ func deviceUnit(ifname string) string {
 	return b.String() + ".device"
 }
 
-// nspawnQuote is a word for a .nspawn file's lists, which are split at
-// spaces and unquoted.
-func nspawnQuote(s string) string {
-	if s != "" && !strings.ContainsAny(s, " \t\"'\\") {
-		return s
+// quote is a word for a .nspawn file's lists, which nspawn splits at spaces
+// and unquotes, keeping any escape as written: so none is used, and a value
+// with both kinds of quote, or a line break, cannot be written.
+func (x *exporter) quote(r resource.Resource, setting, s string) string {
+	switch {
+	case strings.ContainsFunc(s, func(c rune) bool { return c < ' ' && c != '\t' || c == 0x7f }):
+		x.fail(hint.New(fmt.Sprintf("%s: %s: %q has a control character, which a .nspawn file cannot hold", r.ID(), setting, s),
+			"put it in a script in the image, or a bind, and run that"))
+	case strings.Contains(s, `"`) && strings.Contains(s, "'"):
+		x.fail(hint.New(fmt.Sprintf("%s: %s: %q has both kinds of quote, which a .nspawn file cannot hold", r.ID(), setting, s),
+			"put it in a script in the image, or a bind, and run that"))
+	case strings.Contains(s, `"`):
+		return "'" + s + "'"
+	case s == "" || strings.ContainsAny(s, " \t'"):
+		return `"` + s + `"`
 	}
-	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
+	return s
+}
+
+func (x *exporter) fail(err error) {
+	if x.err == nil {
+		x.err = err
+	}
 }
 
 func list(words []string) string {
