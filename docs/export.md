@@ -26,7 +26,9 @@ there already is never written over, and then nothing is written.
 - A VM's disk goes in `/var/lib/vmspawn/PROJECT-NAME/disk.raw`, and its TPM
   and firmware variables beside it: copy them from spawnah's, in
   `/var/lib/spawnah/PROJECT/vms/NAME`. A data disk's volume, in
-  `/var/lib/storage`, must exist already: spawnah's is there.
+  `/var/lib/storage`, must exist already: spawnah's is there. A VM's unit has
+  a `/var/tmp` of its own, so a credential or other file it reads must not be
+  under the host's `/var/tmp`.
 - `systemd-vmspawn` needs `ssh-keygen` (openssh-clients) and, for a VM with
   a TPM, `swtpm_setup` (swtpm-tools) on the host. A container's root goes in
   `/var/lib/machines/PROJECT-NAME`; the `.nspawn` file says how to put an
