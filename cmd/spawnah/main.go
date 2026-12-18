@@ -60,7 +60,8 @@ Commands:
   plan      Show what would change to make this host match the spec
   up        Make this host match the spec
   refresh   Only put a new disk by for each ephemeral VM whose image has
-            moved, for its next start: what a timer can run unattended
+            moved, for its next start, and restart each running container
+            whose image is all that has moved: what a timer can run unattended
   down      Stop everything in the spec's project, keeping disks
   destroy   Remove everything in the spec's project, disks included
   start     Start the VMs and containers named: spawnah start NAME...
@@ -1104,7 +1105,7 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 	if err != nil {
 		return exitError, err
 	}
-	desired, unchecked := e.resolved(ctx, cfg, resource.KindVM)
+	desired, unchecked := e.resolved(ctx, cfg, resource.KindVM, resource.KindContainer)
 	e.builtHere(cfg, existing)
 	all, _, err := e.diff(cfg, desired, existing)
 	if err != nil {
@@ -1113,7 +1114,7 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 	var actions []plan.Action
 	rest := 0
 	for _, a := range all {
-		if a.Op == plan.Refresh {
+		if refreshes(a) {
 			actions = append(actions, a)
 		} else {
 			rest++
@@ -1139,13 +1140,20 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 	// A refresh that could not look images up has failed, or a timer would
 	// report success for ever.
 	if unchecked > 0 {
-		return exitError, hint.New(fmt.Sprintf("%d image(s) could not be looked up, so their VMs were not checked", unchecked),
+		return exitError, hint.New(fmt.Sprintf("%d image(s) could not be looked up, so their VMs and containers were not checked", unchecked),
 			"the notes above say why")
 	}
 	if len(actions) == 0 {
-		fmt.Fprintln(e.stdout, "No ephemeral VM's image has moved.")
+		fmt.Fprintln(e.stdout, "No ephemeral VM's or running container's image has moved.")
 	}
 	return exitOK, nil
+}
+
+// refreshes reports whether a refresh does a, leaving the rest to up: a new
+// disk for an ephemeral VM, or the restart of a running container whose image
+// is all that moved. One that is stopped stays so.
+func refreshes(a plan.Action) bool {
+	return a.Op == plan.Refresh || a.ImageOnly && a.Existing.Active && !a.Existing.Disabled
 }
 
 func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error) {

@@ -43,6 +43,9 @@ type Action struct {
 	Existing *host.Existing
 	// Changes names the settings that differ, for Update and Replace.
 	Changes []string
+	// ImageOnly marks the Update of a container whose image has moved and
+	// nothing else: the restart a refresh may do.
+	ImageOnly bool
 }
 
 func (a Action) ID() string {
@@ -122,7 +125,8 @@ func DiffReplacing(desired []resource.Resource, existing []host.Existing, replac
 			if e.ImageDigest == "" {
 				why = "image (what it runs is not on record)"
 			}
-			a = Action{Op: Update, Desired: d, Existing: e, Changes: append([]string{why}, changes(d.SpecJSON(), e.Spec)...)}
+			a = Action{Op: Update, Desired: d, Existing: e, Changes: append([]string{why}, changes(d.SpecJSON(), e.Spec)...),
+				ImageOnly: e.Hash == d.Hash && !e.Edited}
 		case d.ImageDigest != "" && e.ImageDigest != "" && d.ImageDigest != e.ImageDigest:
 			a = Action{Op: Replace, Desired: d, Existing: e,
 				Changes: append([]string{"image (" + d.VM.Image + " has moved)"}, changes(d.SpecJSON(), e.Spec)...)}

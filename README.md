@@ -32,7 +32,7 @@ sudo spawnah destroy -f examples/lab.toml        # remove everything, disks incl
 Plan: 1 to update, 1 to replace.
 ```
 
-Also `refresh`, for ephemeral VMs whose image has moved, `images`, the cached
+Also `refresh`, for ephemeral VMs and running containers whose image has moved, `images`, the cached
 disks, and `start`, `stop`, `restart`, `ps`, `top`, `logs`, `stats`, `inspect`
 and `cp`, which behave as podman's do.
 

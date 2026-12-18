@@ -2,7 +2,7 @@
 complete -c spawnah -f
 complete -c spawnah -n __fish_use_subcommand -a plan -d 'show what would change'
 complete -c spawnah -n __fish_use_subcommand -a up -d 'make this host match the spec'
-complete -c spawnah -n __fish_use_subcommand -a refresh -d 'new disks for ephemeral VMs whose image has moved'
+complete -c spawnah -n __fish_use_subcommand -a refresh -d 'ephemeral VMs & running containers onto images that have moved'
 complete -c spawnah -n __fish_use_subcommand -a down -d 'stop everything, keeping disks'
 complete -c spawnah -n __fish_use_subcommand -a destroy -d 'remove everything, disks included'
 complete -c spawnah -n __fish_use_subcommand -a start -d 'start the VMs and containers named'

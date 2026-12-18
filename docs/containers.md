@@ -45,10 +45,14 @@ memory   = "256M"
   and user is not used: its `VOLUME`s are not made, so give each a bind, and
   its `EXPOSE`d ports are not published. A container is reached at its own
   address on a network, below, or shares the host's.
-- A tag is looked up at each `plan` and `up`, as for a VM. One that has moved
-  restarts the container on the image as it now is: an update, not a
-  replace, since the container keeps nothing. A name with a digest in it
-  never moves, and a `localhost/` one is not looked up.
+- A tag is looked up at each `plan`, `up` and `refresh`, as for a VM. One
+  that has moved restarts the container on the image as it now is: an
+  update, not a replace, since the container keeps nothing. A name with a
+  digest in it never moves, and a `localhost/` one is not looked up.
+- `spawnah refresh` does that restart unattended, for a running container
+  whose image is all that has moved, so the timer in [VMs](vms.md) keeps
+  containers on the current image too. One that is stopped stays so, and any
+  other change to it is left to `up`.
 - With no `networks` it shares the host's network: what it listens on, the
   host listens on. It cannot listen on a port below 1024 there, 80 and 443
   included: root in the container is not root on the host, and the host's

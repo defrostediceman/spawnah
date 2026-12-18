@@ -3,7 +3,7 @@
 ```bash
 spawnah plan    -f lab.toml           # what would change
 spawnah up      -f lab.toml           # make the host match the spec
-spawnah refresh -f lab.toml           # only new disks for ephemeral VMs whose image has moved
+spawnah refresh -f lab.toml           # only ephemeral VMs & running containers whose image has moved
 spawnah status                        # every installed project's state and addresses
 spawnah status  -f lab.toml           # one spec, including absent resources
 spawnah ps                            # every installed VM and container that is up

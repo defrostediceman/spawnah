@@ -6,7 +6,7 @@ _spawnah() {
   commands=(
     'plan:show what would change'
     'up:make this host match the spec'
-    'refresh:new disks for ephemeral VMs whose image has moved'
+    'refresh:ephemeral VMs & running containers onto images that have moved'
     'down:stop everything, keeping disks'
     'destroy:remove everything, disks included'
     'start:start the VMs and containers named'

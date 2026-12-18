@@ -1009,12 +1009,12 @@ func TestRefreshCommand(t *testing.T) {
 		f.out.Reset()
 		return run(f.env, append([]string{"refresh", "-f", f.specPath}, args...)), f.out.String()
 	}
-	if code, out := refresh("-y"); code != exitOK || !strings.Contains(out, "No ephemeral VM's image has moved.") {
+	if code, out := refresh("-y"); code != exitOK || !strings.Contains(out, "No ephemeral VM's or running container's image has moved.") {
 		t.Fatalf("nothing moved: code %d\n%s", code, out)
 	}
 	// A registry that cannot be asked is a failure, not "nothing moved".
 	f.env.digest = func(context.Context, string, string) (string, error) { return "", errors.New("no route") }
-	if code, out := refresh(); code != exitError || !strings.Contains(out, "could not be looked up") || strings.Contains(out, "No ephemeral VM's image has moved") {
+	if code, out := refresh(); code != exitError || !strings.Contains(out, "could not be looked up") || strings.Contains(out, "No ephemeral VM's or running container's image has moved") {
 		t.Errorf("registry unreachable: code %d\n%s", code, out)
 	}
 	// Another command at work on the project: a timer's refresh stands aside.
@@ -1768,5 +1768,26 @@ networks = ["lan"]
 	f.out.Reset()
 	if code := run(f.env, []string{"plan", "-e", "prod=x", "-f", f.specPath}); code == exitOK || !strings.Contains(f.out.String(), "want an environment's name") {
 		t.Errorf("-e with =: code %d\n%s", code, f.out)
+	}
+}
+
+// A refresh restarts a running container whose image alone moved, and leaves
+// a stopped one, and any other change, to up.
+func TestRefreshesContainers(t *testing.T) {
+	ct := &resource.Resource{Kind: resource.KindContainer, Name: "mirror"}
+	for _, tc := range []struct {
+		name string
+		a    plan.Action
+		want bool
+	}{
+		{"running", plan.Action{Op: plan.Update, Desired: ct, Existing: &host.Existing{Active: true}, ImageOnly: true}, true},
+		{"stopped", plan.Action{Op: plan.Update, Desired: ct, Existing: &host.Existing{}, ImageOnly: true}, false},
+		{"kept down", plan.Action{Op: plan.Update, Desired: ct, Existing: &host.Existing{Active: true, Disabled: true}, ImageOnly: true}, false},
+		{"other change", plan.Action{Op: plan.Update, Desired: ct, Existing: &host.Existing{Active: true}}, false},
+		{"ephemeral VM", plan.Action{Op: plan.Refresh}, true},
+	} {
+		if got := refreshes(tc.a); got != tc.want {
+			t.Errorf("%s: refreshes = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
