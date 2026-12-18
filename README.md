@@ -85,21 +85,25 @@ and run nothing at install beyond `systemd-tmpfiles`. Elsewhere,
 `spawnah completion bash|zsh|fish` prints a shell's completion script.
 
 For image-based hosts, such as bootc or Fedora Atomic, each release also has
-a system extension of each RPM, `spawnah-x86-64.raw` and `spawnah-arm64.raw`,
-in `SHA256SUMS` and signed as the rest. Their names carry no version, so
-`releases/latest/download/spawnah-x86-64.raw` is always the newest release's.
-It holds the RPM's files, with the SELinux labels Fedora gives them, and
-merges on any distribution with systemd 252 or later. It does not bring what
-spawnah needs, such as systemd-vmspawn, QEMU and podman, which the host has.
-`systemd-sysext` merges it into `/usr` at boot from `/var/lib/extensions`:
+a system extension of each RPM, `spawnah_VERSION_x86-64.raw` and
+`spawnah_VERSION_arm64.raw`, in `SHA256SUMS` and signed as the rest: the
+names systemd-sysupdate's pattern `spawnah_@v_%a.raw` reads, with
+`https://github.com/defrostediceman/spawnah/releases/latest/download` as the
+place it looks. It holds the RPM's files, with the SELinux labels Fedora gives
+them, and merges on any distribution with systemd 252 or later. It does not
+bring what spawnah needs, such as systemd-vmspawn, QEMU and podman, which the
+host has. `systemd-sysext` merges it into `/usr` at boot from
+`/var/lib/extensions`:
 
 ```bash
-gh release download -R defrostediceman/spawnah -p 'spawnah-x86-64.raw*' -p SHA256SUMS
+v=0.11.0  # the release's version
+gh release download "v$v" -R defrostediceman/spawnah -p "spawnah_${v}_x86-64.raw*" -p SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
-cosign verify-blob --bundle spawnah-x86-64.raw.sigstore.json \
+cosign verify-blob --bundle "spawnah_${v}_x86-64.raw.sigstore.json" \
     --certificate-identity https://github.com/defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main \
-    --certificate-oidc-issuer https://token.actions.githubusercontent.com spawnah-x86-64.raw
-sudo install -D -m 0644 spawnah-x86-64.raw /var/lib/extensions/spawnah.raw
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+    --certificate-github-workflow-repository defrostediceman/spawnah "spawnah_${v}_x86-64.raw"
+sudo install -D -m 0644 "spawnah_${v}_x86-64.raw" /var/lib/extensions/spawnah.raw
 sudo systemd-sysext refresh
 ```
 
