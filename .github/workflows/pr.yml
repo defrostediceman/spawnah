@@ -34,6 +34,7 @@ jobs:
       - uses: defrostediceman/actions/setup-just@main
       - uses: defrostediceman/actions/setup-podman@main
       - run: just ci
+      - run: just sysext-merge-test
 
   e2e:
     name: End to end

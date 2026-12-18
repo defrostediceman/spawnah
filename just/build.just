@@ -61,6 +61,69 @@ rpm dir=dist:
     done
     ls "$dir"/*.rpm
 
+# A systemd-sysext image of each RPM in dir, for image-based hosts such as bootc: the RPM's files,
+# for any distribution with systemd 252 or later, and the RPM's architecture, built by the shared
+# sysext recipe. Its needs, such as QEMU, are not in it: the host has them.
+[group('ci')]
+[positional-arguments]
+sysext dir=dist:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir=$(realpath -e "${1:-{{ dist }}}")
+    shopt -s failglob
+    rpms=("$dir"/spawnah-*.rpm)
+    shopt -u failglob
+    (( ${#rpms[@]} == 2 )) || { echo "sysext: want the two RPMs in $dir, not ${#rpms[@]}" >&2; exit 1; }
+    rm -f "$dir"/spawnah-*.raw
+    actions=$({{ just_executable() }} --justfile {{ justfile() }} _actions)
+    for r in "${rpms[@]}"; do
+        [[ "${r##*/}" =~ ^spawnah-(.+)-1\.(x86_64|aarch64)\.rpm$ ]] || { echo "sysext: $r is not a spawnah RPM" >&2; exit 1; }
+        v=${BASH_REMATCH[1]} arch=x86-64
+        [[ ${BASH_REMATCH[2]} == x86_64 ]] || arch=arm64
+        SYSEXT_NAME=spawnah SYSEXT_VERSION="$v" SYSEXT_ARCH="$arch" SYSEXT_RPMS="$r" GITHUB_OUTPUT= \
+            {{ just_executable() }} --justfile "$actions/just/shared.just" --working-directory "{{ root }}" sysext "$dir" \
+            2> >(grep -v "has scriptlets or triggers" >&2)
+    done
+    ls "$dir"/*.raw
+
+# Each sysext image holds exactly its RPM's files and an extension-release for any distribution and
+# the RPM's architecture, every path with an SELinux label, and this machine's spawnah runs from it
+[group('ci')]
+sysext-check dir=dist:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    d=$(realpath -e "{{ dir }}")
+    podman run --rm -v "$d:/dist:ro,z" {{ fedora_image }} bash -euo pipefail -c '
+        fail() { echo "sysext-check: $1" >&2; exit 1; }
+        dnf -q install -y squashfs-tools cpio >/dev/null 2>&1 || fail "dnf could not install squashfs-tools and cpio"
+        shopt -s failglob
+        cd /dist
+        id=/usr/lib/extension-release.d/extension-release.spawnah
+        case $(uname -m) in x86_64) native=x86-64 ;; aarch64) native=arm64 ;; esac
+        for pair in x86_64:x86-64 aarch64:arm64; do
+            rarch=${pair%:*} arch=${pair#*:}
+            rpm=(spawnah-*-1."$rarch".rpm) raw=(spawnah-*-"$arch".raw)
+            (( ${#rpm[@]} == 1 && ${#raw[@]} == 1 )) || fail "not one RPM and one image for $arch"
+            [[ ${raw[0]} == "${rpm[0]%-1."$rarch".rpm}-$arch.raw" ]] || fail "${raw[0]} is not the image of ${rpm[0]}"
+            want=$( (rpm -qp --nosignature --qf "[%{FILEMODES:perms} %{FILENAMES}\n]" "${rpm[0]}"; echo "- $id") \
+                | awk "\$1 !~ /^d/ {print \$2}" | LC_ALL=C sort)
+            out=$(mktemp -d)
+            unsquashfs -q -n -no-xattrs -d "$out/root" "${raw[0]}"
+            got=$(cd "$out/root" && find . ! -type d -printf "/%P\n" | LC_ALL=C sort)
+            [[ $got == "$want" ]] || fail "${raw[0]} does not hold the files of ${rpm[0]}: $(diff <(echo "$want") <(echo "$got") || true)"
+            release=$(<"$out/root$id")
+            [[ $release == "ID=_any"$'"'"'\n'"'"'"ARCHITECTURE=$arch"$'"'"'\n'"'"'"SYSEXT_SCOPE=system" ]] || fail "${raw[0]}: $id says: $release"
+            [[ $(stat -c %u:%g:%a "$out/root/usr/bin/spawnah") == 0:0:755 ]] || fail "${raw[0]}: spawnah has the wrong owner or mode"
+            [[ $(rpm2cpio "${rpm[0]}" | cpio -i --quiet --to-stdout ./usr/bin/spawnah | sha256sum) == "$(sha256sum < "$out/root/usr/bin/spawnah")" ]] \
+                || fail "${raw[0]} does not hold the spawnah of ${rpm[0]}"
+            labels=$(unsquashfs -q -pf /dev/stdout "${raw[0]}" | grep -ac " x security\.selinux=system_u:object_r:")
+            paths=$(cd "$out/root" && find usr | wc -l)
+            (( labels == paths )) || fail "${raw[0]}: $labels SELinux labels for $paths paths"
+            [[ $arch == "$native" ]] || continue
+            "$out/root/usr/bin/spawnah" version
+        done
+        echo "sysext-check: $(ls spawnah-*.raw | wc -l) images"'
+
 # Each RPM's files under /usr only, its needs all in Fedora, and the x86_64
 # one installed in a clean Fedora
 [group('ci')]
@@ -143,3 +206,27 @@ reproducible:
     just rpm "$b"
     diff -r "$a" "$b"
     echo "reproducible: $(ls "$a" | wc -l) binaries & rpms byte-identical"
+
+# GitHub's runners only: merges this machine's sysext image into /usr with systemd-sysext, runs
+# spawnah from it, and unmerges it
+[group('ci')]
+sysext-merge-test dir=dist:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] || { echo "sysext-merge-test changes /usr: GitHub's runners only" >&2; exit 1; }
+    [[ "${ACT:-}" != true ]] || { echo "sysext-merge-test changes /usr: not under act, which runs on this host" >&2; exit 1; }
+    case $(uname -m) in x86_64) arch=x86-64 ;; aarch64) arch=arm64 ;; esac
+    shopt -s failglob
+    raw=("{{ dir }}"/spawnah-*-"$arch".raw)
+    command -v systemd-sysext >/dev/null || { sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq systemd-container; }
+    [[ ! -e /usr/bin/spawnah ]] || { echo "/usr/bin/spawnah is there already" >&2; exit 1; }
+    sudo install -D -m 0644 "${raw[0]}" "/run/extensions/spawnah.raw"
+    trap 'sudo systemd-sysext unmerge || true; sudo rm -f /run/extensions/spawnah.raw' EXIT
+    sudo systemd-sysext refresh
+    systemd-sysext status
+    /usr/bin/spawnah version
+    /usr/bin/spawnah config -f examples/lab.toml >/dev/null
+    for f in /usr/lib/tmpfiles.d/spawnah.conf /usr/share/man/man1/spawnah.1 /usr/share/bash-completion/completions/spawnah; do
+        test -s "$f" || { echo "sysext-merge-test: $f is not merged" >&2; exit 1; }
+    done
+    echo "sysext-merge-test: merged and ran ${raw[0]##*/}"

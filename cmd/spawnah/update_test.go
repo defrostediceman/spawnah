@@ -173,3 +173,23 @@ func TestChecksumsAndAtomicReplacement(t *testing.T) {
 		t.Fatalf("replacement mode %v", info.Mode())
 	}
 }
+
+// An RPM's or a system extension's spawnah, in /usr but not /usr/local, is
+// updated as it came: update downloads and changes nothing.
+func TestUpdateLeavesUsrAlone(t *testing.T) {
+	for _, bin := range []string{"/usr/bin/spawnah", "/usr//sbin/../bin/spawnah"} {
+		var out bytes.Buffer
+		e := env{
+			stdout: &out, stderr: &out, bin: bin,
+			run: func(_ context.Context, name string, args ...string) ([]byte, error) {
+				t.Fatalf("%s: ran %s %q", bin, name, args)
+				return nil, nil
+			},
+			checkBin:      func(string) error { return nil },
+			installUpdate: func(string, string, string) error { t.Fatalf("%s: installed", bin); return nil },
+		}
+		if code := cmdUpdate(e, nil); code != exitError || !strings.Contains(out.String(), "dnf upgrade spawnah") {
+			t.Errorf("%s: code %d, output %q", bin, code, out.String())
+		}
+	}
+}

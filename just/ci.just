@@ -3,7 +3,7 @@
 tool := "go tool -modfile=tools/go.mod"
 
 [group('ci')]
-ci: check build static-check rpm rpm-check reproducible
+ci: check build static-check rpm rpm-check sysext sysext-check reproducible
 
 [group('ci')]
 check: mod fmt-check vet lint licence-check vuln test test-race install-alone
