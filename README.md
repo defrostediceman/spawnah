@@ -86,14 +86,12 @@ and run nothing at install beyond `systemd-tmpfiles`. Elsewhere,
 
 For image-based hosts, such as bootc or Fedora Atomic, each release also has
 a system extension of each RPM, `spawnah_VERSION_x86-64.raw` and
-`spawnah_VERSION_arm64.raw`, in `SHA256SUMS` and signed as the rest: the
-names systemd-sysupdate's pattern `spawnah_@v_%a.raw` reads, with
-`https://github.com/defrostediceman/spawnah/releases/latest/download` as the
-place it looks. It holds the RPM's files, with the SELinux labels Fedora gives
-them, and merges on any distribution with systemd 252 or later. It does not
-bring what spawnah needs, such as systemd-vmspawn, QEMU and podman, which the
-host has. `systemd-sysext` merges it into `/usr` at boot from
-`/var/lib/extensions`:
+`spawnah_VERSION_arm64.raw`, in `SHA256SUMS` and signed as the rest. It holds
+the RPM's files, with the SELinux labels Fedora gives them, and merges on any
+distribution with systemd 252 or later, under that name or any other. It does
+not bring what spawnah needs, such as systemd-vmspawn, QEMU and podman, which
+the host has. `systemd-sysext` merges it into `/usr` at boot from
+`/var/lib/extensions`, after it is checked against the release's tag:
 
 ```bash
 v=0.11.0  # the release's version
@@ -102,10 +100,16 @@ sha256sum --ignore-missing -c SHA256SUMS
 cosign verify-blob --bundle "spawnah_${v}_x86-64.raw.sigstore.json" \
     --certificate-identity https://github.com/defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-    --certificate-github-workflow-repository defrostediceman/spawnah "spawnah_${v}_x86-64.raw"
+    --certificate-github-workflow-repository defrostediceman/spawnah \
+    --certificate-github-workflow-ref "refs/tags/v$v" "spawnah_${v}_x86-64.raw"
 sudo install -D -m 0644 "spawnah_${v}_x86-64.raw" /var/lib/extensions/spawnah.raw
 sudo systemd-sysext refresh
 ```
+
+Keep one spawnah image in `/var/lib/extensions`: two would both be merged.
+The names are the ones systemd-sysupdate's pattern `spawnah_@v_%a.raw` reads,
+but a release has no `SHA256SUMS.gpg`, so sysupdate cannot check one: it
+would need `Verify=no`, with nothing but HTTPS behind what it installs.
 
 A newer image is installed the same way. `spawnah update` updates only a copy
 outside `/usr`: one from an RPM or an extension is updated as it came.

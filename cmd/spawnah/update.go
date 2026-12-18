@@ -85,8 +85,8 @@ func cmdUpdate(e env, args []string) int {
 	// /usr, but for /usr/local, is the package manager's, or a system
 	// extension's, which is read-only
 	if b := filepath.Clean(e.bin) + "/"; strings.HasPrefix(b, "/usr/") && !strings.HasPrefix(b, "/usr/local/") {
-		return e.fail(hint.New(e.bin+" is in /usr, which an RPM or a system extension put there",
-			"update it as it came: dnf upgrade spawnah, or a newer spawnah-VERSION-ARCH.raw in /var/lib/extensions"))
+		return e.fail(hint.New(e.bin+" is in /usr, which update leaves to what put it there",
+			"update it as it came: dnf upgrade spawnah, a newer system extension in /var/lib/extensions, or just install-release into /usr/local/bin"))
 	}
 	if e.installUpdate == nil {
 		e.installUpdate = installUpdate

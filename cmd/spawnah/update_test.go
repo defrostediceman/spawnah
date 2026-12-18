@@ -177,6 +177,9 @@ func TestChecksumsAndAtomicReplacement(t *testing.T) {
 // An RPM's or a system extension's spawnah, in /usr but not /usr/local, is
 // updated as it came: update downloads and changes nothing.
 func TestUpdateLeavesUsrAlone(t *testing.T) {
+	if runtime.GOOS != "linux" || (runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64") {
+		t.Skip("release binaries are for Linux amd64 and arm64")
+	}
 	for _, bin := range []string{"/usr/bin/spawnah", "/usr//sbin/../bin/spawnah"} {
 		var out bytes.Buffer
 		e := env{
