@@ -1112,6 +1112,7 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 		return exitError, err
 	}
 	var actions []plan.Action
+	var applyErr error
 	rest := 0
 	for _, a := range all {
 		if refreshes(a) {
@@ -1128,14 +1129,39 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 		}
 		plan.Render(e.stdout, actions)
 		fmt.Fprintln(e.stdout)
-		if err := e.applyLocked(ctx, cfg, actions, e.vmspawnCheck(ctx, actions)); err != nil {
-			return exitError, err
+		// The VMs' new disks first, then each container on its own: one that
+		// cannot be restarted holds up neither the VMs nor the others.
+		var vms []plan.Action
+		var cts [][]plan.Action
+		for _, a := range actions {
+			if a.Op == plan.Refresh {
+				vms = append(vms, a)
+			} else {
+				cts = append(cts, []plan.Action{a})
+			}
 		}
-		e.dropSuperseded(superseded(actions))
-		fmt.Fprintln(e.stdout, "\nDone.")
+		var errs []error
+		var done []plan.Action
+		for _, batch := range append([][]plan.Action{vms}, cts...) {
+			if len(batch) == 0 {
+				continue
+			}
+			if err := e.applyLocked(ctx, cfg, batch, e.vmspawnCheck(ctx, batch)); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", batch[0].ID(), err))
+				continue
+			}
+			done = append(done, batch...)
+		}
+		e.dropSuperseded(superseded(done))
+		if applyErr = errors.Join(errs...); applyErr == nil {
+			fmt.Fprintln(e.stdout, "\nDone.")
+		}
 	}
 	if rest > 0 {
 		fmt.Fprintf(e.stdout, "%d other change(s) are left for spawnah up; spawnah plan shows them.\n", rest)
+	}
+	if applyErr != nil {
+		return exitError, applyErr
 	}
 	// A refresh that could not look images up has failed, or a timer would
 	// report success for ever.
@@ -1151,9 +1177,14 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 
 // refreshes reports whether a refresh does a, leaving the rest to up: a new
 // disk for an ephemeral VM, or the restart of a running container whose image
-// is all that moved. One that is stopped stays so.
+// is all that moved. One that is stopped stays so. A container started by hand
+// is never enabled, so only one kept down by down reads as disabled.
 func refreshes(a plan.Action) bool {
-	return a.Op == plan.Refresh || a.ImageOnly && a.Existing.Active && !a.Existing.Disabled
+	if a.Op == plan.Refresh {
+		return true
+	}
+	manual := a.Desired != nil && a.Desired.Container != nil && a.Desired.Container.Manual
+	return a.ImageOnly && a.Existing.Active && (manual || !a.Existing.Disabled)
 }
 
 func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error) {

@@ -1774,7 +1774,8 @@ networks = ["lan"]
 // A refresh restarts a running container whose image alone moved, and leaves
 // a stopped one, and any other change, to up.
 func TestRefreshesContainers(t *testing.T) {
-	ct := &resource.Resource{Kind: resource.KindContainer, Name: "mirror"}
+	ct := &resource.Resource{Kind: resource.KindContainer, Name: "mirror", Container: &resource.Container{}}
+	manual := &resource.Resource{Kind: resource.KindContainer, Name: "mirror", Container: &resource.Container{Manual: true}}
 	for _, tc := range []struct {
 		name string
 		a    plan.Action
@@ -1783,6 +1784,8 @@ func TestRefreshesContainers(t *testing.T) {
 		{"running", plan.Action{Op: plan.Update, Desired: ct, Existing: &host.Existing{Active: true}, ImageOnly: true}, true},
 		{"stopped", plan.Action{Op: plan.Update, Desired: ct, Existing: &host.Existing{}, ImageOnly: true}, false},
 		{"kept down", plan.Action{Op: plan.Update, Desired: ct, Existing: &host.Existing{Active: true, Disabled: true}, ImageOnly: true}, false},
+		{"started by hand", plan.Action{Op: plan.Update, Desired: manual, Existing: &host.Existing{Active: true, Disabled: true}, ImageOnly: true}, true},
+		{"by hand, stopped", plan.Action{Op: plan.Update, Desired: manual, Existing: &host.Existing{Disabled: true}, ImageOnly: true}, false},
 		{"other change", plan.Action{Op: plan.Update, Desired: ct, Existing: &host.Existing{Active: true}}, false},
 		{"ephemeral VM", plan.Action{Op: plan.Refresh}, true},
 	} {

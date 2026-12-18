@@ -51,8 +51,10 @@ memory   = "256M"
   digest in it never moves, and a `localhost/` one is not looked up.
 - `spawnah refresh` does that restart unattended, for a running container
   whose image is all that has moved, so the timer in [VMs](vms.md) keeps
-  containers on the current image too. One that is stopped stays so, and any
-  other change to it is left to `up`.
+  containers on the current image too, one started by hand included. One
+  that is stopped stays so, and any other change to it is left to `up`. Each
+  container is restarted on its own, after the VMs' new disks: one that
+  cannot be stops neither the VMs nor the others, and `refresh` exits 1.
 - With no `networks` it shares the host's network: what it listens on, the
   host listens on. It cannot listen on a port below 1024 there, 80 and 443
   included: root in the container is not root on the host, and the host's
