@@ -106,12 +106,17 @@ sudo install -D -m 0644 "spawnah_${v}_x86-64.raw" /var/lib/extensions/spawnah.ra
 sudo systemd-sysext refresh
 ```
 
-Keep one spawnah image in `/var/lib/extensions`: two would both be merged.
+Keep one spawnah image in `/var/lib/extensions`: two would both be merged. A
+newer image is installed the same way. `spawnah update` updates only a copy
+outside `/usr`: one from an RPM or an extension is updated as it came.
+
 systemd-sysupdate can keep it up to date instead, with `Verify=yes`: from
 v0.13.0, each release's `SHA256SUMS` is also signed as `SHA256SUMS.gpg` by
 [defrostediceman's sums key](https://github.com/defrostediceman/actions#sums-signing-key),
 fingerprint `8C6B7F56D40A521D14B12B90A119E03F2C621DB5`, which the host needs in
-`/etc/systemd/import-pubring.pgp`. A transfer such as
+`/etc/systemd/import-pubring.pgp`. That file, once there, is read in place of
+an `/etc/systemd/import-pubring.gpg`: put any keys that holds in it too. A
+transfer such as
 `/etc/sysupdate.spawnah.d/spawnah.transfer`, with `systemd-sysupdate -C spawnah update`:
 
 ```ini
@@ -134,9 +139,6 @@ InstancesMax=2
 It keeps two versions in `/var/lib/extensions.d`, and points
 `/var/lib/extensions/spawnah.raw` at the newest, so only that one merges;
 `systemd-sysext refresh` then takes it up. `latest` skips prereleases.
-
-A newer image is installed the same way. `spawnah update` updates only a copy
-outside `/usr`: one from an RPM or an extension is updated as it came.
 
 To update an installed copy with the same checks:
 
