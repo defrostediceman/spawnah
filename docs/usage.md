@@ -9,6 +9,7 @@ spawnah status  -f lab.toml           # one spec, including absent resources
 spawnah ps                            # every installed VM and container that is up
 spawnah ps      -f lab.toml [web]     # one spec, or the processes in one; also top
 spawnah exec    -f lab.toml -it web   # a shell in a VM or container, or a command after its name
+spawnah exec    -it vm.web            # with no spec, by the name spawnah ps shows: lab/vm.web, vm.web or web
 spawnah logs    -f lab.toml -F web    # what it printed, and goes on printing
 spawnah stats   -f lab.toml           # processor, memory and disk each one uses
 spawnah inspect -f lab.toml web       # all spawnah knows of it, as JSON

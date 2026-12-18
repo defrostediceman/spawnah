@@ -21,10 +21,62 @@ import (
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/console"
 	"github.com/defrostediceman/spawnah/internal/hint"
+	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/resource"
 )
 
-const execUsage = "usage: spawnah exec [-f FILE] [-u USER] [-it] NAME [COMMAND [ARG...]]"
+const execUsage = "usage: spawnah exec [-f FILE] [-u USER] [-it] NAME [COMMAND [ARG...]]; NAME as the spec or spawnah ps names it"
+
+// installedTarget is the project of a VM or container that is installed on
+// the host, found by its name as spawnah ps shows it: NAME, vm.NAME,
+// container.NAME, or any of those after PROJECT/. The spec it gives knows
+// only the project and that one name, which is all exec needs.
+func installedTarget(e env, arg string) (*config.Config, string, error) {
+	project, id, scoped := strings.Cut(arg, "/")
+	if !scoped {
+		project, id = "", arg
+	}
+	xs, err := host.DiscoverAll(e.unitDir)
+	if err != nil {
+		return nil, "", err
+	}
+	var found []host.Existing
+	var all []string
+	for _, x := range xs {
+		if x.Kind != resource.KindVM && x.Kind != resource.KindContainer {
+			continue
+		}
+		all = append(all, x.Project+"/"+x.ID())
+		if (project == "" || x.Project == project) && (id == x.Name || id == x.ID()) {
+			found = append(found, x)
+		}
+	}
+	sort.Strings(all)
+	switch len(found) {
+	case 0:
+		if len(all) == 0 {
+			return nil, "", hint.New(fmt.Sprintf("no spec here, and no VM or container is installed for %q", arg), "name the spec file with -f FILE")
+		}
+		return nil, "", hint.New(fmt.Sprintf("no spec here, and no VM or container %q is installed", arg),
+			"name one as spawnah ps does: %s; or the spec with -f FILE", strings.Join(all, ", "))
+	case 1:
+	default:
+		var names []string
+		for _, x := range found {
+			names = append(names, x.Project+"/"+x.ID())
+		}
+		sort.Strings(names)
+		return nil, "", hint.New(fmt.Sprintf("%q is installed more than once", arg), "name the one meant: %s", strings.Join(names, ", "))
+	}
+	x := found[0]
+	cfg := &config.Config{Project: x.Project}
+	if x.Kind == resource.KindVM {
+		cfg.VMs = map[string]config.VM{x.Name: {}}
+	} else {
+		cfg.Containers = map[string]config.Container{x.Name: {}}
+	}
+	return cfg, x.Name, nil
+}
 
 // execUserRe is what -u takes: root, or a user and group number inside the
 // container.
@@ -40,6 +92,16 @@ func cmdExec(ctx context.Context, e env, cfg *config.Config, name string, argv [
 	user, mode := o.user, o.mode
 	if user != "" && !execUserRe.MatchString(user) {
 		return exitError, hint.New(fmt.Sprintf("-u %s: not root or a user number", user), "give root, a number such as 1000, or 1000:1000")
+	}
+	// As ps names them: vm.NAME or container.NAME.
+	if bare, ok := strings.CutPrefix(name, "vm."); ok {
+		if _, isVM := cfg.VMs[bare]; isVM {
+			name = bare
+		}
+	} else if bare, ok := strings.CutPrefix(name, "container."); ok {
+		if _, isCt := cfg.Containers[bare]; isCt {
+			name = bare
+		}
 	}
 	if _, ok := cfg.VMs[name]; ok {
 		return e.execVM(ctx, cfg, name, argv, o)

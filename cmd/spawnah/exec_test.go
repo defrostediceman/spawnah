@@ -140,3 +140,80 @@ func TestExec(t *testing.T) {
 		t.Errorf("not root: code %d\n%s", code, out)
 	}
 }
+
+// With no spec, exec finds what to run in from what is installed, by the
+// names spawnah ps shows.
+func TestExecWithoutSpec(t *testing.T) {
+	f := newFixture(t)
+	f.env.root = true
+	f.writeSpec("project = \"lab\"\n[vm.runner1]\nimage = \"x\"\n[env.dev.vm.api]\nimage = \"x\"\n")
+	f.install()
+	// a container's unit, as up writes one, needs its image unpacked
+	ct := "[Service]\nExecStart=/bin/true\n\n[X-Spawnah]\nProject=lab\nKind=ct\nName=web\nHash=x\nBase=t1\nSpec={}\n"
+	if err := os.WriteFile(filepath.Join(f.env.unitDir, "spawnah-lab-ct-web.service"), []byte(ct), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.writeSpec("project = \"ci\"\n[vm.runner1]\nimage = \"x\"\n")
+	f.install()
+	t.Chdir(t.TempDir()) // no spawnah.toml here
+	var shown []string
+	f.env.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if name == "machinectl" && len(args) > 1 && args[0] == "show" {
+			shown = append(shown, args[1])
+		}
+		return nil, errors.New("not running")
+	}
+	exec := func(args ...string) (int, string, []string) {
+		f.out.Reset()
+		shown = nil
+		return run(f.env, append([]string{"exec"}, args...)), f.out.String(), shown
+	}
+	for arg, machine := range map[string]string{
+		"lab/vm.runner1": "lab-runner1", "ci/runner1": "ci-runner1", "container.web": "lab-web",
+		"web": "lab-web", "vm.dev-api": "lab-dev-api", "lab/dev-api": "lab-dev-api",
+	} {
+		code, out, got := exec(arg, "true")
+		if code != exitError || len(got) == 0 || got[0] != machine || !strings.Contains(out, "is not running") {
+			t.Errorf("exec %s: code %d, machinectl show %q\n%s", arg, code, got, out)
+		}
+	}
+	// In two projects: the one meant is asked for.
+	if code, out, got := exec("vm.runner1"); code != exitError || len(got) != 0 ||
+		!strings.Contains(out, `"vm.runner1" is installed more than once`) || !strings.Contains(out, "ci/vm.runner1, lab/vm.runner1") {
+		t.Errorf("ambiguous: code %d, %q\n%s", code, got, out)
+	}
+	for _, arg := range []string{"nope", "lab/vm.web", "ci/web", "network.x", "vm.lab/runner1"} {
+		if code, out, got := exec(arg); code != exitError || len(got) != 0 || !strings.Contains(out, "is installed") {
+			t.Errorf("exec %s: code %d, %q\n%s", arg, code, got, out)
+		}
+	}
+	// A spec named that is missing is an error, as before.
+	if code, out, _ := exec("-f", "gone.toml", "web"); code != exitError || !strings.Contains(out, "-f FILE") {
+		t.Errorf("missing -f: code %d\n%s", code, out)
+	}
+}
+
+// With a spec, exec takes ps's names too.
+func TestExecPsNames(t *testing.T) {
+	f := newFixture(t)
+	f.env.root = true
+	f.writeSpec("project = \"lab\"\n[vm.runner1]\nimage = \"x\"\n[container.web]\nimage = \"x\"\n")
+	var shown []string
+	f.env.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if name == "machinectl" && len(args) > 1 && args[0] == "show" {
+			shown = append(shown, args[1])
+		}
+		return nil, errors.New("not running")
+	}
+	for arg, machine := range map[string]string{"vm.runner1": "lab-runner1", "runner1": "lab-runner1", "container.web": "lab-web"} {
+		f.out.Reset()
+		shown = nil
+		if code := run(f.env, []string{"exec", "-f", f.specPath, arg, "true"}); code != exitError || len(shown) == 0 || shown[0] != machine {
+			t.Errorf("exec %s: code %d, machinectl show %q\n%s", arg, code, shown, f.out.String())
+		}
+	}
+	f.out.Reset()
+	if code := run(f.env, []string{"exec", "-f", f.specPath, "container.runner1"}); code != exitError || !strings.Contains(f.out.String(), "no VM or container") {
+		t.Errorf("container.runner1: code %d\n%s", code, f.out.String())
+	}
+}
