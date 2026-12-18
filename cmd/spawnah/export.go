@@ -56,12 +56,21 @@ func cmdExport(e env, args []string) int {
 			return e.fail(hint.New(fmt.Sprintf("export: the spec has no VM, container or network %q", n), exportUsage))
 		}
 	}
-	files, warnings := export.Render(all, func(r resource.Resource) bool {
+	files, warnings, err := export.Render(all, func(r resource.Resource) bool {
 		if !e.picked(cfg, r.Kind, r.Name) {
 			return false
 		}
 		return len(named) == 0 || slices.Contains(named, r.Name) || slices.Contains(named, r.ID())
 	})
+	// Whatever happens next.
+	defer func() {
+		for _, w := range warnings {
+			fmt.Fprintf(e.stderr, "warning: %s\n", w)
+		}
+	}()
+	if err != nil {
+		return e.fail(err)
+	}
 	if *out == "" {
 		for i, f := range files {
 			if i > 0 {
@@ -71,9 +80,6 @@ func cmdExport(e env, args []string) int {
 		}
 	} else if err := writeExport(*out, files); err != nil {
 		return e.fail(err)
-	}
-	for _, w := range warnings {
-		fmt.Fprintf(e.stderr, "warning: %s\n", w)
 	}
 	return exitOK
 }
