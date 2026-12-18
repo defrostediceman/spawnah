@@ -159,9 +159,9 @@ way a VM is:
   `/run/systemd/resolve/resolv.conf`; `up` refuses one on networks without
   that file. One on `isolated` networks only, which could reach no server,
   is given none.
-- The first container on a network restarts the network, and the VMs on
-  it, once: a network that was started by an older spawnah would not hold
-  the container's port to its addresses.
+- A container joining or leaving a network changes nothing else: the
+  network, and the VMs and containers already on it, keep running. Its
+  daemon reads the containers on it as it does VMs.
 - The namespace lets an unprivileged program listen on ports below 1024 and
   ping. Root in the container is an unprivileged user on the host and has
   no say over the namespace otherwise: it cannot change its addresses or

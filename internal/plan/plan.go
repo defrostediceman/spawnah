@@ -101,6 +101,11 @@ func DiffReplacing(desired []resource.Resource, existing []host.Existing, replac
 		k := key{d.Kind, d.Name}
 		want[k] = true
 		e := have[k]
+		if e != nil && slices.Contains(d.SameAs, e.Hash) {
+			same := *e
+			same.Hash = d.Hash
+			e = &same
+		}
 
 		var a Action
 		switch {
