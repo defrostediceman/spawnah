@@ -269,7 +269,30 @@ Memory = "2G"
 [vm.a]
 template = "t"
 `, t.TempDir())
-	if err == nil || !strings.Contains(err.Error(), "in different cases") {
+	if err == nil || !strings.Contains(err.Error(), `vm_template.t.memory: "Memory" and "memory" are one key, written twice`) {
 		t.Errorf("one key twice in a table: err = %v", err)
+	}
+}
+
+// toml.Decode matches a key to a field as strings.EqualFold does, which folds
+// more than strings.ToLower: the long s, "ſ", is an "s".
+func TestTemplateKeysFoldedAsDecodeDoes(t *testing.T) {
+	spec := `
+project = "lab"
+[vm_template.t]
+image = "quay.io/fedora/fedora-bootc:45"
+inject.hostname = "tmpl"
+[vm.a]
+template = "t"
+inject."hoſtname" = "own"
+`
+	for range 50 {
+		c, err := Parse(spec, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h := c.VMs["a"].Inject.Hostname; h != "own" {
+			t.Fatalf("hostname = %q: want the VM's own", h)
+		}
 	}
 }

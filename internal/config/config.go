@@ -407,9 +407,20 @@ func Parse(data, baseDir string) (*Config, error) {
 			return nil, fmt.Errorf("the spec with its templates filled in: %w", err)
 		}
 		// Each template was found above, so none can be left.
-		for name, v := range c.VMs {
-			if v.Template != "" {
-				return nil, fmt.Errorf("vm.%s: template %q was not filled in", name, v.Template)
+		left := func(at string, vms map[string]VM) error {
+			for _, name := range sortedKeys(vms) {
+				if t := vms[name].Template; t != "" {
+					return fmt.Errorf("%s.%s: template %q was not filled in", at, name, t)
+				}
+			}
+			return nil
+		}
+		if err := left("vm", c.VMs); err != nil {
+			return nil, err
+		}
+		for _, env := range sortedKeys(c.Envs) {
+			if err := left("env."+env+".vm", c.Envs[env].VMs); err != nil {
+				return nil, err
 			}
 		}
 	}
