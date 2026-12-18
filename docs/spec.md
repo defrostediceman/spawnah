@@ -8,6 +8,8 @@ other key:
 | `project` | required | Scopes everything the spec creates. Letters and digits, starting with a letter |
 | `auth_file` | none | A registry login file for pulling private images. See [images](images.md) |
 | `env.ENV.network.NAME`, `env.ENV.vm.NAME` | none | A network or VM of environment `ENV`, with the same keys as `network.NAME` and `vm.NAME`. It is the project's `ENV-NAME`, so names repeat across environments. See [environments](usage.md#environments) |
+| `vm_template.NAME` | none | Keys VMs share: any of a VM's but `template`. `{name}` in its strings is the name of the VM that uses it. See [templates](usage.md#templates) |
+| `vm.NAME.template` | none | A `vm_template` whose keys the VM has, under its own. Tables in both are merged key by key; any other key of the VM's, a list included, is in place of the template's. `spawnah config` prints the result |
 | `network.NAME.mode` | `nat` | `nat`: guests reach the outside through the host, as the host. `routed`: the same with their own addresses, and the outside reaches them. `isolated`: guests reach nothing but each other, and only the host reaches them. `switch`: a bridge with no subnet, DHCP or guard. See [networks](networks.md) |
 | `network.NAME.isolate_guests` | `false` | The VMs on the network cannot reach each other, only the host and what the mode allows beyond it |
 | `network.NAME.default_route` | `true` | `false`: DHCP gives no router, for a guest whose default route is on another card. Only on `nat` and `routed`. See [networks](networks.md) |

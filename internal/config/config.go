@@ -400,11 +400,17 @@ func Parse(data, baseDir string) (*Config, error) {
 		}
 		expanded, err := expandTemplates(data)
 		if err != nil {
-			return nil, err
+			return nil, errors.Join(append(errs, err)...)
 		}
 		c = Config{}
 		if _, err := toml.Decode(expanded, &c); err != nil {
 			return nil, fmt.Errorf("the spec with its templates filled in: %w", err)
+		}
+		// Each template was found above, so none can be left.
+		for name, v := range c.VMs {
+			if v.Template != "" {
+				return nil, fmt.Errorf("vm.%s: template %q was not filled in", name, v.Template)
+			}
 		}
 	}
 
