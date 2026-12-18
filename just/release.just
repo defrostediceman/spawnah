@@ -27,7 +27,7 @@ release-assets tag out=(dist / "release"):
     just sysext-check "$out"
     # the shared workflow publishes what is here, & cannot know that one is missing
     want=$(printf '%s\n' spawnah-linux-{amd64,arm64} "spawnah-${tag#v}-1."{x86_64,aarch64}.rpm \
-        spawnah-{x86-64,arm64}.raw | LC_ALL=C sort)
+        "spawnah_${tag#v}_"{x86-64,arm64}.raw | LC_ALL=C sort)
     diff <(echo "$want") <(ls -A "$out" | LC_ALL=C sort) >&2 || { echo "release-assets: not exactly a release's files" >&2; exit 1; }
 
 # The release's files, signed with keys made for the run & checked as a release's are, published
