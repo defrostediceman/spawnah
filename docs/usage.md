@@ -12,6 +12,7 @@ spawnah exec    -f lab.toml -it web   # a shell in a VM or container, or a comma
 spawnah logs    -f lab.toml -F web    # what it printed, and goes on printing
 spawnah stats   -f lab.toml           # processor, memory and disk each one uses
 spawnah inspect -f lab.toml web       # all spawnah knows of it, as JSON
+spawnah config  -f lab.toml           # the spec as spawnah reads it, templates filled in
 spawnah cp      -f lab.toml FILE web:/etc/   # a file or directory, either way
 spawnah stop    -f lab.toml web       # also start and restart
 spawnah down    -f lab.toml           # stop everything, keep disks
@@ -172,6 +173,55 @@ networks = ["lan", "link"]
 - A name an environment gives that the project already has, such as
   `vm.staging-web` beside `env.staging.vm.web`, is refused.
 - Environments hold VMs and networks only. The API takes no `env`.
+
+## Templates
+
+VMs that differ in a few keys, such as a pool of runners, can share the
+rest from a template:
+
+```toml
+[vm_template.runner]
+image          = "quay.io/example/runner:1"
+cpus           = 8
+memory         = "8G"
+ephemeral      = true
+healthy_status = "runner registered"
+networks       = ["ci"]
+labels         = { role = "ci", runner = "{name}" }
+inject.hostname = "{name}"
+
+[vm.runner1]
+template = "runner"
+ip       = "10.60.0.11"
+
+[vm.runner2]
+template = "runner"
+ip       = "10.60.0.12"
+memory   = "6G"                 # in place of the template's
+labels   = { pool = "small" }   # beside the template's labels
+```
+
+- A VM with `template` has every key of that `vm_template`, and its own
+  over them. A table in both, such as `labels`, `install`, `smbios` or
+  `inject.secrets`, is merged key by key, at any depth; any other value
+  the VM gives, a list included, is in place of the template's. A key of
+  the template's cannot be taken away, only given another value.
+- `{name}` in the template's strings, in lists and tables too, is the VM's
+  name: for a VM of an environment, the name it has in the project,
+  `staging-runner1`. It is not filled in anywhere else, and not in keys.
+- What the VM ends up with is a VM as any other: `plan`, `up` and every
+  other command see only that, so moving VMs onto a template changes
+  nothing on the host. `spawnah config` prints the spec as they see it,
+  each VM written out and no templates, which is a spec in its own right.
+  Comments, order and layout are not kept, and paths stay as written: a
+  relative one is still relative to the directory of the spec it is read
+  from.
+- A template's keys are checked where they are written, an unknown one as
+  `vm_template.runner.imag`. Whether they fit together is checked for each
+  VM, and a problem is named by the VM, as `vm.runner1: ...`. A template no
+  VM uses is not checked that far.
+- `template` is a VM's key, in the project or an environment. A template
+  cannot use another. There are none for networks or containers.
 
 ## VMs started by hand
 

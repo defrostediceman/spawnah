@@ -50,6 +50,9 @@ type Config struct {
 	// be unique within the set. Parse makes each a VM or network of the
 	// project's, named "<env>-<name>".
 	Envs map[string]Env `toml:"env"`
+	// Templates are VMs' shared keys: a VM that names one with template has
+	// them, under its own. Parse fills them in and leaves this empty.
+	Templates map[string]VM `toml:"vm_template"`
 }
 
 // Env is one environment's VMs and networks.
@@ -168,7 +171,10 @@ type Network struct {
 }
 
 type VM struct {
-	Image string `toml:"image"`
+	// Template names the vm_template whose keys the VM has under its own;
+	// Parse fills them in and leaves this empty.
+	Template string `toml:"template" json:"-"`
+	Image    string `toml:"image"`
 	// DiskImport is the digest of a disk file `spawnah import` took in, the
 	// same as DiskFrom without a path.
 	DiskImport string `toml:"disk_import"`
@@ -385,6 +391,21 @@ func Parse(data, baseDir string) (*Config, error) {
 	var errs []error
 	for _, k := range md.Undecoded() {
 		errs = append(errs, fmt.Errorf("unknown key %q", k.String()))
+	}
+	// Every key was checked above, where it is written: the VMs made of
+	// templates only have keys from those two places.
+	if usesTemplates(&c) {
+		if terrs := templateErrors(&c); len(terrs) > 0 {
+			return nil, errors.Join(append(errs, terrs...)...)
+		}
+		expanded, err := expandTemplates(data)
+		if err != nil {
+			return nil, err
+		}
+		c = Config{}
+		if _, err := toml.Decode(expanded, &c); err != nil {
+			return nil, fmt.Errorf("the spec with its templates filled in: %w", err)
+		}
 	}
 
 	// No "-" in a project: "lab" + "b-web" and "lab-b" + "web" would give the

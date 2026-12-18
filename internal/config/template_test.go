@@ -1,0 +1,238 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
+package config
+
+import (
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const templateSpec = `
+project = "lab"
+
+[network.ci]
+subnet = "10.60.0.0/24"
+
+[network.other]
+subnet = "10.61.0.0/24"
+
+[vm_template.runner]
+image          = "quay.io/fedora/fedora-bootc:45"
+cpus           = 4
+memory         = "4G"
+ephemeral      = true
+healthy_status = "ready"
+networks       = ["ci"]
+labels         = { role = "ci", runner = "{name}" }
+install        = { bootloader = "grub", kernel_args = ["console=hvc0", "x.name={name}"] }
+inject.hostname = "{name}"
+smbios         = { serial = "sn-{name}", manufacturer = "lab" }
+
+[vm.runner1]
+template = "runner"
+ip       = "10.60.0.11"
+
+[vm.runner2]
+template = "runner"
+ip       = "10.61.0.12"
+memory   = "2G"
+networks = ["other"]
+labels   = { pool = "small" }
+install  = { kernel_args = ["quiet"] }
+smbios   = { serial = "own" }
+`
+
+// The same spec, each VM written out.
+const writtenSpec = `
+project = "lab"
+
+[network.ci]
+subnet = "10.60.0.0/24"
+
+[network.other]
+subnet = "10.61.0.0/24"
+
+[vm.runner1]
+image          = "quay.io/fedora/fedora-bootc:45"
+cpus           = 4
+memory         = "4G"
+ephemeral      = true
+healthy_status = "ready"
+networks       = ["ci"]
+ip             = "10.60.0.11"
+labels         = { role = "ci", runner = "runner1" }
+install        = { bootloader = "grub", kernel_args = ["console=hvc0", "x.name=runner1"] }
+inject.hostname = "runner1"
+smbios         = { serial = "sn-runner1", manufacturer = "lab" }
+
+[vm.runner2]
+image          = "quay.io/fedora/fedora-bootc:45"
+cpus           = 4
+memory         = "2G"
+ephemeral      = true
+healthy_status = "ready"
+networks       = ["other"]
+ip             = "10.61.0.12"
+labels         = { role = "ci", runner = "runner2", pool = "small" }
+install        = { bootloader = "grub", kernel_args = ["quiet"] }
+inject.hostname = "runner2"
+smbios         = { serial = "own", manufacturer = "lab" }
+`
+
+func TestTemplateIsTheSameAsWrittenOut(t *testing.T) {
+	got, err := Parse(templateSpec, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := Parse(writtenSpec, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("with a template:\n%+v\nwritten out:\n%+v", got.VMs, want.VMs)
+	}
+	if got.Templates != nil || got.VMs["runner1"].Template != "" {
+		t.Error("the templates are left in the parsed spec")
+	}
+}
+
+func TestTemplateOverrides(t *testing.T) {
+	c, err := Parse(templateSpec, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1, r2 := c.VMs["runner1"], c.VMs["runner2"]
+	if r1.Memory != 4*GiB || r2.Memory != 2*GiB {
+		t.Errorf("memory = %v and %v: want the template's 4G, and runner2's own 2G", r1.Memory, r2.Memory)
+	}
+	if !slices.Equal(r2.Networks, []string{"other"}) {
+		t.Errorf("runner2 networks = %v: a list is the VM's alone", r2.Networks)
+	}
+	if want := map[string]string{"role": "ci", "runner": "runner2", "pool": "small"}; !reflect.DeepEqual(r2.Labels, want) {
+		t.Errorf("runner2 labels = %v: tables merge key by key", r2.Labels)
+	}
+	if r2.Install.Bootloader != "grub" || !slices.Equal(r2.Install.KernelArgs, []string{"quiet"}) {
+		t.Errorf("runner2 install = %+v: want the template's bootloader & its own kernel_args", r2.Install)
+	}
+	if r1.Inject.Hostname != "runner1" || r1.SMBIOS.Serial != "sn-runner1" {
+		t.Errorf("runner1: hostname %q, serial %q: want {name} filled in", r1.Inject.Hostname, r1.SMBIOS.Serial)
+	}
+}
+
+func TestTemplateNotChanged(t *testing.T) {
+	// One VM's merge must not reach into another's, or into the template.
+	spec := `
+project = "lab"
+[vm_template.base]
+image = "quay.io/fedora/fedora-bootc:45"
+labels = { a = "1" }
+[vm.one]
+template = "base"
+labels = { b = "2" }
+[vm.two]
+template = "base"
+`
+	c, err := Parse(spec, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]string{"a": "1"}; !reflect.DeepEqual(c.VMs["two"].Labels, want) {
+		t.Errorf("two's labels = %v: one's own label reached it", c.VMs["two"].Labels)
+	}
+}
+
+func TestTemplateInEnvironment(t *testing.T) {
+	spec := `
+project = "lab"
+[vm_template.base]
+image = "quay.io/fedora/fedora-bootc:45"
+inject.hostname = "{name}"
+[env.dev.vm.web]
+template = "base"
+`
+	c, err := Parse(spec, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, ok := c.VMs["dev-web"]
+	if !ok || v.Image == "" {
+		t.Fatalf("dev-web = %+v: want it made from the template", v)
+	}
+	if v.Inject.Hostname != "dev-web" {
+		t.Errorf("hostname = %q: want the name the VM has in the project, dev-web", v.Inject.Hostname)
+	}
+}
+
+func TestTemplateErrors(t *testing.T) {
+	base := "project = \"lab\"\n"
+	for _, tt := range []struct{ name, spec, want string }{
+		{"no such template", `[vm.a]
+template = "nope"`, `vm.a: template "nope": there is no vm_template.nope`},
+		{"no such template in an environment", `[env.dev.vm.a]
+template = "nope"`, `env.dev.vm.a: template "nope": there is no vm_template.nope`},
+		{"nested", `[vm_template.a]
+image = "x"
+[vm_template.b]
+template = "a"`, `vm_template.b: a template cannot use another`},
+		{"bad name", `[vm_template.Big]
+image = "x"`, `vm_template.Big: name must start`},
+		{"unknown key in a template", `[vm_template.a]
+imag = "x"
+[vm.v]
+template = "a"`, `unknown key "vm_template.a.imag"`},
+		{"wrong type in a template", `[vm_template.a]
+cpus = "four"`, `cpus`},
+		{"bad value, written where it is", `[vm_template.a]
+memory = "lots"`, `vm_template.a.memory`},
+		{"wrong only in the VM, named by it", `[vm_template.a]
+image = "quay.io/fedora/fedora-bootc:45"
+healthy_status = "ready"
+[vm.v]
+template = "a"`, `vm.v: healthy_status`},
+		{"template of the wrong type", `[vm.v]
+template = 3`, `template`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Parse(base+tt.spec, t.TempDir())
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("err = %v, want one containing %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestExpanded(t *testing.T) {
+	out, err := Expanded(templateSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "template") || strings.Contains(out, NameToken) {
+		t.Errorf("Expanded left templates in:\n%s", out)
+	}
+	got, err := Parse(out, t.TempDir())
+	if err != nil {
+		t.Fatalf("Expanded's output does not parse: %v\n%s", err, out)
+	}
+	want, err := Parse(templateSpec, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Expanded's output parses to\n%+v\nnot\n%+v", got.VMs, want.VMs)
+	}
+	// A spec without templates comes out as the same spec.
+	plain, err := Expanded(writtenSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = Parse(plain, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want, _ := Parse(writtenSpec, t.TempDir()); !reflect.DeepEqual(got, want) {
+		t.Error("Expanded changed a spec with no templates")
+	}
+}

@@ -85,6 +85,7 @@ From the same operators, once their runners were on spawnah.
 | Containers on the host's networks | Built. One of a veth on the host's bridge, a macvlan, an ipvlan, or a NIC of the host's moved in, with a fixed address |
 | A VM that is only started by hand | Built. `vm.NAME.autostart = false` |
 | A VM's console kept on the host | Built. `vm.NAME.log_console` copies it to the journal under the VM's unit, so a boot that failed can be read after the VM has cycled |
+| VMs that share most of their keys | Built. `vm_template.NAME`, and `template = "NAME"` on a VM, with `{name}` in its strings. Filled in when the spec is read, so nothing else sees a template; `spawnah config` prints the result |
 
 ### Moving the rest of a libvirt host
 

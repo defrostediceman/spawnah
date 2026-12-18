@@ -56,6 +56,7 @@ var cliCommands = []cliCommand{
 	{name: "ps", about: "installed VMs and containers that are up, or one's processes", flags: specFlags(flagLabel, flagEnv, flagJSON)},
 	{name: "top", about: "the processes running in a VM or container", flags: specFlags(flagLabel, flagEnv, flagJSON)},
 	{name: "cp", about: "copy between the host and a running container", flags: specFlags(), files: true},
+	{name: "config", about: "the spec as spawnah reads it, templates filled in", flags: []cliFlag{flagSpec}},
 	{name: "inspect", about: "all spawnah knows of what is named, as JSON", flags: specFlags(
 		cliFlag{"--format", "TEMPLATE", "print each through this Go template"})},
 	{name: "stats", about: "processor, memory and disk use", flags: specFlags(flagLabel, flagEnv, flagJSON,
