@@ -39,6 +39,19 @@ func TestDiffNoChanges(t *testing.T) {
 	}
 }
 
+// A unit carrying a hash an earlier version gave the same spec is no change,
+// and is not written again either.
+func TestDiffSameAs(t *testing.T) {
+	d := net("lan", "new")
+	d.SameAs = []string{"old"}
+	if got := Diff([]resource.Resource{d}, []host.Existing{have(net("lan", "old"))}); len(got) != 0 {
+		t.Errorf("want no actions, got %s", summarise(got))
+	}
+	if got := summarise(Diff([]resource.Resource{d}, []host.Existing{have(net("lan", "other"))})); got != "~network.lan" {
+		t.Errorf("got %q, want ~network.lan", got)
+	}
+}
+
 func TestDiffOpsAndOrder(t *testing.T) {
 	desired := []resource.Resource{
 		net("lan", "new"),             // hash changed -> update

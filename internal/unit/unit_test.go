@@ -780,9 +780,13 @@ func TestContainerNetworkDetails(t *testing.T) {
 	// A container on isolated networks only gets no DNS servers.
 	wantAll(t, "isolated", render(iso[2], o).Content, "--resolv-conf=off")
 	wantAll(t, "with a way out", render(both[2], o).Content, "--resolv-conf=copy-uplink")
-	// A network is restarted for its first container, and only it.
-	if none[0].Hash == iso[0].Hash || none[1].Hash != iso[1].Hash || none[1].Hash == both[1].Hash {
-		t.Error("network hashes do not follow the containers on them")
+	// A container joining or leaving a network changes nothing of it; a unit
+	// written when the first one restarted it is the same network.
+	if none[0].Hash != iso[0].Hash || none[1].Hash != both[1].Hash {
+		t.Error("a network's hash follows the containers on it")
+	}
+	if len(iso[0].SameAs) != 1 || iso[0].SameAs[0] == iso[0].Hash {
+		t.Errorf("SameAs = %v, want the hash a network with a container had", iso[0].SameAs)
 	}
 }
 

@@ -59,8 +59,10 @@ type Resource struct {
 	Kind    Kind
 	Name    string
 
-	// Hash covers the whole spec.
+	// Hash covers the whole spec. SameAs are hashes that earlier versions
+	// gave the same spec, which a unit may still carry: one is no change.
 	Hash     string
+	SameAs   []string
 	DiskHash string
 	// ImageDigest (VMs only) is what the image's name stood for when it was
 	// last looked up, if it could be.
@@ -84,8 +86,9 @@ type Network struct {
 	IsolateGuests bool `json:"isolate_guests,omitempty"`
 	// NoDefaultRoute is omitempty, so networks that give one keep their hash.
 	NoDefaultRoute bool `json:"no_default_route,omitempty"`
-	// Containers is set while a container is on the network; omitempty, so a
-	// network with none keeps its hash.
+	// Containers was set while a container was on the network, so that the
+	// first one restarted it. Its daemon reads the containers on it as it does
+	// VMs, so it no longer is; a unit written with it is the same network.
 	Containers bool `json:"containers,omitempty"`
 }
 
@@ -328,15 +331,11 @@ func FromConfig(c *config.Config) []Resource {
 			IsolateGuests:  n.IsolateGuests,
 			NoDefaultRoute: n.DefaultRoute != nil && !*n.DefaultRoute,
 		}
-		for _, ct := range c.Containers {
-			if slices.Contains(ct.Networks, name) {
-				spec.Containers = true
-			}
-		}
-		out = append(out, Resource{
-			Project: c.Project, Kind: KindNetwork, Name: name,
-			Hash: hash(netVersion(spec), spec), Network: spec,
-		})
+		r := Resource{Project: c.Project, Kind: KindNetwork, Name: name, Hash: hash(netVersion(spec), spec), Network: spec}
+		was := *spec
+		was.Containers = true
+		r.SameAs = []string{hash(netVersion(&was), &was)}
+		out = append(out, r)
 	}
 	deps := map[string][]string{}
 	for name, v := range c.VMs {
