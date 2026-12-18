@@ -82,6 +82,12 @@ func cmdUpdate(e env, args []string) int {
 	if *tag != "" && !releaseTagRE.MatchString(*tag) {
 		return e.fail(fmt.Errorf("invalid release tag %q", *tag))
 	}
+	// /usr, but for /usr/local, is the package manager's, or a system
+	// extension's, which is read-only
+	if b := filepath.Clean(e.bin) + "/"; strings.HasPrefix(b, "/usr/") && !strings.HasPrefix(b, "/usr/local/") {
+		return e.fail(hint.New(e.bin+" is in /usr, which an RPM or a system extension put there",
+			"update it as it came: dnf upgrade spawnah, or a newer spawnah-VERSION-ARCH.raw in /var/lib/extensions"))
+	}
 	if e.installUpdate == nil {
 		e.installUpdate = installUpdate
 	}

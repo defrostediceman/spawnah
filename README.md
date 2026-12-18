@@ -84,6 +84,28 @@ completion for bash, zsh and fish, and the manual page, all under `/usr`,
 and run nothing at install beyond `systemd-tmpfiles`. Elsewhere,
 `spawnah completion bash|zsh|fish` prints a shell's completion script.
 
+For image-based hosts, such as bootc or Fedora Atomic, each release also has
+a system extension of each RPM, `spawnah-VERSION-x86-64.raw` and
+`spawnah-VERSION-arm64.raw`, in `SHA256SUMS` and signed as the rest. It holds
+the RPM's files, with the SELinux labels Fedora gives them, and merges on any
+distribution with systemd 252 or later. It does not bring what spawnah needs,
+such as systemd-vmspawn, QEMU and podman, which the host has. `systemd-sysext`
+merges it into `/usr` at boot from `/var/lib/extensions`:
+
+```bash
+v=0.10.1  # the release's version
+gh release download "v$v" -R defrostediceman/spawnah -p "spawnah-$v-x86-64.raw*" -p SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
+cosign verify-blob --bundle "spawnah-$v-x86-64.raw.sigstore.json" \
+    --certificate-identity https://github.com/defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com "spawnah-$v-x86-64.raw"
+sudo install -D -m 0644 "spawnah-$v-x86-64.raw" /var/lib/extensions/spawnah.raw
+sudo systemd-sysext refresh
+```
+
+A newer image is installed the same way. `spawnah update` updates only a copy
+outside `/usr`: one from an RPM or an extension is updated as it came.
+
 To update an installed copy with the same checks:
 
 ```bash
