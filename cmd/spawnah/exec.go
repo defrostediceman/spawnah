@@ -36,14 +36,16 @@ func installedTarget(e env, arg string) (*config.Config, string, error) {
 	if !scoped {
 		project, id = "", arg
 	}
-	xs, err := host.DiscoverAll(e.unitDir)
+	xs, err := host.DiscoverGuests(e.unitDir)
 	if err != nil {
 		return nil, "", err
 	}
 	var found []host.Existing
 	var all []string
 	for _, x := range xs {
-		if x.Kind != resource.KindVM && x.Kind != resource.KindContainer {
+		// Only names a spec could give: no other project's machine can be
+		// made of them, as a-b's c would be a's b-c.
+		if x.Kind != resource.KindVM && x.Kind != resource.KindContainer || !config.ValidProject(x.Project) || !config.ValidName(x.Name) {
 			continue
 		}
 		all = append(all, x.Project+"/"+x.ID())
@@ -93,7 +95,11 @@ func cmdExec(ctx context.Context, e env, cfg *config.Config, name string, argv [
 	if user != "" && !execUserRe.MatchString(user) {
 		return exitError, hint.New(fmt.Sprintf("-u %s: not root or a user number", user), "give root, a number such as 1000, or 1000:1000")
 	}
-	// As ps names them: vm.NAME or container.NAME.
+	// As ps names them: vm.NAME or container.NAME, after PROJECT/ when it
+	// is the spec's.
+	if bare, ok := strings.CutPrefix(name, cfg.Project+"/"); ok {
+		name = bare
+	}
 	if bare, ok := strings.CutPrefix(name, "vm."); ok {
 		if _, isVM := cfg.VMs[bare]; isVM {
 			name = bare

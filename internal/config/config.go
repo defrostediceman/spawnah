@@ -1463,3 +1463,10 @@ func sortedKeys[V any](m map[string]V) []string {
 	sort.Strings(keys)
 	return keys
 }
+
+// ValidName is whether name is one a spec may give a VM, a container or a
+// network, as the project has it: an environment's included.
+func ValidName(name string) bool { return nameRe.MatchString(name) }
+
+// ValidProject is whether project is one a spec may give.
+func ValidProject(project string) bool { return projectRe.MatchString(project) }
