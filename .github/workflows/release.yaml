@@ -46,9 +46,6 @@ jobs:
       - uses: defrostediceman/actions/checkout@main
       - uses: defrostediceman/actions/setup-just@main
       - uses: defrostediceman/actions/setup-podman@main
-        with:
-          # this job can publish or write, so not a third party's build
-          version: runner
       - id: image
         run: just image-publish "$TAG"
         env:
