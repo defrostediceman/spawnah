@@ -83,6 +83,7 @@ complete -c spawnah -n '__fish_seen_subcommand_from export' -s f -r -F -d 'spec 
 complete -c spawnah -n '__fish_seen_subcommand_from export' -s l -x -d 'only the VMs with this label'
 complete -c spawnah -n '__fish_seen_subcommand_from export' -s e -x -d 'only the VMs of this environment'
 complete -c spawnah -n '__fish_seen_subcommand_from export' -s o -x -d 'write the files under this directory'
+complete -c spawnah -n '__fish_seen_subcommand_from export' -l replace -d 'with -o, write over the files an earlier export wrote'
 complete -c spawnah -n '__fish_seen_subcommand_from inspect' -s f -r -F -d 'spec file'
 complete -c spawnah -n '__fish_seen_subcommand_from inspect' -s v -d 'show the output of a command that failed'
 complete -c spawnah -n '__fish_seen_subcommand_from inspect' -l format -x -d 'print each through this Go template'

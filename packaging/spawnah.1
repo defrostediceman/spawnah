@@ -59,7 +59,7 @@ Copy a file or directory between the host and a running container: spawnah cp [\
 Print the spec as spawnah reads it, each VM's template filled in: spawnah config [\-f FILE]
 .TP
 .B export
-Print the spec as plain systemd files, to run it without spawnah: networkd's for networks, nspawn's for containers, a vmspawn service for each VM; with \-o DIR, write them under DIR: spawnah export [\-f FILE] [\-o DIR] [NAME...]
+Print the spec as plain systemd files, to run it without spawnah: networkd's for networks, nspawn's for containers, a vmspawn service for each VM; with \-o DIR, write them under DIR: spawnah export [\-f FILE] [\-o DIR [\-\-replace]] [NAME...]; \-\-replace writes over the files an earlier export wrote, and removes those of what the spec no longer has
 .TP
 .B inspect
 All spawnah knows of the VMs, containers or networks named, as JSON, or each through \-\-format '{{.state}} {{.address}}': spawnah inspect [\-f FILE] [\-\-format TEMPLATE] NAME...

@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -109,4 +110,159 @@ func TestExportDir(t *testing.T) {
 	if _, _, errs := exportRun(f, "-o", dir); !strings.Contains(errs, "warning: network.back: ") {
 		t.Errorf("no warnings with the refusal:\n%s", errs)
 	}
+}
+
+func TestExportReplace(t *testing.T) {
+	f := newFixture(t)
+	f.writeSpec(exportSpec)
+	dir := filepath.Join(f.dir, "a [host]")
+	ok := func(args ...string) string {
+		t.Helper()
+		code, _, errs := exportRun(f, append([]string{"-o", dir, "--replace"}, args...)...)
+		if code != exitOK {
+			t.Fatalf("%v: code %d\n%s", args, code, errs)
+		}
+		return errs
+	}
+	refused := func(want string) {
+		t.Helper()
+		before := tree(t, dir)
+		if code, _, errs := exportRun(f, "-o", dir, "--replace"); code != exitError || !strings.Contains(errs, want) {
+			t.Errorf("code %d, want %q:\n%s", code, want, errs)
+		}
+		if after := tree(t, dir); !maps.Equal(before, after) {
+			t.Errorf("refused, and changed the files all the same:\n%v\n%v", before, after)
+		}
+	}
+	at := func(path string) string { return filepath.Join(dir, path) }
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(at(path)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(at(path), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const (
+		web    = "etc/systemd/system/vmspawn-lab-web.service"
+		db     = "etc/systemd/nspawn/lab-db.nspawn"
+		dropIn = "etc/systemd/system/systemd-nspawn@lab-db.service.d/spawnah.conf"
+	)
+
+	if code, _, errs := exportRun(f, "--replace"); code != exitError || !strings.Contains(errs, "needs -o") {
+		t.Errorf("--replace alone: code %d\n%s", code, errs)
+	}
+	if errs := ok(); !strings.Contains(errs, "wrote "+at(web)) || !strings.Contains(errs, "systemctl daemon-reload") {
+		t.Errorf("the first export:\n%s", errs)
+	}
+	first := tree(t, dir)
+	if errs := ok(); strings.Contains(errs, "wrote ") || strings.Contains(errs, "daemon-reload") || !strings.Contains(errs, "unchanged "+at(web)) {
+		t.Errorf("the same again:\n%s", errs)
+	}
+
+	// Files that are nobody's, another project's, another spec's or a copy.
+	others := map[string]string{
+		"etc/systemd/system/vmspawn-other.service":                   "[Service]\n",
+		"etc/systemd/system/vmspawn-lab-web-copy.service":            first[web],
+		"var/lib/machines/lab-db/etc/lab":                            "root",
+		"var/lib/vmspawn/lab-web/disk.raw":                           "disk",
+		"etc/systemd/system/systemd-nspawn@lab-db.service.d/my.conf": "[Service]\n",
+	}
+	for path, content := range others {
+		write(path, content)
+	}
+	spec := f.specPath
+	f.specPath = filepath.Join(f.dir, "dev.toml")
+	f.writeSpec(strings.Replace(exportSpec, `"lab"`, `"dev"`, 1))
+	if errs := ok(); strings.Contains(errs, "removed ") {
+		t.Errorf("exporting another project:\n%s", errs)
+	}
+	f.specPath = spec
+
+	// Only the whole project says what is no longer in the spec.
+	noDB, _, _ := strings.Cut(exportSpec, "[container.db]")
+	f.writeSpec(strings.Replace(noDB, "labels", "cpus = 2\nlabels", 1))
+	if errs := ok("web"); !strings.Contains(errs, "wrote "+at(web)) || strings.Contains(errs, "removed ") {
+		t.Errorf("one VM:\n%s", errs)
+	}
+	errs := ok()
+	for _, p := range []string{db, dropIn, "etc/systemd/system/prepare-nspawn-lab-db.service"} {
+		if !strings.Contains(errs, "removed "+at(p)+"\n") {
+			t.Errorf("%s is not said to be removed:\n%s", p, errs)
+		}
+		if _, err := os.Lstat(at(p)); err == nil {
+			t.Errorf("%s is still there", p)
+		}
+	}
+	now := tree(t, dir)
+	for path, content := range others {
+		if now[path] != content {
+			t.Errorf("%s was changed", path)
+		}
+	}
+	if now["etc/systemd/nspawn/dev-db.nspawn"] == "" {
+		t.Error("removed another project's")
+	}
+	for path := range now {
+		if strings.HasSuffix(path, ".tmp") {
+			t.Errorf("left %s", path)
+		}
+	}
+
+	// A file that is no longer what spawnah wrote for this project.
+	f.writeSpec(exportSpec)
+	f2 := now["etc/systemd/system/vmspawn-dev-web.service"]
+	sealed := strings.SplitAfterN(now[web], "\n", 3)
+	for _, tc := range []struct{ content, want string }{
+		{now[web] + "Nice=5\n", "vmspawn-lab-web.service was edited since"},
+		{sealed[0] + sealed[2], "vmspawn-lab-web.service has no checksum"},
+		{f2, "vmspawn-lab-web.service is project dev's"},
+		{"[Service]\n", "vmspawn-lab-web.service was not written by spawnah export"},
+	} {
+		write(web, tc.content)
+		refused(tc.want)
+	}
+	if err := os.Remove(at(web)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/dev/null", at(web)); err != nil {
+		t.Fatal(err)
+	}
+	refused("vmspawn-lab-web.service was not written by spawnah export")
+	_ = os.Remove(at(web))
+	ok()
+
+	// One edited and no longer in the spec is left, and said to be.
+	edited := tree(t, dir)[db] + "# mine\n"
+	write(db, edited)
+	f.writeSpec(noDB)
+	if errs := ok(); !strings.Contains(errs, "left "+at(db)) || tree(t, dir)[db] != edited {
+		t.Errorf("an edited file of what is gone:\n%s", errs)
+	}
+	f.writeSpec("project = \"lab\"\n")
+	refused("the spec defines nothing")
+}
+
+// tree is what each file under dir holds, or the target of a link.
+func tree(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, path)
+		if d.Type()&os.ModeSymlink != 0 {
+			out[rel], err = os.Readlink(path)
+			return err
+		}
+		data, err := os.ReadFile(path) //nolint:gosec // in the test's directory
+		out[rel] = string(data)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
