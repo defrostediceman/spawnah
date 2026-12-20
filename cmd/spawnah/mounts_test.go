@@ -35,7 +35,7 @@ func TestMountsReady(t *testing.T) {
 			if tc.missing == "" && err != nil {
 				t.Errorf("err = %v, want none", err)
 			}
-			if tc.missing != "" && (err == nil || !strings.Contains(err.Error(), "not mounted: "+tc.missing)) {
+			if tc.missing != "" && (err == nil || !strings.Contains(err.Error(), "not mounted: "+tc.missing+"; see why with: systemctl status '"+tc.missing+"'")) {
 				t.Errorf("err = %v, want %s not mounted", err, tc.missing)
 			}
 		})
