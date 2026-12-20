@@ -302,7 +302,7 @@ ip = "10.50.0.30"
 		"MemoryMax=268435456\n", "CPUQuota=150%\n", "Restart=on-failure\n",
 		"LoadCredentialEncrypted=key:/etc/lab/key.cred\n",
 		"ExecStart=\nExecStart=/usr/bin/systemd-nspawn --quiet --keep-unit --boot --link-journal=try-guest --network-veth -U --settings=override --machine=%i --load-credential=key:%d/key\n",
-		"machinectl show --property=Leader --value lab-web",
+		"machinectl show --property=Leader --value lab-web", " sh lab-web ${MAINPID}\n",
 		"ip link set dev host0 address 52:54:00:00:00:30", "ip address add 10.50.0.30/24 dev host0",
 		"ip route add default via 10.50.0.1 dev host0", "$$pid",
 	}, []string{"Wants=vmspawn-lab-db"})
@@ -332,7 +332,7 @@ func TestContainerHostNetworks(t *testing.T) {
 			name: "the host's",
 			spec: "",
 			want: []string{"ResolvConf=copy-host\n", "[Network]\nPrivate=no\nVirtualEthernet=no\n"},
-			not:  []string{"ExecStartPost", "Requires=sys", "systemd-networkd"},
+			not:  []string{"nsenter", "Requires=sys", "systemd-networkd"},
 			warn: []string{"container.web: command: "},
 		},
 		{
