@@ -158,11 +158,19 @@ arm64 that holds only the binary:
 podman run --rm -v "$PWD":/work:Z ghcr.io/defrostediceman/spawnah export -f lab.toml
 ```
 
-It reads and writes under `/work`, where the spec's directory is mounted. Give
-the host's files in the spec by their full paths: a relative one is taken from
-`/work`. The commands that run guests, such as `up`, need spawnah installed on
-the host. `latest` is the latest release, and `v0.16.0` and later tags are
-releases, signed with Cosign:
+It reads and writes under `/work`, where the spec's directory is mounted:
+
+- Give the directories a container binds by their full paths on the host: a
+  relative one comes out under `/work`.
+- A file spawnah reads itself, such as a public key in `root_ssh_keys`, must be
+  in the container too. Keep it beside the spec, with a relative path.
+- A guest on a bridge of the host's own has a MAC made from the host's
+  `/etc/machine-id`, which is not in the container: give such a guest a `mac`,
+  or two hosts with the same spec have the same one.
+
+The commands that run guests, such as `up`, need spawnah installed on the host.
+`latest` is the latest release, and each release from v0.16.0 has its tag,
+signed with Cosign:
 
 ```bash
 v=0.16.0  # the release's version
