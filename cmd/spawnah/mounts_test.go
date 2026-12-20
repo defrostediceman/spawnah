@@ -18,6 +18,9 @@ func TestMountsReady(t *testing.T) {
 		{"mounted", "network-online.target data.mount", "LoadState=loaded\nActiveState=active\n", ""},
 		{"failed", "network-online.target data.mount", "LoadState=loaded\nActiveState=failed\n", "data.mount"},
 		{"failed, with a dash in its path", `network-online.target "srv-my\\x2dshare.mount"`, "LoadState=loaded\nActiveState=failed\n", `srv-my\x2dshare.mount`},
+		{"skipped by its conditions", "data.mount", "LoadState=loaded\nActiveState=inactive\nConditionResult=no\nConditionTimestampMonotonic=7\n", ""},
+		{"not tried yet", "data.mount", "LoadState=loaded\nActiveState=inactive\nConditionResult=no\nConditionTimestampMonotonic=0\n", "data.mount"},
+		{"failed, its conditions met", "data.mount", "LoadState=loaded\nActiveState=failed\nConditionResult=yes\nConditionTimestampMonotonic=7\n", "data.mount"},
 		{"no such mount", "data.mount", "LoadState=not-found\nActiveState=inactive\n", ""},
 		{"none wanted", "network-online.target", "", ""},
 	} {

@@ -51,7 +51,8 @@ func shownName(s string) string {
 }
 
 // missingMounts is the mounts a unit wants that systemd knows and that are not
-// active.
+// active. One that systemd skipped, as its conditions are not met, is not
+// missing: nothing is meant to be mounted there, as at /var/lib/machines.
 func (e env) missingMounts(ctx context.Context, name string) ([]string, error) {
 	out, err := e.run(ctx, "systemctl", "show", "-p", "Wants", "--value", "--", name)
 	if err != nil {
@@ -63,17 +64,19 @@ func (e env) missingMounts(ctx context.Context, name string) ([]string, error) {
 		if !strings.HasSuffix(m, ".mount") {
 			continue
 		}
-		out, err := e.run(ctx, "systemctl", "show", "-p", "LoadState", "-p", "ActiveState", "--", m)
+		out, err := e.run(ctx, "systemctl", "show", "-p", "LoadState", "-p", "ActiveState",
+			"-p", "ConditionResult", "-p", "ConditionTimestampMonotonic", "--", m)
 		if err != nil {
 			return nil, err
 		}
-		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-		loaded, active := false, false
-		for _, l := range lines {
-			loaded = loaded || l == "LoadState=loaded"
-			active = active || l == "ActiveState=active"
+		got := map[string]string{}
+		for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+			k, v, _ := strings.Cut(l, "=")
+			got[k] = v
 		}
-		if loaded && !active {
+		// the result is also "no" before the conditions were ever looked at
+		skipped := got["ConditionResult"] == "no" && got["ConditionTimestampMonotonic"] != "0"
+		if got["LoadState"] == "loaded" && got["ActiveState"] != "active" && !skipped {
 			missing = append(missing, m)
 		}
 	}
