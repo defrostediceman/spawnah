@@ -16,7 +16,7 @@ Then put them in the host's image:
 
 ```dockerfile
 FROM quay.io/fedora/fedora-bootc:45
-RUN dnf install -y podman systemd-container systemd-networkd qemu-kvm swtpm-tools openssh-clients
+RUN dnf install -y podman systemd-container systemd-networkd qemu-kvm swtpm-tools openssh-clients qemu-img
 COPY out/etc/ /etc/
 ```
 
@@ -38,6 +38,9 @@ Printed, a link is shown as the `ln -s` command that makes it.
 
 - systemd 262 or later with `systemd-nspawn`, `systemd-vmspawn` and
   `systemd-networkd`.
+- For a container, a kernel whose overlayfs can be ID-mapped. With Fedora
+  45's release kernel, 7.2.11, one does not start: "ID mapped mounts are
+  apparently not available, sorry." 7.3.9 works.
 - podman, and for a container tar, for guests with an `image`; `qemu-img` for
   a `disk_from` that is a qcow2.
 - For VMs, QEMU and its firmware, `ssh-keygen` (openssh-clients) and, for one
@@ -84,13 +87,12 @@ full path in the spec.
 
 ## In a container
 
-The binary is static and export needs nothing else, so it runs in an image
-with only `spawnah` in it, with no network and as any user who can read the
-spec. Mount the spec's directory, with IMAGE an image that has `spawnah` as
-its entry point:
+Export needs only the binary, so each release from v0.16.0 also has an image
+that holds nothing else. It needs no network, and any user who can read the
+spec will do. Mount the spec's directory at `/work`, where it starts:
 
 ```bash
-podman run --rm -v "$PWD":/work:Z -w /work IMAGE export -f lab.toml --base-dir /etc/lab
+podman run --rm -v "$PWD":/work:Z ghcr.io/defrostediceman/spawnah export -f lab.toml --base-dir /etc/lab
 ```
 
 Paths in the container mean nothing on the host, so there a relative path
