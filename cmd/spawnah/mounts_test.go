@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"flag"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -32,7 +33,14 @@ func TestMountsReady(t *testing.T) {
 				if got := args[len(args)-1]; got != "data.mount" && got != `srv-my\x2dshare.mount` {
 					t.Errorf("asked about %q", got)
 				}
-				return []byte(tc.shown), nil
+				// as systemctl does, only what is asked for
+				var shown strings.Builder
+				for _, l := range strings.SplitAfter(tc.shown, "\n") {
+					if k, _, _ := strings.Cut(l, "="); slices.Contains(args, k) {
+						shown.WriteString(l)
+					}
+				}
+				return []byte(shown.String()), nil
 			}}
 			err := internalMountsReady(e, flag.NewFlagSet("", flag.ContinueOnError), []string{"--unit", "web.service", "--timeout", "1ms"})
 			if tc.missing == "" && err != nil {
