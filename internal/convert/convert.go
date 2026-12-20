@@ -102,6 +102,9 @@ type converter struct {
 	// generated is whether podman kube generate wrote the input, and
 	// literals whether a container has an env value written in it.
 	generated, literals bool
+	// projectPod is the name of the pod the project is named after, if it
+	// is.
+	projectPod string
 }
 
 func (c *converter) warn(who, format string, args ...any) {
@@ -331,6 +334,7 @@ func (c *converter) setProject(given string, pods []pod) error {
 		c.project = given
 		return nil
 	}
+	c.projectPod = pods[0].name
 	name := pods[0].name
 	var b strings.Builder
 	for _, r := range strings.ToLower(name) {
@@ -355,20 +359,30 @@ func (c *converter) setProject(given string, pods []pod) error {
 	return nil
 }
 
-// prefixed is POD-CONTAINER, as podman kube play names a container, or the
-// container's name alone where it starts with POD- already, as podman kube
-// generate names a pod's containers.
-func prefixed(podName, name string) string {
-	if strings.HasPrefix(strings.ToLower(name), strings.ToLower(podName)+"-") {
+// wantedName is the name a container of pod p would have, before it is made
+// into one spawnah takes. spawnah's machine is PROJECT-NAME, so in the pod
+// whose name the project has, it is the container's own; in another pod, or
+// with --project, POD-CONTAINER, as podman kube play names it. podman kube
+// generate writes a container podman kube play made as POD-CONTAINER
+// already: that pod's name is never put there twice.
+func (c *converter) wantedName(p pod, name string) string {
+	prefix := strings.ToLower(p.name) + "-"
+	has := strings.HasPrefix(strings.ToLower(name), prefix) && len(name) > len(prefix)
+	if p.name == c.projectPod {
+		if has && c.generated {
+			return name[len(prefix):]
+		}
 		return name
 	}
-	return podName + "-" + name
+	if has {
+		return name
+	}
+	return p.name + "-" + name
 }
 
-// containerName is prefixed made into a name spawnah takes. One that had to
-// be shortened ends in a hash of the whole, so it is the same every time.
-func containerName(podName, name string) string {
-	whole := prefixed(podName, name)
+// cleanName is whole made into a name spawnah takes. One that had to be
+// shortened ends in a hash of the whole, so it is the same every time.
+func cleanName(whole string) string {
 	var b strings.Builder
 	dash := false
 	for _, r := range strings.ToLower(whole) {
@@ -382,7 +396,7 @@ func containerName(podName, name string) string {
 	}
 	n := strings.Trim(b.String(), "-")
 	if n == "" || n[0] < 'a' {
-		n = "c-" + n
+		n = strings.TrimRight("c-"+n, "-")
 	}
 	if len(n) > 24 {
 		sum := sha256.Sum256([]byte(whole))
@@ -448,7 +462,8 @@ func (c *converter) pod(p pod, names map[string]string) {
 		c.warn(p.who, "its containers are on the host's network, as they %s, with no networks: localhost still reaches one from another, and every port they listen on is reachable from the host, and from wherever can reach the host", how)
 	}
 	for _, kc := range s.Containers {
-		name := containerName(p.name, kc.Name)
+		want := c.wantedName(p, kc.Name)
+		name := cleanName(want)
 		if prev, ok := names[name]; ok {
 			// A name of its own, ending in a hash of what it is and how many
 			// tries it took, so two containers of one name get two.
@@ -458,11 +473,10 @@ func (c *converter) pod(p pod, names map[string]string) {
 				name = strings.TrimRight(base[:min(len(base), 15)], "-") + "-" + hex.EncodeToString(sum[:4])
 			}
 			c.warn(p.who, "container %s: is container.%s, as %s has the name it would have had", kc.Name, name, prev)
-		}
-		names[name] = p.who + "/" + kc.Name
-		if want := prefixed(p.name, kc.Name); name != want {
+		} else if name != want {
 			c.warn(p.who, "container %s: is container.%s, as %s is not a name spawnah takes", kc.Name, name, want)
 		}
+		names[name] = p.who + "/" + kc.Name
 		ct, ok := c.container(p, kc, name, vols, users)
 		if !ok {
 			continue
@@ -1019,7 +1033,7 @@ func (c *converter) binds(p pod, who string, kc kubeContainer, vols map[string]v
 				continue
 			}
 			var first bool
-			host, first = c.volumeDir(p.who, containerName(p.name, m.Name), "emptyDir "+p.name+"/"+m.Name)
+			host, first = c.volumeDir(p.who, cleanName(p.name+"-"+m.Name), "emptyDir "+p.name+"/"+m.Name)
 			if first {
 				memory := ""
 				if v.EmptyDir.Medium == "Memory" {

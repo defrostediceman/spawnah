@@ -4,24 +4,24 @@
 
 project = "worker"
 
-[container.worker-job]
+[container.job]
 image = "docker.io/library/busybox:1"
 entrypoint = ["sh", "-c", "while true; do date; sleep 60; done"]
 workdir = "/tmp"
 user = "1000"
 capabilities = ["CAP_NET_RAW", "CAP_SYS_TIME"]
 
-[container.worker-job.env]
+[container.job.env]
 MODE = "batch"
 
-[container.worker-job.labels]
+[container.job.labels]
 app = "worker"
 
-[container.worker-tick]
+[container.tick]
 image = "docker.io/library/busybox:1"
 entrypoint = ["/bin/sh"]
 command = ["-c", "touch /cache/tick; sleep infinity"]
 binds = ["/var/lib/spawnah-volumes/worker/worker-cache:/cache"]
 
-[container.worker-tick.labels]
+[container.tick.labels]
 app = "worker"

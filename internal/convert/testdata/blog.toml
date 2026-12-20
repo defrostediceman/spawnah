@@ -4,39 +4,39 @@
 
 project = "blog"
 
-[container.blog-cache]
+[container.cache]
 image = "docker.io/library/busybox:1"
 command = ["sh", "-c", "while true; do ls /var/cache/blog; sleep 30; done"]
 workdir = "/var/cache/blog"
 binds = ["/var/lib/spawnah-volumes/blog/blog-shared:/var/cache/blog"]
 restart = "always"
 
-[container.blog-cache.labels]
+[container.cache.labels]
 app = "blog"
 
-[container.blog-db]
+[container.db]
 image = "docker.io/library/postgres:17-alpine"
 user = "70"
 binds = ["/var/lib/spawnah-volumes/blog/blog-db:/var/lib/postgresql/data"]
 restart = "always"
 
-[container.blog-db.env]
+[container.db.env]
 POSTGRES_DB = "blog"
 
-[container.blog-db.labels]
+[container.db.labels]
 app = "blog"
 
-[container.blog-web]
+[container.web]
 image = "docker.io/library/nginx:alpine"
 binds = ["/srv/blog/html:/usr/share/nginx/html:ro", "/var/lib/spawnah-volumes/blog/blog-shared:/var/cache/blog"]
 memory = "128M"
 cpus = 0.25
 restart = "always"
 
-[container.blog-web.env]
+[container.web.env]
 DB_HOST = "localhost"
 DB_NAME = "blog"
 LOG_LEVEL = "info"
 
-[container.blog-web.labels]
+[container.web.labels]
 app = "blog"

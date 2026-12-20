@@ -4,7 +4,7 @@
 
 project = "webdb"
 
-[container.webdb-db]
+[container.db]
 image = "docker.io/library/postgres:17-alpine"
 command = ["postgres"]
 binds = ["/var/lib/spawnah-volumes/webdb/webdb-data:/var/lib/postgresql/data"]
@@ -12,21 +12,21 @@ memory = "512M"
 cpus = 1.5
 restart = "on-failure"
 
-[container.webdb-db.env]
+[container.db.env]
 POSTGRES_DB = "app"
 POSTGRES_PASSWORD = "example"
 
-[container.webdb-db.labels]
+[container.db.labels]
 app = "webdb"
 
-[container.webdb-web]
+[container.web]
 image = "docker.io/library/nginx:alpine"
 command = ["nginx", "-g", "daemon off;"]
 binds = ["/srv:/usr/share/nginx/html:ro"]
 restart = "on-failure"
 
-[container.webdb-web.env]
+[container.web.env]
 NGINX_ENTRYPOINT_QUIET_LOGS = "1"
 
-[container.webdb-web.labels]
+[container.web.labels]
 app = "webdb"
