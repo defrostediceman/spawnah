@@ -42,7 +42,8 @@ Printed, a link is shown as the `ln -s` command that makes it.
   a `disk_from` that is a qcow2.
 - For VMs, QEMU and its firmware, `ssh-keygen` (openssh-clients) and, for one
   with a TPM, `swtpm_setup` (swtpm-tools).
-- `nsenter`, `ip` and `machinectl` for a container on a network.
+- `setpriv`, `nsenter` (util-linux), `ip` (iproute) and `machinectl` for a
+  container on a network.
 - The files the spec names: binds, credentials, a `disk_from`, a `uki`, its
   `secure_boot_vars`, `auth_file`. They are not looked at or copied: a warning
   lists those of each guest. Only an SSH key's file is read where you run
@@ -174,7 +175,7 @@ so with `restart = "never"` it stays down.
   `getent`, which a busybox or distroless image may lack: then the
   container does not start.
 - A container's addresses are set from the host once nspawn has started it,
-  by `nsenter` and `ip`, so give it an `ip` on its network. Its program may
+  by `nsenter` and `ip`, under `setpriv` for SELinux, so give it an `ip` on its network. Its program may
   start before they are set, and find no address or route for a moment:
   spawnah sets them before it starts. nspawn gives a container one bridge,
   so it is on its first network only.

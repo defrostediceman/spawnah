@@ -724,7 +724,9 @@ func addressScript(machine string, ifaces []iface) string {
 		return ""
 	}
 	var cmds []string
-	ip := func(args string) { cmds = append(cmds, `nsenter -t "$pid" -n ip `+args) }
+	// setpriv keeps SELinux from moving ip to a domain of its own, which may
+	// not change a network that belongs to a container's user namespace.
+	ip := func(args string) { cmds = append(cmds, `setpriv --no-new-privs nsenter -t "$pid" -n ip `+args) }
 	for _, in := range ifaces {
 		if in.mac != "" {
 			ip("link set dev " + in.name + " address " + in.mac)
