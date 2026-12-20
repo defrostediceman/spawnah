@@ -45,7 +45,7 @@ func TestPrepareVM(t *testing.T) {
 				"\nConditionPathExists=!" + dir + "/disk.raw\n", "WantsMountsFor=\"/etc/lab 100%%/auth.json\"\n", "\nStartLimitIntervalSec=0\n",
 				"Type=oneshot\nTimeoutStartSec=infinity\nTimeoutStopSec=10min\nRestart=on-failure\nRestartMode=direct\nRestartSec=30\n",
 				"ExecStartPre=-/usr/bin/systemctl start network-online.target\n",
-				`ExecStart=/usr/bin/timeout --kill-after=60s 2h /usr/bin/podman pull --quiet --policy=newer "--authfile=/etc/lab 100%%/auth.json" -- quay.io/fedora/fedora-bootc:45` + "\n",
+				"ExecStart=/usr/bin/env TMPDIR=" + dir + `/.prepare/pull /usr/bin/timeout --kill-after=60s 2h /usr/bin/podman pull --quiet --policy=newer "--authfile=/etc/lab 100%%/auth.json" -- quay.io/fedora/fedora-bootc:45` + "\n",
 				"ExecStart=/usr/bin/truncate --size=21474836480 " + dir + "/.prepare/disk.raw\n",
 				"ExecStart=/usr/bin/podman run --rm --name prepare-vmspawn-lab-web --privileged --pid=host ",
 				" -v " + dir + "/.prepare:/output quay.io/fedora/fedora-bootc:45 bootc install to-disk --via-loopback --generic-image --filesystem ext4 --wipe --karg=a=50%% /output/disk.raw\n",
@@ -57,7 +57,7 @@ func TestPrepareVM(t *testing.T) {
 			name: "an image of the host's",
 			spec: "image = \"localhost/lab:1\"\n",
 			want: []string{"/output localhost/lab:1 bootc install"},
-			not:  []string{"network-online", "podman pull", "auth.json"},
+			not:  []string{"network-online", "podman pull", "auth.json", "TMPDIR"},
 		},
 		{
 			name: "a disk file, which is not here",
@@ -86,7 +86,7 @@ func TestPrepareVM(t *testing.T) {
 
 // Every command an exported file runs is one of the host's own.
 func TestRunsNoSpawnah(t *testing.T) {
-	allowed := []string{"/bin/sh", "/usr/bin/chmod", "/usr/bin/mkdir", "/usr/bin/mv", "/usr/bin/podman", "/usr/bin/rm", "/usr/bin/sync",
+	allowed := []string{"/bin/sh", "/usr/bin/chmod", "/usr/bin/env", "/usr/bin/mkdir", "/usr/bin/mv", "/usr/bin/podman", "/usr/bin/rm", "/usr/bin/sync",
 		"/usr/bin/systemctl", "/usr/bin/systemd-creds", "/usr/bin/systemd-nspawn", "/usr/bin/systemd-vmspawn", "/usr/bin/tar", "/usr/bin/timeout", "/usr/bin/truncate"}
 	files := renderWith(t, Options{AuthFile: "/etc/lab/auth.cred"}, `
 [network.lan]
@@ -291,8 +291,9 @@ func TestPrepareVMRuns(t *testing.T) {
 	h := newHost(t)
 	state, loops := filepath.Join(h.dir, "state"), filepath.Join(h.dir, "loops")
 	// As bootc does it: the disk is written to through a loop device.
+	// A pull that is killed leaves its download, as podman's does.
 	h.program(t, "podman", `case $1 in
-pull) ;;
+pull) echo layer >"$TMPDIR/container_images_storage1"; [ ! -e `+h.dir+`/stalled ]; rm "$TMPDIR/container_images_storage1" ;;
 run) [ ! -e `+state+` ]; [ ! -e `+loops+` ]; echo >`+state+`; echo /dev/loop7 >`+loops+`
 	while [ "$1" != -v ] || [ "${2%:/output}" = "$2" ]; do shift; done
 	printf new | dd of="${2%:/output}/disk.raw" conv=notrunc 2>/dev/null
@@ -303,6 +304,16 @@ esac`)
 	unit := renderWith(t, Options{}, "[vm.web]\nimage = \"quay.io/fedora/fedora-bootc:45\"\ndisk = \"4G\"\n")[UnitDir+"/prepare-vmspawn-lab-web.service"]
 	dir := filepath.Join(h.dir, "vmspawn/lab-web")
 	disk, work := filepath.Join(dir, "disk.raw"), filepath.Join(dir, ".prepare")
+
+	stalled, download := filepath.Join(h.dir, "stalled"), filepath.Join(work, "pull/container_images_storage1")
+	write(t, stalled, "")
+	if err := h.run(t, unit, all); err == nil {
+		t.Error("a pull that was stopped was taken for success")
+	}
+	gone(t, "a stopped pull", disk, work)
+	// The host goes down in a pull, and nothing of the unit's runs.
+	_ = os.Remove(stalled)
+	write(t, download, "layer")
 
 	killed := filepath.Join(h.dir, "killed")
 	write(t, killed, "")
