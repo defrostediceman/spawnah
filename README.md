@@ -164,9 +164,10 @@ It reads and writes under `/work`, where the spec's directory is mounted:
   relative one comes out under `/work`.
 - A file spawnah reads itself, such as a public key in `root_ssh_keys`, must be
   in the container too. Keep it beside the spec, with a relative path.
-- A guest on a bridge of the host's own has a MAC made from the host's
-  `/etc/machine-id`, which is not in the container: give such a guest a `mac`,
-  or two hosts with the same spec have the same one.
+- A guest on a bridge or macvlan of the host's own network has a MAC made from
+  the host's `/etc/machine-id`, so that two hosts with the same spec do not
+  share one. For such a spec add `-v /etc/machine-id:/etc/machine-id:ro`, or
+  mount a copy of the target host's file there.
 
 The commands that run guests, such as `up`, need spawnah installed on the host.
 `latest` is the latest release, and each release from v0.16.0 has its tag,
