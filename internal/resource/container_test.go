@@ -53,6 +53,18 @@ func TestResolve(t *testing.T) {
 	if _, err := (&Container{}).Resolve("/t", ImageConfig{}); err == nil || !strings.Contains(err.Error(), "names no program") {
 		t.Errorf("no program: %v", err)
 	}
+	// as the official postgres images have: a tab is quoted in the unit, & a line break is refused
+	if run, err := (&Container{}).Resolve("/t", ImageConfig{Cmd: []string{"x"}, Env: []string{"DEPS=a \t\tb"}}); err != nil || run.Env["DEPS"] != "a \t\tb" {
+		t.Errorf("a tab in a value: %v, %q", err, run)
+	}
+	for _, env := range []string{"DEPS=a\nb", "DE\tPS=a"} {
+		if _, err := (&Container{}).Resolve("/t", ImageConfig{Cmd: []string{"x"}, Env: []string{env}}); err == nil {
+			t.Errorf("%q: accepted", env)
+		}
+	}
+	if _, err := (&Container{}).Resolve("/t", ImageConfig{Cmd: []string{"x\ty"}}); err == nil {
+		t.Error("a tab in the program: accepted")
+	}
 	if _, err := (&Container{}).Resolve("/t", ImageConfig{Cmd: []string{"x"}, WorkingDir: "/a\nb"}); err == nil {
 		t.Error("a line break from the image is taken")
 	}

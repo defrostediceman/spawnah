@@ -479,6 +479,7 @@ func TestQuoteArgs(t *testing.T) {
 		"$HOME":      "$$HOME",
 		`say "hi"`:   `"say \"hi\""`,
 		`back\slash`: `"back\\slash"`,
+		"a\tb":       "\"a\tb\"",
 	}
 	for in, want := range cases {
 		if got := quoteArgs(in); got != want {
