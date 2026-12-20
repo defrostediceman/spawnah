@@ -50,6 +50,7 @@ func cmdInternal(e env, args []string) int {
 		"ct-net-up":      internalCtNetUp,
 		"ct-ready":       internalCtReady,
 		"install-update": internalInstallUpdate,
+		"mounts-ready":   internalMountsReady,
 		"netd":           internalNetd,
 		"net-down":       internalNetDown,
 		"tap-attach":     internalTapAttach,

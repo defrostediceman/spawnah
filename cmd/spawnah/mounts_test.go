@@ -1,0 +1,39 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"context"
+	"flag"
+	"strings"
+	"testing"
+)
+
+func TestMountsReady(t *testing.T) {
+	for _, tc := range []struct {
+		name, wants, shown string
+		missing            string
+	}{
+		{"mounted", "network-online.target data.mount", "LoadState=loaded\nActiveState=active\n", ""},
+		{"failed", "network-online.target data.mount", "LoadState=loaded\nActiveState=failed\n", "data.mount"},
+		{"no such mount", "data.mount", "LoadState=not-found\nActiveState=inactive\n", ""},
+		{"none wanted", "network-online.target", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := env{run: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				if args[len(args)-1] == "web.service" {
+					return []byte(tc.wants + "\n"), nil
+				}
+				return []byte(tc.shown), nil
+			}}
+			err := internalMountsReady(e, flag.NewFlagSet("", flag.ContinueOnError), []string{"--unit", "web.service", "--timeout", "1ms"})
+			if tc.missing == "" && err != nil {
+				t.Errorf("err = %v, want none", err)
+			}
+			if tc.missing != "" && (err == nil || !strings.Contains(err.Error(), "not mounted: "+tc.missing)) {
+				t.Errorf("err = %v, want %s not mounted", err, tc.missing)
+			}
+		})
+	}
+}

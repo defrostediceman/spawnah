@@ -197,7 +197,8 @@ func vmService(r resource.Resource, o Options) string {
 			reads = append(reads, path)
 		}
 	}
-	deps += mountsFor(reads...)
+	wants, mounts := mountsFor(o, resource.UnitName(r.Project, r.Kind, r.Name), reads...)
+	deps += wants
 	// The first card's last: for a VM whose starts are slowed it is the one
 	// that says the VM is attached.
 	if bridge != "" {
@@ -258,6 +259,10 @@ func vmService(r resource.Resource, o Options) string {
 	// long.
 	if slowed {
 		restart += "\nRestartSec=5\nTimeoutStartSec=400"
+	} else if strings.Contains(mac, "LoadCredentialEncrypted=") {
+		// systemd reads these before anything of the unit's runs, so a file on
+		// a mount that is late would use up the starts systemd allows at once.
+		restart += "\nRestartSec=5"
 	}
 
 	// vmspawn copies credentials to /var/tmp for QEMU, and a killed vmspawn
@@ -270,7 +275,7 @@ Type=exec
 RuntimeDirectory=%s
 RuntimeDirectoryMode=0700
 TemporaryFileSystem=/var/tmp:mode=0700
-%sExecStart=%s
+%s%sExecStart=%s
 %sExecStop=%s
 KillMode=mixed
 TimeoutStopSec=120
@@ -281,7 +286,7 @@ WantedBy=multi-user.target
 
 %s`, r.Project, r.Name, deps,
 		strings.TrimPrefix(filepath.Dir(console.SocketPath(v.Machine)), "/run/"),
-		mac,
+		mounts, mac,
 		// %d is systemd's own name for the unit's credentials directory.
 		strings.ReplaceAll(quoteArgs(append(append(run, "--"), vmSpawnArgs(v, dir, resource.DataVolume(r.Project, r.Name))...)...), credsDir, "%d"),
 		attach,
@@ -590,19 +595,39 @@ func sortedNames[V any](m map[string]V) []string {
 	return names
 }
 
-// mountsFor has a unit wait for the mounts that hold the host's paths, and not
-// start without them: a bind from a share that is not mounted yet would be of
-// the empty directory under it.
-func mountsFor(paths ...string) string {
-	sort.Strings(paths)
-	var b strings.Builder
-	for _, p := range slices.Compact(paths) {
-		if !filepath.IsAbs(p) {
-			continue
+// mountsFor has a unit start the mounts that hold the host's paths, and wait
+// for them. Wanted, not required: a mount that fails, or that its automount
+// lets go when idle, would take the guest down for good. check, which runs
+// before each start, is what keeps it from starting without them.
+func mountsFor(o Options, unitName string, paths ...string) (deps, check string) {
+	var all []string
+	for _, p := range paths {
+		if filepath.IsAbs(p) {
+			all = append(all, p, realPath(p))
 		}
-		b.WriteString("RequiresMountsFor=\"" + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%").Replace(p) + "\"\n")
 	}
-	return b.String()
+	if len(all) == 0 {
+		return "", ""
+	}
+	sort.Strings(all)
+	for _, p := range slices.Compact(all) {
+		deps += "WantsMountsFor=\"" + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%").Replace(p) + "\"\n"
+	}
+	return deps, "ExecStartPre=" + quoteArgs(o.Bin, "internal", "mounts-ready", "--unit", unitName) + "\n"
+}
+
+// realPath follows the links in as much of the path as is there: systemd takes
+// a path as it is written, and /srv and /mnt are links into /var on an
+// image-based host.
+func realPath(p string) string {
+	for dir, rest := p, ""; ; dir, rest = filepath.Dir(dir), filepath.Join(filepath.Base(dir), rest) {
+		if at, err := filepath.EvalSymlinks(dir); err == nil {
+			return filepath.Join(at, rest)
+		}
+		if dir == filepath.Dir(dir) {
+			return p
+		}
+	}
 }
 
 func quoteArgs(args ...string) string {
