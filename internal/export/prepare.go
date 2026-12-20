@@ -57,8 +57,8 @@ func (x *exporter) prepareVM(r resource.Resource, dir string) []string {
 		p.clean("/usr/bin/podman", "rm", "--force", "--volumes", "--ignore", "--", podman)
 		p.clean("/bin/sh", "-ec", detachScript, "sh", made)
 		p.clean("/usr/bin/rm", "-rf", "--", work)
-		x.pull(r, &p, v.Image)
 		p.run("/usr/bin/mkdir", "-p", "-m", "0700", dir, work)
+		x.pull(r, &p, v.Image, work)
 		p.run("/usr/bin/truncate", fmt.Sprintf("--size=%d", v.Disk), made)
 		var opts image.Options
 		if in := v.Install; in != nil {
@@ -122,8 +122,8 @@ func (x *exporter) prepareContainer(r resource.Resource, root string) string {
 	p := preparation{name: name, makes: root, reads: []string{root}}
 	p.clean("/usr/bin/podman", "rm", "--force", "--volumes", "--ignore", "--", podman)
 	p.clean("/usr/bin/rm", "-rf", "--", work)
-	x.pull(r, &p, ct.Image)
 	p.run("/usr/bin/mkdir", "-p", "-m", "0700", MachinesDir, work)
+	x.pull(r, &p, ct.Image, work)
 	// The container's /: every user in it must be able to look in it.
 	p.run("/usr/bin/mkdir", "-m", "0755", made)
 	// Never started: podman refuses an image with no program without one.
@@ -171,8 +171,9 @@ func (p *preparation) finish(made string, size uint64) {
 	p.run("/usr/bin/mv", "--no-clobber", "--no-target-directory", "--", made, p.makes)
 }
 
-// pull has p pull an image, unless it is one built on the host.
-func (x *exporter) pull(r resource.Resource, p *preparation, ref string) {
+// pull has p pull an image, unless it is one built on the host. work is a
+// directory that p makes before and cleans up.
+func (x *exporter) pull(r resource.Resource, p *preparation, ref, work string) {
 	if image.IsLocal(ref) {
 		x.warn(r, "image", "%s is not pulled: the host's root must have it in podman", ref)
 		return
@@ -194,8 +195,12 @@ func (x *exporter) pull(r resource.Resource, p *preparation, ref string) {
 	// Here and not as a dependency, which every later start of the guest
 	// would wait for too.
 	p.pre = append(p.pre, "-"+execLine("/usr/bin/systemctl", "start", "network-online.target"))
-	// A pull that stalls ends here and is tried again, with the layers it had.
-	p.run(append([]string{"/usr/bin/timeout", "--kill-after=60s", pullLimit, "/usr/bin/podman"}, image.PullArgs(ref, auth, false)...)...)
+	// A pull that stalls ends here and is tried again, with the layers it had
+	// finished. Stopped, podman leaves the rest where it downloads to, which
+	// is /var/tmp unless it is told of a place that is cleaned up.
+	tmp := filepath.Join(work, "pull")
+	p.run("/usr/bin/mkdir", "-m", "0700", tmp)
+	p.run(append([]string{"/usr/bin/env", "TMPDIR=" + tmp, "/usr/bin/timeout", "--kill-after=60s", pullLimit, "/usr/bin/podman"}, image.PullArgs(ref, auth, false)...)...)
 }
 
 func (x *exporter) prepareUnit(r resource.Resource, description string, p preparation) {
