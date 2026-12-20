@@ -134,6 +134,11 @@ func Convert(data []byte, opts Options) (Result, error) {
 		}
 		pods = append(pods, p...)
 	}
+	for _, p := range pods {
+		for k := range p.meta.Annotations {
+			c.generated = c.generated || podmanAnnotation(k)
+		}
+	}
 	if !slices.ContainsFunc(pods, func(p pod) bool { return len(p.spec.Containers) > 0 }) {
 		return Result{Warnings: c.warnings}, ErrNothing
 	}
@@ -599,9 +604,12 @@ func (c *converter) container(p pod, kc kubeContainer, name string, vols map[str
 	// Kubernetes' command is the entrypoint, and drops the image's command
 	// as spawnah's entrypoint does; its args are the command. An empty list
 	// is the same as none in both. $(NAME) in either is the container's env
-	// variable's value, as podman kube play has it.
-	kc.Command = c.expandAll(who, "command", kc.Command, ct.Env, unknown)
-	kc.Args = c.expandAll(who, "args", kc.Args, ct.Env, unknown)
+	// variable's value, as podman kube play has it; podman kube generate
+	// writes them as podman expanded them, so they are not expanded again.
+	if !c.generated {
+		kc.Command = c.expandAll(who, "command", kc.Command, ct.Env, unknown)
+		kc.Args = c.expandAll(who, "args", kc.Args, ct.Env, unknown)
+	}
 	if len(kc.Command) > 0 {
 		if why := badWords(kc.Command); why == "" {
 			ct.Entrypoint = kc.Command
@@ -695,19 +703,31 @@ func (c *converter) env(who string, kc kubeContainer) (map[string]string, map[st
 				set(ef.Prefix+k, cm[k], " (ConfigMap "+ef.ConfigMapRef.Name+")")
 			}
 		case ef.SecretRef != nil:
-			c.used["Secret/"+ef.SecretRef.Name] = true
-			c.secretWarning(who, "envFrom", ef.SecretRef.Name, "")
+			name := ef.SecretRef.Name
+			c.used["Secret/"+name] = true
+			c.secretWarning(who, "envFrom", name, "")
+			keys, known := c.secrets[name]
+			for _, k := range keys {
+				unknown[ef.Prefix+k] = "the value of Secret " + name + ", which is not converted"
+			}
+			if !known {
+				unknown["*"] = name
+			}
 		}
 	}
 	for _, e := range kc.Env {
 		c.extra(who, "env "+e.Name+": ", e.Rest)
 		if e.ValueFrom == nil {
-			// A literal value has $(NAME) of the variables before it, as a
-			// command does.
-			value, missing := expand(e.Value, env)
-			c.unexpanded(who, "env "+e.Name, missing, unknown)
+			// podman kube play does not expand $(NAME) in a value, as
+			// Kubernetes does: it is written as it is.
+			if !c.generated {
+				if _, missing := expand(e.Value, nil); len(missing) > 0 {
+					c.warn(who, "env %s: $(%s) is left as it is written, as podman kube play leaves it; Kubernetes would put the value of the variable before it there",
+						e.Name, strings.Join(missing, "), $("))
+				}
+			}
 			delete(unknown, e.Name)
-			set(e.Name, value, "")
+			set(e.Name, e.Value, "")
 			c.literals = c.literals || e.Value != ""
 			continue
 		}
@@ -762,20 +782,21 @@ func (c *converter) expandAll(who, at string, args []string, env, unknown map[st
 
 func (c *converter) unexpanded(who, at string, missing []string, unknown map[string]string) {
 	for _, name := range missing {
-		if why, ok := unknown[name]; ok {
+		why, ok := unknown[name]
+		switch {
+		case ok:
 			c.warn(who, "%s: $(%s) is left as it is written, as it is %s: write the value in by hand", at, name, why)
-		} else {
-			none := "the container has no such env variable"
-			if strings.HasPrefix(at, "env ") {
-				none = "no env variable of that name comes before it"
-			}
-			c.warn(who, "%s: $(%s) is left as it is written, as Kubernetes and podman leave it, as %s", at, name, none)
+		case unknown["*"] != "":
+			c.warn(who, "%s: $(%s) is left as it is written: the container has no such env variable, unless it is one of Secret %s's, which is not in the input and not converted",
+				at, name, unknown["*"])
+		default:
+			c.warn(who, "%s: $(%s) is left as it is written, as podman leaves it, as the container has no such env variable", at, name)
 		}
 	}
 }
 
 // expand replaces each $(NAME) in s with the value of env variable NAME, and
-// $$ with $, as Kubernetes and podman kube play do. A $(NAME) of a variable
+// $$ with $, as podman kube play does in a command and its args. A $(NAME) of a variable
 // that is not in env is left as it is, and named in missing.
 func expand(s string, env map[string]string) (string, []string) {
 	var b strings.Builder
