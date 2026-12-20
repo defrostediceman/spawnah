@@ -953,3 +953,25 @@ func TestSMBIOSUnit(t *testing.T) {
 		t.Error("a VM that did not ask has changed")
 	}
 }
+
+// A guest waits for the mounts that hold what it reads from the host.
+func TestMountsFor(t *testing.T) {
+	ct := render(resource.Resource{Project: "lab", Kind: resource.KindContainer, Name: "web", Container: &resource.Container{
+		Machine: "lab-web", Image: "x", Command: []string{"/bin/x"},
+		Binds:       []string{"/srv/share/site:/srv:ro", "/srv/data:/data"},
+		Credentials: map[string]string{"key": "/srv/data/key.cred"},
+	}}, opts(t)).Content
+	wantAll(t, "container", ct, `RequiresMountsFor="/srv/share/site"`+"\n", `RequiresMountsFor="/srv/data"`+"\n",
+		`RequiresMountsFor="/srv/data/key.cred"`+"\n")
+	vm := render(resource.Resource{Project: "lab", Kind: resource.KindVM, Name: "db", VM: &resource.VM{
+		Machine: "lab-db", Image: "x", Files: map[string]string{"/etc/a": "/srv/a", "/etc/b": "/srv/a"},
+		Credentials: map[string]string{"c": "/srv/c"},
+	}}, opts(t)).Content
+	wantAll(t, "vm", vm, `RequiresMountsFor="/srv/a"`+"\n", `RequiresMountsFor="/srv/c"`+"\n")
+	if n := strings.Count(vm, "RequiresMountsFor="); n != 2 {
+		t.Errorf("%d RequiresMountsFor= lines, want one for each path", n)
+	}
+	if got, want := mountsFor(`/srv/a b%"\`, ""), `RequiresMountsFor="/srv/a b%%\"\\"`+"\n"; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+}
