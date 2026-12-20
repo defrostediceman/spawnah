@@ -254,6 +254,16 @@ func (c *converter) object(o object) ([]pod, error) {
 	if o.Kind == "" {
 		who = "document"
 	}
+	// A pod with no name is given its kind's, so that its project and its
+	// containers have one.
+	switch o.Kind {
+	case "Pod", "Deployment", "DaemonSet", "Job":
+		if o.Metadata.Name == "" {
+			o.Metadata.Name = kind
+			c.warn(o.where, "a %s with no name: is named %s", o.Kind, kind)
+			who = kind + " " + kind
+		}
+	}
 	switch o.Kind {
 	case "ConfigMap":
 		data := map[string]string{}
@@ -380,6 +390,13 @@ func (c *converter) wantedName(p pod, name string) string {
 	return p.name + "-" + name
 }
 
+func ordinal(n int) string {
+	if n <= 10 {
+		return []string{"", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"}[n]
+	}
+	return strconv.Itoa(n) + "th"
+}
+
 // cleanName is whole made into a name spawnah takes. One that had to be
 // shortened ends in a hash of the whole, so it is the same every time.
 func cleanName(whole string) string {
@@ -461,7 +478,11 @@ func (c *converter) pod(p pod, names map[string]string) {
 		}
 		c.warn(p.who, "its containers are on the host's network, as they %s, with no networks: localhost still reaches one from another, and every port they listen on is reachable from the host, and from wherever can reach the host", how)
 	}
-	for _, kc := range s.Containers {
+	for i, kc := range s.Containers {
+		if kc.Name == "" {
+			kc.Name = fmt.Sprintf("container%d", i+1)
+			c.warn(p.who, "the %s container has no name: is named %s", ordinal(i+1), kc.Name)
+		}
 		want := c.wantedName(p, kc.Name)
 		name := cleanName(want)
 		if prev, ok := names[name]; ok {
