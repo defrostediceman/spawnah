@@ -54,7 +54,7 @@ _spawnah() {
     top) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '*-e[only the VMs of this environment]:env:' '--json[print JSON, for a program to read]' ;;
     cp) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*:file:_files' ;;
     config) _arguments '-f[spec file]:file:_files' ;;
-    export) _arguments '-f[spec file]:file:_files' '*-l[only the VMs with this label]:key=value:' '*-e[only the VMs of this environment]:env:' '-o[write the files under this directory]:dir:' ;;
+    export) _arguments '-f[spec file]:file:_files' '*-l[only the VMs with this label]:key=value:' '*-e[only the VMs of this environment]:env:' '-o[write the files under this directory]:dir:' '*--replace[with -o, write over the files an earlier export wrote]' ;;
     inspect) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '--format[print each through this Go template]:template:' ;;
     stats) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '*-e[only the VMs of this environment]:env:' '--json[print JSON, for a program to read]' '--no-stream[show the figures once]' ;;
     exec) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '-u[who to run as in a container]:user:' '-i[pipes, even on a terminal]' '-t[a terminal, even when this is not one]' '--console[attach to a VM'\''s console]' '--escape[the key that detaches from the console, as ^A]:key:' ;;

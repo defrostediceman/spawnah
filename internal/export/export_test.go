@@ -27,7 +27,7 @@ func render(t *testing.T, spec string, names ...string) (map[string]string, []st
 			}
 		}
 		return false
-	})
+	}, Options{Bin: "/usr/bin/spawnah"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +177,8 @@ inject = { hostname = "web", root_ssh_keys = ["ssh-ed25519 AAAA one", "ssh-ed255
 		"Restart=always\nRuntimeMaxSec=3600\n",
 		"\nAfter=vmspawn-lab-db.service\n",
 		"Wants=systemd-networkd.service\n", "TemporaryFileSystem=/var/tmp:mode=0700\n",
-		"volume /var/lib/storage/spawnah-lab-web.volume, which must exist already",
+		"Requires=prepare-vmspawn-lab-web.service\nAfter=prepare-vmspawn-lab-web.service\n",
+		"RequiresMountsFor=/var/lib/vmspawn/lab-web\nRequiresMountsFor=/var/lib/storage/spawnah-lab-web.volume\n",
 		"[Install]\nWantedBy=multi-user.target\n",
 	}, []string{"spawnah internal", "/var/lib/spawnah/lab/vms/web/disk.raw --", "Wants=vmspawn-lab-db"})
 	check(t, "first card", files[NetworkDir+"/10-vt-lab-web.network"],
@@ -256,7 +257,6 @@ ip = "10.50.0.30"
 `, "web")
 	ns := files[NspawnDir+"/lab-web.nspawn"]
 	check(t, ".nspawn", ns, []string{
-		"must be at /var/lib/machines/lab-web", "podman export lab-web | tar -x -C /var/lib/machines/lab-web",
 		"[Exec]\nBoot=no\n", "ProcessTwo=yes\n", "PrivateUsers=pick\n", "ResolvConf=copy-uplink\n",
 		"User=1000\n", "WorkingDirectory=/srv\n", "Environment=A=1\nEnvironment=\"B=two words\"\n",
 		"Capability=CAP_NET_RAW\n", `Parameters=/usr/bin/caddy run --config "/etc/caddy/Caddy file"` + "\n",
@@ -269,6 +269,8 @@ ip = "10.50.0.30"
 		"Requires=" + dev + "\nAfter=" + dev + "\n",
 		"Wants=systemd-networkd.service\nAfter=systemd-networkd.service\n",
 		"\nAfter=vmspawn-lab-db.service\n",
+		"Requires=prepare-nspawn-lab-web.service\nAfter=prepare-nspawn-lab-web.service\n",
+		"RequiresMountsFor=/var/lib/machines/lab-web\nRequiresMountsFor=/srv/site\nRequiresMountsFor=/var/lib/caddy\nRequiresMountsFor=/etc/lab/key.cred\n",
 		"MemoryMax=268435456\n", "CPUQuota=150%\n", "Restart=on-failure\n",
 		"LoadCredentialEncrypted=key:/etc/lab/key.cred\n",
 		"ExecStart=\nExecStart=/usr/bin/systemd-nspawn --quiet --keep-unit --boot --link-journal=try-guest --network-veth -U --settings=override --machine=%i --load-credential=key:%d/key\n",
@@ -294,7 +296,7 @@ func TestContainerHostNetworks(t *testing.T) {
 			name: "the host's",
 			spec: "",
 			want: []string{"ResolvConf=copy-host\n", "[Network]\nPrivate=no\nVirtualEthernet=no\n"},
-			not:  []string{"ExecStartPost", "Requires=", "systemd-networkd"},
+			not:  []string{"ExecStartPost", "Requires=sys", "systemd-networkd"},
 			warn: []string{"container.web: command: "},
 		},
 		{
@@ -373,7 +375,7 @@ func TestQuote(t *testing.T) {
 			t.Errorf("quote(%q) = %q, %v; want %q", tc.in, got, x.err, tc.want)
 		}
 	}
-	for _, in := range []string{`it's "quoted"`, "two\nlines"} {
+	for _, in := range []string{`it's "quoted"`, "two\nlines", `two words\`} {
 		var x exporter
 		if x.quote(resource.Resource{Kind: resource.KindContainer, Name: "web"}, "command", in); x.err == nil {
 			t.Errorf("quote(%q) took it", in)
@@ -390,7 +392,7 @@ command = ["sh", "-c", "echo \"it's\""]
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, _, err := Render(resource.FromConfig(c), func(resource.Resource) bool { return true })
+	files, _, err := Render(resource.FromConfig(c), func(resource.Resource) bool { return true }, Options{})
 	if err == nil || files != nil || !strings.Contains(err.Error(), "container.web: command: ") {
 		t.Errorf("files %v, err %v", files, err)
 	}

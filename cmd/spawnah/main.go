@@ -80,7 +80,9 @@ Commands:
   export    Print the spec as plain systemd files, to run it without
             spawnah: networkd's for networks, nspawn's for containers, a
             vmspawn service for each VM; with -o DIR, write them under DIR:
-            spawnah export [-f FILE] [-o DIR] [NAME...]
+            spawnah export [-f FILE] [-o DIR [--replace]] [NAME...];
+            --replace writes over the files an earlier export wrote, and
+            removes those of what the spec no longer has
   inspect   All spawnah knows of the VMs, containers or networks named, as
             JSON, or each through --format '{{.state}} {{.address}}':
             spawnah inspect [-f FILE] [--format TEMPLATE] NAME...

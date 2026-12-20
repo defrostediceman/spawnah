@@ -44,13 +44,21 @@ func VMUnit(machine string) string { return "vmspawn-" + machine + ".service" }
 // .nspawn file.
 func ContainerUnit(machine string) string { return "systemd-nspawn@" + machine + ".service" }
 
+// Options are what the files hold that the spec's resources do not say.
+type Options struct {
+	// Bin is the spawnah that makes a VM's disk before its first start.
+	Bin string
+	// AuthFile is the spec's registry login file, if it names one.
+	AuthFile string
+}
+
 // Render returns the files for the resources pick picks out, and the
 // networks they are on, with a warning for each setting that does not carry
 // over. all is every resource of the spec: addresses are reserved on a
 // network for every guest of the spec, picked or not. The error is for a
 // value a file cannot hold.
-func Render(all []resource.Resource, pick func(resource.Resource) bool) ([]File, []string, error) {
-	x := exporter{nets: map[string]*resource.Network{}, kinds: map[string]resource.Resource{}}
+func Render(all []resource.Resource, pick func(resource.Resource) bool, o Options) ([]File, []string, error) {
+	x := exporter{opts: o, nets: map[string]*resource.Network{}, kinds: map[string]resource.Resource{}}
 	used := map[string]bool{}
 	for _, r := range all {
 		switch r.Kind {
@@ -78,10 +86,14 @@ func Render(all []resource.Resource, pick func(resource.Resource) bool) ([]File,
 	if x.err != nil {
 		return nil, x.warnings, x.err
 	}
+	for i := range x.files {
+		x.files[i].Content = seal(x.files[i].Content)
+	}
 	return x.files, x.warnings, nil
 }
 
 type exporter struct {
+	opts     Options
 	nets     map[string]*resource.Network
 	kinds    map[string]resource.Resource
 	files    []File
@@ -334,7 +346,7 @@ func (x *exporter) vm(r resource.Resource) {
 	for _, cred := range sortedNames(v.Credentials) {
 		from := v.Credentials[cred]
 		if resource.Encrypted(from) {
-			fmt.Fprintf(&service, "LoadCredentialEncrypted=%s:%s\n", cred, from)
+			fmt.Fprintf(&service, "LoadCredentialEncrypted=%s:%s\n", cred, strings.ReplaceAll(from, "%", "%%"))
 			from = credsDir + "/" + cred
 		}
 		args = append(args, "--load-credential="+cred+":"+from)
@@ -366,6 +378,16 @@ func (x *exporter) vm(r resource.Resource) {
 		deps.WriteString("Wants=network-online.target\nAfter=network-online.target\n")
 	}
 	deps.WriteString(x.deps(v.DependsOn))
+	prepare := x.prepareVM(r, dir)
+	fmt.Fprintf(&deps, "Requires=%s\nAfter=%s\n", prepare, prepare)
+	reads := []string{dir, v.UKI, v.SecureBootVars}
+	if v.Data > 0 {
+		reads = append(reads, resource.DataPath(r.Project, r.Name))
+	}
+	for _, cred := range sortedNames(v.Credentials) {
+		reads = append(reads, v.Credentials[cred])
+	}
+	deps.WriteString(x.mountsFor(r, reads...))
 
 	if v.Display == "vnc" {
 		fmt.Fprintf(&service, "RuntimeDirectory=%s\nRuntimeDirectoryMode=0700\n", strings.TrimSuffix(name, ".service"))
@@ -391,15 +413,6 @@ func (x *exporter) vm(r resource.Resource) {
 
 	var b strings.Builder
 	b.WriteString(header(r))
-	if v.UKI != "" {
-		fmt.Fprintf(&b, "# %s must be an empty directory.\n", unit.UKIRoot(dir))
-	} else {
-		fmt.Fprintf(&b, "# The VM's disk must be at %s: spawnah keeps it, and its TPM and firmware\n# variables, in %s.\n",
-			filepath.Join(dir, "disk.raw"), resource.VMDir(r.Project, r.Name))
-	}
-	if v.Data > 0 {
-		fmt.Fprintf(&b, "# Its data disk is the volume %s, which must exist already: spawnah's is there.\n", resource.DataPath(r.Project, r.Name))
-	}
 	if !v.Manual {
 		fmt.Fprintf(&b, "# Start it at boot with: systemctl enable %s\n", name)
 	}
@@ -580,11 +593,6 @@ func (x *exporter) container(r resource.Resource) {
 
 	var nspawn strings.Builder
 	nspawn.WriteString(header(r))
-	fmt.Fprintf(&nspawn, `# The image's root must be at %[1]s, as:
-#   podman create --name %[2]s %[3]s
-#   mkdir %[1]s && podman export %[2]s | tar -x -C %[1]s
-#   podman rm %[2]s
-`, root, ct.Machine, ct.Image)
 	if !ct.Manual {
 		fmt.Fprintf(&nspawn, "# Start it at boot with: systemctl enable %s\n", ContainerUnit(ct.Machine))
 	}
@@ -601,6 +609,17 @@ func (x *exporter) container(r resource.Resource) {
 		unitDeps.WriteString("Wants=systemd-networkd.service\nAfter=systemd-networkd.service\n")
 	}
 	unitDeps.WriteString(x.deps(ct.DependsOn))
+	prepare := x.prepareContainer(r, root)
+	fmt.Fprintf(&unitDeps, "Requires=%s\nAfter=%s\n", prepare, prepare)
+	reads := []string{root}
+	for _, bind := range ct.Binds {
+		from, _, _ := strings.Cut(bind, ":")
+		reads = append(reads, from)
+	}
+	for _, cred := range sortedNames(ct.Credentials) {
+		reads = append(reads, ct.Credentials[cred])
+	}
+	unitDeps.WriteString(x.mountsFor(r, reads...))
 	if ct.Memory > 0 {
 		fmt.Fprintf(&service, "MemoryMax=%d\n", ct.Memory)
 	}
@@ -617,9 +636,9 @@ func (x *exporter) container(r resource.Resource) {
 		for _, cred := range sortedNames(ct.Credentials) {
 			from := ct.Credentials[cred]
 			if resource.Encrypted(from) {
-				fmt.Fprintf(&service, "LoadCredentialEncrypted=%s:%s\n", cred, from)
+				fmt.Fprintf(&service, "LoadCredentialEncrypted=%s:%s\n", cred, strings.ReplaceAll(from, "%", "%%"))
 			} else {
-				fmt.Fprintf(&service, "LoadCredential=%s:%s\n", cred, from)
+				fmt.Fprintf(&service, "LoadCredential=%s:%s\n", cred, strings.ReplaceAll(from, "%", "%%"))
 			}
 			args = append(args, "--load-credential="+cred+":"+credsDir+"/"+cred)
 		}
@@ -632,10 +651,7 @@ func (x *exporter) container(r resource.Resource) {
 	}
 	var dropIn strings.Builder
 	dropIn.WriteString(header(r))
-	if unitDeps.Len() > 0 {
-		fmt.Fprintf(&dropIn, "[Unit]\n%s\n", unitDeps.String())
-	}
-	fmt.Fprintf(&dropIn, "[Service]\n%s", service.String())
+	fmt.Fprintf(&dropIn, "[Unit]\n%s\n[Service]\n%s", unitDeps.String(), service.String())
 	x.add(filepath.Join(UnitDir, ContainerUnit(ct.Machine)+".d", "spawnah.conf"), dropIn.String())
 
 	x.warn(r, "image", "its own %s are not read, as spawnah reads them from the unpacked image: only the spec's are used", list(unknown))
@@ -697,11 +713,15 @@ func deviceUnit(ifname string) string {
 
 // quote is a word for a .nspawn file's lists, which nspawn splits at spaces
 // and unquotes, keeping any escape as written: so none is used, and a value
-// with both kinds of quote, or a line break, cannot be written.
+// with both kinds of quote, a line break or a backslash at its end, which
+// would escape what follows, cannot be written.
 func (x *exporter) quote(r resource.Resource, setting, s string) string {
 	switch {
 	case strings.ContainsFunc(s, func(c rune) bool { return c < ' ' && c != '\t' || c == 0x7f }):
 		x.fail(hint.New(fmt.Sprintf("%s: %s: %q has a control character, which a .nspawn file cannot hold", r.ID(), setting, s),
+			"put it in a script in the image, or a bind, and run that"))
+	case strings.HasSuffix(s, `\`):
+		x.fail(hint.New(fmt.Sprintf("%s: %s: %q ends in a backslash, which a .nspawn file cannot hold", r.ID(), setting, s),
 			"put it in a script in the image, or a bind, and run that"))
 	case strings.Contains(s, `"`) && strings.Contains(s, "'"):
 		x.fail(hint.New(fmt.Sprintf("%s: %s: %q has both kinds of quote, which a .nspawn file cannot hold", r.ID(), setting, s),
