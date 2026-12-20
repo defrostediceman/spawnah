@@ -112,7 +112,8 @@ func containerService(r resource.Resource, o Options) string {
 	for _, from := range ct.Credentials {
 		reads = append(reads, from)
 	}
-	deps += mountsFor(reads...)
+	wants, mounts := mountsFor(o, resource.UnitName(r.Project, r.Kind, r.Name), reads...)
+	deps += wants
 	// Started again after a stop of its own, sooner at first and then less
 	// often, up to every five minutes, for as long as it keeps stopping.
 	restart := map[string]string{"": "always", "on-failure": "on-failure", "never": "no"}[ct.Restart] +
@@ -132,14 +133,14 @@ Type=notify
 Delegate=yes
 KillMode=mixed
 TimeoutStopSec=60
-%s%s%sExecStart=%s
+%s%s%s%sExecStart=%s
 ExecStartPost=-%s
 %sRestart=%s
 
 [Install]
 WantedBy=multi-user.target
 
-%s`, r.Project, r.Name, deps, load, limits, netPre,
+%s`, r.Project, r.Name, deps, load, limits, mounts, netPre,
 		strings.ReplaceAll(quoteArgs(args...), credsDir, "%d"),
 		quoteArgs(o.Bin, "internal", "ct-ready", "--project", r.Project, "--name", r.Name)+" --main-pid ${MAINPID}", netPost, restart, metadata(r))
 }

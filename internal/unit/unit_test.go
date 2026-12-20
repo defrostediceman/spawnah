@@ -954,24 +954,54 @@ func TestSMBIOSUnit(t *testing.T) {
 	}
 }
 
-// A guest waits for the mounts that hold what it reads from the host.
+// A guest wants the mounts that hold what it reads from the host, by their
+// paths as written and as they are, and looks for them before each start.
 func TestMountsFor(t *testing.T) {
-	ct := render(resource.Resource{Project: "lab", Kind: resource.KindContainer, Name: "web", Container: &resource.Container{
-		Machine: "lab-web", Image: "x", Command: []string{"/bin/x"},
-		Binds:       []string{"/srv/share/site:/srv:ro", "/srv/data:/data"},
-		Credentials: map[string]string{"key": "/srv/data/key.cred"},
-	}}, opts(t)).Content
-	wantAll(t, "container", ct, `RequiresMountsFor="/srv/share/site"`+"\n", `RequiresMountsFor="/srv/data"`+"\n",
-		`RequiresMountsFor="/srv/data/key.cred"`+"\n")
-	vm := render(resource.Resource{Project: "lab", Kind: resource.KindVM, Name: "db", VM: &resource.VM{
-		Machine: "lab-db", Image: "x", Files: map[string]string{"/etc/a": "/srv/a", "/etc/b": "/srv/a"},
-		Credentials: map[string]string{"c": "/srv/c"},
-	}}, opts(t)).Content
-	wantAll(t, "vm", vm, `RequiresMountsFor="/srv/a"`+"\n", `RequiresMountsFor="/srv/c"`+"\n")
-	if n := strings.Count(vm, "RequiresMountsFor="); n != 2 {
-		t.Errorf("%d RequiresMountsFor= lines, want one for each path", n)
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got, want := mountsFor(`/srv/a b%"\`, ""), `RequiresMountsFor="/srv/a b%%\"\\"`+"\n"; got != want {
-		t.Errorf("got %s, want %s", got, want)
+	if err := os.Mkdir(filepath.Join(dir, "real"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	check := func(name, got string, paths ...string) {
+		t.Helper()
+		section, _, _ := strings.Cut(got, "[Service]")
+		for _, p := range paths {
+			wantAll(t, name, section, `WantsMountsFor="`+dir+p+`"`+"\n")
+		}
+		if n := strings.Count(got, "WantsMountsFor="); n != len(paths) {
+			t.Errorf("%s: %d WantsMountsFor= lines, want %d:\n%s", name, n, len(paths), got)
+		}
+		if want := map[bool]int{true: 1}[len(paths) > 0]; strings.Count(got, "internal mounts-ready --unit spawnah-lab-") != want {
+			t.Errorf("%s: want %d mounts-ready:\n%s", name, want, got)
+		}
+	}
+	container := func(ct resource.Container) string {
+		ct.Machine, ct.Image, ct.Command = "lab-web", "x", []string{"/bin/x"}
+		return render(resource.Resource{Project: "lab", Kind: resource.KindContainer, Name: "web", Container: &ct}, opts(t)).Content
+	}
+	vm := func(v resource.VM) string {
+		v.Machine, v.Image = "lab-db", "x"
+		return render(resource.Resource{Project: "lab", Kind: resource.KindVM, Name: "db", VM: &v}, opts(t)).Content
+	}
+	check("no files", container(resource.Container{}))
+	check("container", container(resource.Container{
+		Binds:       []string{dir + "/link/site:/srv:ro", dir + "/data:/data"},
+		Credentials: map[string]string{"key": dir + "/key.cred"},
+	}), "/link/site", "/real/site", "/data", "/key.cred")
+	check("vm, no files", vm(resource.VM{}))
+	check("vm", vm(resource.VM{
+		UKI: dir + "/uki", SecureBootVars: dir + "/vars",
+		Files:       map[string]string{"/etc/a": dir + "/a", "/etc/b": dir + "/a"},
+		Credentials: map[string]string{"c": dir + "/c"},
+		Secrets:     map[string]string{"s": dir + "/s"},
+	}), "/uki", "/vars", "/a", "/c", "/s")
+	deps, _ := mountsFor(Options{}, "x.service", `/nowhere/a b%"\`, "")
+	if want := `WantsMountsFor="/nowhere/a b%%\"\\"` + "\n"; deps != want {
+		t.Errorf("got %s, want %s", deps, want)
 	}
 }

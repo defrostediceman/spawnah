@@ -123,10 +123,12 @@ memory   = "256M"
   - What is copied in is in the container's layer in memory, and goes when
     it stops: copy into a bind what must last. A VM's files are not reached
     yet.
-- It waits for the mounts its binds and credential files are on, from
-  `/etc/fstab` or a `.mount` unit, and does not start without them. Stopping
-  such a mount stops the container. A unit written by a spawnah from before
-  this has it once `up` next writes it.
+- Its unit starts the mounts its binds and credential files are on, from
+  `/etc/fstab` or a `.mount` unit, and waits for them. While one is not
+  there the container does not start, and its `restart` policy tries again. A
+  mount that goes later does not stop it. A share mounted by hand is not
+  known to systemd, so nothing waits for it. VMs do the same for the files
+  they read. A unit from an older spawnah has this once `up` next writes it.
 - `destroy` leaves its binds as they are, and removes the unpacked image
   once no container runs from it. Changing a setting restarts it.
 - A new version of spawnah that runs containers differently shows each in
