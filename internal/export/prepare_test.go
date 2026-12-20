@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -424,6 +425,46 @@ esac`)
 	write(t, filepath.Join(h.dir, "looked"), "")
 	if err := h.run(t, check, 0); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestReadyScript(t *testing.T) {
+	if err := exec.Command("env", "--block-signal=HUP", "true").Run(); err != nil {
+		t.Skip("env cannot block signals")
+	}
+	h := newHost(t)
+	tries := filepath.Join(h.dir, "tries")
+	h.program(t, "sleep", "echo >>"+tries)
+	start := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command(args[0], args[1:]...) //nolint:gosec // the test's own
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+		return strconv.Itoa(cmd.Process.Pid)
+	}
+	early := start("sleep", "60")
+	ready := start("env", "--block-signal=HUP,USR1,TERM", "sleep", "60")
+	for _, tc := range []struct {
+		name, leader, main string
+		least, most        int
+	}{
+		{"ready", ready, early, 0, 50},
+		{"not ready", early, early, 200, 200},
+		{"no leader", "", early, 200, 200},
+		{"ended", early, "0", 0, 0},
+	} {
+		h.program(t, "machinectl", `[ "$*" = "show --property=Leader --value lab-web" ]; echo `+tc.leader)
+		write(t, tries, "")
+		line := "ExecStart=" + strings.ReplaceAll(execLine("/bin/sh", "-ec", readyScript, "sh", "lab-web", mainPID), "${MAINPID}", tc.main)
+		if err := h.run(t, line, all); err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		data, err := os.ReadFile(tries) //nolint:gosec // in the test's directory
+		if n := strings.Count(string(data), "\n"); err != nil || n < tc.least || n > tc.most {
+			t.Errorf("%s: waited %d times, %v", tc.name, n, err)
+		}
 	}
 }
 

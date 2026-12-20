@@ -322,10 +322,11 @@ const (
 	credsDir = "\x00d\x00"
 	instance = "\x00i\x00"
 	unitName = "\x00n\x00"
+	mainPID  = "\x00m\x00"
 )
 
 func execLine(args ...string) string {
-	return strings.NewReplacer(credsDir, "%d", instance, "%i", unitName, "%n").Replace(unit.QuoteArgs(args...))
+	return strings.NewReplacer(credsDir, "%d", instance, "%i", unitName, "%n", mainPID, "${MAINPID}").Replace(unit.QuoteArgs(args...))
 }
 
 // credential is a --set-credential value: vmspawn reads C escapes in it.
@@ -693,6 +694,8 @@ func (x *exporter) container(r resource.Resource) {
 		// Nothing in a container that runs one program sets its addresses.
 		fmt.Fprintf(&service, "ExecStartPost=%s\n", execLine("/bin/sh", "-ec", script))
 	}
+	// As spawnah's own units, whose start ends only once a stop would work.
+	fmt.Fprintf(&service, "ExecStartPost=-%s\n", execLine("/bin/sh", "-ec", readyScript, "sh", ct.Machine, mainPID))
 	var dropIn strings.Builder
 	dropIn.WriteString(header(r))
 	fmt.Fprintf(&dropIn, "[Unit]\n%s\n[Service]\n%s", unitDeps.String(), service.String())
@@ -716,6 +719,14 @@ type iface struct {
 	addr      netip.Prefix
 	gw        netip.Addr
 }
+
+// readyScript waits, for ten seconds at most, until nspawn's init in the
+// container blocks SIGHUP, SIGUSR1 and SIGTERM: before that it drops the
+// signal that stops it, and the stop hangs until its timeout.
+const readyScript = `i=0; while [ -d "/proc/$2" ] && [ $i -lt 200 ]; do ` +
+	`pid=$(machinectl show --property=Leader --value "$1" 2>/dev/null) || pid=; ` +
+	`mask=$(sed -n "s/^SigBlk:.*\(....\)$/0x\1/p" "/proc/${pid:-none}/status" 2>/dev/null) || mask=; ` +
+	`[ $((${mask:-0} & 0x4201)) -ne $((0x4201)) ] || exit 0; i=$((i+1)); sleep 0.05; done`
 
 // addressScript sets the interfaces' addresses, from the host, in the
 // container's network namespace.
