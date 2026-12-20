@@ -45,9 +45,8 @@ Printed, a link is shown as the `ln -s` command that makes it.
 - `nsenter`, `ip` and `machinectl` for a container on a network.
 - The files the spec names: binds, credentials, a `disk_from`, a `uki`, its
   `secure_boot_vars`, `auth_file`. They are not looked at or copied: a warning
-  lists those of each guest. Another says where a relative path or `~` leads,
-  which is worked out where you run export. Only an SSH key's file is read
-  there, and the key put in the unit.
+  lists those of each guest. Only an SSH key's file is read where you run
+  export, and the key put in the unit.
 - A file ending in `.cred` is tied to the host it was made on, or to its TPM:
   make it there, with `systemd-creds encrypt`.
 - An image under `localhost/` in the podman of the host's root.
@@ -66,6 +65,36 @@ hosts on one network are to have the files.
 
 `disk_import` is refused: the disk is in the store of the spawnah that
 imported it. Put the disk file on the host and name it with `disk_from`.
+
+## Relative paths
+
+`--base-dir DIR` says which directory on the host the spec's relative paths
+start from. It changes only the paths in the files: the spec, and any SSH key
+file it names, are still found from where the spec is.
+
+```bash
+spawnah export -f lab.toml --base-dir /etc/lab     # binds = ["data:/data"] is /etc/lab/data
+```
+
+Without it they start from the spec's directory where you run export, and `~`
+is your home directory there, with a warning that says where each leads. `~`
+is never taken from `--base-dir`: for a home directory on the host, write the
+full path in the spec.
+
+## In a container
+
+The binary is static and export needs nothing else, so it runs in an image
+with only `spawnah` in it, with no network and as any user who can read the
+spec. Mount the spec's directory, with IMAGE an image that has `spawnah` as
+its entry point:
+
+```bash
+podman run --rm -v "$PWD":/work:Z -w /work IMAGE export -f lab.toml --base-dir /etc/lab
+```
+
+Paths in the container mean nothing on the host, so there a relative path
+without `--base-dir` is refused, and so is `~`. With `-o`, name a directory
+under `/work`, or the files go with the container.
 
 ## Exporting again
 

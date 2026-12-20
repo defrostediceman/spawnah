@@ -741,9 +741,9 @@ binds = ["site:/srv", "/srv/data:/data:ro"]
 	}
 	old := hostID
 	defer func() { hostID = old }()
-	read := func(id string) (*Config, map[string][]string) {
+	read := func(id string) (*Config, map[string][]Note) {
 		hostID = func() string { return id }
-		c, notes, err := LoadPortable(path)
+		c, notes, err := LoadPortable(path, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -768,16 +768,55 @@ binds = ["site:/srv", "/srv/data:/data:ro"]
 		"container.c": {"site is ", "its address on macvlan eth1 is "},
 	} {
 		if len(notes[who]) != len(want) {
-			t.Errorf("%s: notes %q", who, notes[who])
+			t.Errorf("%s: notes %+v", who, notes[who])
 			continue
 		}
 		for i, w := range want {
-			if !strings.HasPrefix(notes[who][i], w) {
-				t.Errorf("%s: note %q, want %q", who, notes[who][i], w)
+			if !strings.HasPrefix(notes[who][i].Text, w) {
+				t.Errorf("%s: note %+v, want %q", who, notes[who][i], w)
 			}
 		}
 	}
 	if _, err := Load(path); err == nil {
 		t.Error("Load took files that are not there")
+	}
+}
+
+// Paths for the other host start from the directory given; files read here do
+// not, and none needs a home directory.
+func TestLoadPortableBaseDir(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Setenv("SUDO_USER", "")
+	dir := t.TempDir()
+	for name, data := range map[string]string{"key.pub": testKey + "\n", "lab.toml": `project = "lab"
+auth_file = "auth.json"
+[vm.a]
+disk_from = "old.img"
+[vm.a.inject]
+root_ssh_keys = ["key.pub"]
+credentials = { key = "secrets/key" }
+files = { "/etc/motd" = "~/motd" }
+[container.c]
+image = "localhost/c:1"
+binds = ["data:/data", "../shared:/shared:ro", "~/x:/x"]
+`} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, notes, err := LoadPortable(filepath.Join(dir, "lab.toml"), "/etc/lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := c.VMs["a"]
+	if c.AuthFile != "/etc/lab/auth.json" || a.DiskFrom != "/etc/lab/old.img" || a.Inject.Credentials["key"] != "/etc/lab/secrets/key" ||
+		!slices.Equal(a.Inject.RootSSHKeys, []string{testKey}) {
+		t.Errorf("auth_file %s, vm.a: %+v", c.AuthFile, a)
+	}
+	if got := c.Containers["c"].Binds; !slices.Equal(got[:2], []string{"/etc/lab/data:/data", "/etc/shared:/shared:ro"}) {
+		t.Errorf("binds: %q", got)
+	}
+	if n := notes["container.c"]; len(notes) != 1 || len(n) != 1 || n[0].Path != "~/x" || !n[0].Unknown {
+		t.Errorf("notes: %+v", notes)
 	}
 }

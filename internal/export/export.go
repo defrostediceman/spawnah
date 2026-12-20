@@ -64,7 +64,10 @@ type Options struct {
 	// Arch is the host's architecture, as Go names it.
 	Arch string
 	// Notes are what config.LoadPortable found, to be warned of.
-	Notes map[string][]string
+	Notes map[string][]config.Note
+	// Contained is whether export runs in a container, whose own paths mean
+	// nothing on the host.
+	Contained bool
 }
 
 // Render returns the files for the resources pick picks out, and the
@@ -98,13 +101,12 @@ func Render(all []resource.Resource, pick func(resource.Resource) bool, o Option
 			x.container(r)
 		}
 	}
+	if x.authUsed {
+		x.notes("auth_file", "auth_file: ")
+	}
+	x.refuse()
 	if x.err != nil {
 		return nil, x.warnings, x.err
-	}
-	if x.authUsed {
-		for _, n := range o.Notes["auth_file"] {
-			x.warnings = append(x.warnings, "auth_file: "+n)
-		}
 	}
 	for i := range x.files {
 		if x.files[i].Link == "" {
@@ -122,8 +124,11 @@ type exporter struct {
 	warnings []string
 	err      error
 	// needs are the files the host must have for the guest at hand.
-	needs    []string
-	authUsed bool
+	needs []string
+	// relative and home are the paths that lead nowhere on the host, with
+	// who has them.
+	relative, home []string
+	authUsed       bool
 }
 
 // enable adds the link, and a preset without which a first boot may remove

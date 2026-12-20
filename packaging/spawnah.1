@@ -59,7 +59,7 @@ Copy a file or directory between the host and a running container: spawnah cp [\
 Print the spec as spawnah reads it, each VM's template filled in: spawnah config [\-f FILE]
 .TP
 .B export
-Print the spec as plain systemd files, to put on a host that does not have spawnah, or in its image: networkd's for networks, nspawn's for containers, a vmspawn service for each VM; with \-o DIR, write them under DIR: spawnah export [\-f FILE] [\-\-arch arm64] [\-o DIR [\-\-replace]] [NAME...]; \-\-replace writes over the files an earlier export wrote, and removes those of what the spec no longer has
+Print the spec as plain systemd files, to put on a host that does not have spawnah, or in its image: networkd's for networks, nspawn's for containers, a vmspawn service for each VM; with \-o DIR, write them under DIR: spawnah export [\-f FILE] [\-\-arch arm64] [\-\-base\-dir DIR] [\-o DIR [\-\-replace]] [NAME...]; \-\-base\-dir is where relative paths in the spec start on that host; \-\-replace writes over the files an earlier export wrote, and removes those of what the spec no longer has
 .TP
 .B inspect
 All spawnah knows of the VMs, containers or networks named, as JSON, or each through \-\-format '{{.state}} {{.address}}': spawnah inspect [\-f FILE] [\-\-format TEMPLATE] NAME...
@@ -122,6 +122,9 @@ Write the files under this directory.
 .TP
 .BI "export \-\-arch " "ARCH"
 The architecture of the host they are for, amd64 or arm64.
+.TP
+.BI "export \-\-base\-dir " "DIR"
+Where relative paths in the spec start on the host they are for.
 .TP
 .BI "inspect \-\-format " "TEMPLATE"
 Print each through this Go template.

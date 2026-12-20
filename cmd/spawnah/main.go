@@ -81,8 +81,9 @@ Commands:
             does not have spawnah, or in its image: networkd's for networks,
             nspawn's for containers, a vmspawn service for each VM; with
             -o DIR, write them under DIR:
-            spawnah export [-f FILE] [--arch arm64] [-o DIR [--replace]]
-            [NAME...];
+            spawnah export [-f FILE] [--arch arm64] [--base-dir DIR]
+            [-o DIR [--replace]] [NAME...];
+            --base-dir is where relative paths in the spec start on that host;
             --replace writes over the files an earlier export wrote, and
             removes those of what the spec no longer has
   inspect   All spawnah knows of the VMs, containers or networks named, as
