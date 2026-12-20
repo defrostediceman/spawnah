@@ -81,7 +81,9 @@ does not read the image, and its files run only what the spec says. A
 converted container with `args` alone, such as podman's of postgres, would
 then start without its entrypoint and its environment, and stop at once.
 Each one is warned of. Before an export, add to it the entrypoint, and the
-env its program needs, from the image:
+env its program needs, from the image. Put the env in the
+`[container.NAME.env]` table convert wrote, which a second `env` would
+clash with:
 
 ```bash
 podman image inspect --format '{{json .Config.Entrypoint}} {{json .Config.Env}}' docker.io/library/postgres:17-alpine
@@ -89,9 +91,14 @@ podman image inspect --format '{{json .Config.Entrypoint}} {{json .Config.Env}}'
 
 ```toml
 [container.db]
-entrypoint = ["docker-entrypoint.sh"]
+image      = "docker.io/library/postgres:17-alpine"
+entrypoint = ["docker-entrypoint.sh"]      # added
 command    = ["postgres"]
-env        = { PGDATA = "/var/lib/postgresql/data", PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" }
+
+[container.db.env]
+POSTGRES_DB = "app"
+PGDATA      = "/var/lib/postgresql/data"   # added
+PATH        = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"   # added
 ```
 
 ## Networks
