@@ -17,6 +17,7 @@ func TestMountsReady(t *testing.T) {
 	}{
 		{"mounted", "network-online.target data.mount", "LoadState=loaded\nActiveState=active\n", ""},
 		{"failed", "network-online.target data.mount", "LoadState=loaded\nActiveState=failed\n", "data.mount"},
+		{"failed, with a dash in its path", `network-online.target "srv-my\\x2dshare.mount"`, "LoadState=loaded\nActiveState=failed\n", `srv-my\x2dshare.mount`},
 		{"no such mount", "data.mount", "LoadState=not-found\nActiveState=inactive\n", ""},
 		{"none wanted", "network-online.target", "", ""},
 	} {
@@ -24,6 +25,9 @@ func TestMountsReady(t *testing.T) {
 			e := env{run: func(_ context.Context, _ string, args ...string) ([]byte, error) {
 				if args[len(args)-1] == "web.service" {
 					return []byte(tc.wants + "\n"), nil
+				}
+				if got := args[len(args)-1]; got != "data.mount" && got != `srv-my\x2dshare.mount` {
+					t.Errorf("asked about %q", got)
 				}
 				return []byte(tc.shown), nil
 			}}

@@ -41,6 +41,15 @@ func internalMountsReady(e env, fs *flag.FlagSet, args []string) error {
 	}
 }
 
+// shownName is a unit's name from a list systemctl shows: one with a backslash
+// in it, as the mount of a path with a "-" has, is shown quoted and escaped.
+func shownName(s string) string {
+	if q, ok := strings.CutPrefix(s, `"`); ok {
+		s = strings.ReplaceAll(strings.TrimSuffix(q, `"`), `\\`, `\`)
+	}
+	return s
+}
+
 // missingMounts is the mounts a unit wants that systemd knows and that are not
 // active.
 func (e env) missingMounts(ctx context.Context, name string) ([]string, error) {
@@ -50,6 +59,7 @@ func (e env) missingMounts(ctx context.Context, name string) ([]string, error) {
 	}
 	var missing []string
 	for _, m := range strings.Fields(string(out)) {
+		m = shownName(m)
 		if !strings.HasSuffix(m, ".mount") {
 			continue
 		}
