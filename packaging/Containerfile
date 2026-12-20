@@ -1,0 +1,7 @@
+# The published image: the release's static binary & nothing else. The context is a directory of
+# the release's binaries.
+FROM scratch
+ARG TARGETARCH
+COPY --chmod=0755 spawnah-linux-${TARGETARCH} /spawnah
+WORKDIR /work
+ENTRYPOINT ["/spawnah"]

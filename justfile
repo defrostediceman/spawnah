@@ -7,6 +7,7 @@ import? 'just/dev.just'
 import? 'just/ci.just'
 import? 'just/build.just'
 import? 'just/release.just'
+import? 'just/image.just'
 
 root := justfile_directory()
 dist := root / "dist"
