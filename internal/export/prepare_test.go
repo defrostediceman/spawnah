@@ -45,7 +45,7 @@ func TestPrepareVM(t *testing.T) {
 				"\nConditionPathExists=!" + dir + "/disk.raw\n", "WantsMountsFor=\"/etc/lab 100%%/auth.json\"\n", "\nStartLimitIntervalSec=0\n",
 				"Type=oneshot\nTimeoutStartSec=infinity\nTimeoutStopSec=10min\nRestart=on-failure\nRestartMode=direct\nRestartSec=30\n",
 				"ExecStartPre=-/usr/bin/systemctl start network-online.target\n",
-				`ExecStart=/usr/bin/podman pull --quiet --policy=newer "--authfile=/etc/lab 100%%/auth.json" -- quay.io/fedora/fedora-bootc:45` + "\n",
+				`ExecStart=/usr/bin/timeout --kill-after=60s 2h /usr/bin/podman pull --quiet --policy=newer "--authfile=/etc/lab 100%%/auth.json" -- quay.io/fedora/fedora-bootc:45` + "\n",
 				"ExecStart=/usr/bin/truncate --size=21474836480 " + dir + "/.prepare/disk.raw\n",
 				"ExecStart=/usr/bin/podman run --rm --name prepare-vmspawn-lab-web --privileged --pid=host ",
 				" -v " + dir + "/.prepare:/output quay.io/fedora/fedora-bootc:45 bootc install to-disk --via-loopback --generic-image --filesystem ext4 --wipe --karg=a=50%% /output/disk.raw\n",
@@ -87,7 +87,7 @@ func TestPrepareVM(t *testing.T) {
 // Every command an exported file runs is one of the host's own.
 func TestRunsNoSpawnah(t *testing.T) {
 	allowed := []string{"/bin/sh", "/usr/bin/chmod", "/usr/bin/mkdir", "/usr/bin/mv", "/usr/bin/podman", "/usr/bin/rm", "/usr/bin/sync",
-		"/usr/bin/systemctl", "/usr/bin/systemd-creds", "/usr/bin/systemd-nspawn", "/usr/bin/systemd-vmspawn", "/usr/bin/tar", "/usr/bin/truncate"}
+		"/usr/bin/systemctl", "/usr/bin/systemd-creds", "/usr/bin/systemd-nspawn", "/usr/bin/systemd-vmspawn", "/usr/bin/tar", "/usr/bin/timeout", "/usr/bin/truncate"}
 	files := renderWith(t, Options{AuthFile: "/etc/lab/auth.cred"}, `
 [network.lan]
 subnet = "10.50.0.0/24"
@@ -207,8 +207,11 @@ func (h fakeHost) run(t *testing.T, content string, n int) error {
 	content = strings.ReplaceAll(content, "/var/lib/", h.dir+"/")
 	do := func(line string) error {
 		argv := words(strings.TrimPrefix(line, "-"))
-		if fake := filepath.Join(h.bin, filepath.Base(argv[0])); exec.Command("test", "-e", fake).Run() == nil { //nolint:gosec // in the test's directory
-			argv[0] = fake
+		for i, a := range argv {
+			fake := filepath.Join(h.bin, filepath.Base(a))
+			if _, err := os.Stat(fake); err == nil && strings.HasPrefix(a, "/usr/bin/") {
+				argv[i] = fake
+			}
 		}
 		cmd := exec.Command(argv[0], argv[1:]...) //nolint:gosec // the unit under test
 		cmd.Env = append(os.Environ(), "PATH="+h.bin+":"+os.Getenv("PATH"))
