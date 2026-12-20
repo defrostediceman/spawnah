@@ -109,7 +109,7 @@ func (ct *Container) Resolve(root string, ic ImageConfig) (*Run, error) {
 	// end the line. A tab in a value is quoted there, as the official
 	// postgres images have in theirs.
 	control := func(tab bool) func(rune) bool {
-		return func(r rune) bool { return (r < ' ' && !(tab && r == '\t')) || r == 0x7f }
+		return func(r rune) bool { return (r < ' ' && (!tab || r != '\t')) || r == 0x7f }
 	}
 	for _, s := range append(slices.Clone(run.Argv), run.Dir, run.User) {
 		if strings.ContainsFunc(s, control(false)) {
