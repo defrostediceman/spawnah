@@ -106,14 +106,19 @@ func (ct *Container) Resolve(root string, ic ImageConfig) (*Run, error) {
 		run.User = "root"
 	}
 	// What the image says goes into a unit file, where a line break would
-	// end the line.
-	all := append(slices.Clone(run.Argv), run.Dir, run.User)
-	for name, value := range run.Env {
-		all = append(all, name, value)
+	// end the line. A tab in a value is quoted there, as the official
+	// postgres images have in theirs.
+	control := func(tab bool) func(rune) bool {
+		return func(r rune) bool { return (r < ' ' && !(tab && r == '\t')) || r == 0x7f }
 	}
-	for _, s := range all {
-		if strings.ContainsFunc(s, func(r rune) bool { return r < ' ' || r == 0x7f }) {
+	for _, s := range append(slices.Clone(run.Argv), run.Dir, run.User) {
+		if strings.ContainsFunc(s, control(false)) {
 			return nil, fmt.Errorf("the image's configuration has a control character in %q", s)
+		}
+	}
+	for name, value := range run.Env {
+		if strings.ContainsFunc(name, control(false)) || strings.ContainsFunc(value, control(true)) {
+			return nil, fmt.Errorf("the image's configuration has a control character in %q", name+"="+value)
 		}
 	}
 	return run, nil
