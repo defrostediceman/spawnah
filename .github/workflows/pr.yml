@@ -54,9 +54,6 @@ jobs:
       - uses: defrostediceman/actions/checkout@main
       - uses: defrostediceman/actions/setup-just@main
       - uses: defrostediceman/actions/setup-podman@main
-        with:
-          # the podman a release is made with
-          version: runner
       - run: just release-assets v0.0.0-dryrun "$RUNNER_TEMP/assets"
       - run: just image-check "$RUNNER_TEMP/assets"
       - uses: defrostediceman/actions/release-step@main
