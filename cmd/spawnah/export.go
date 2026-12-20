@@ -18,7 +18,7 @@ import (
 	"github.com/defrostediceman/spawnah/internal/resource"
 )
 
-const exportUsage = "usage: spawnah export [-f FILE] [-l KEY=VALUE] [-e ENV] [--arch ARCH] [-o DIR [--replace]] [NAME...]"
+const exportUsage = "usage: spawnah export [-f FILE] [-l KEY=VALUE] [-e ENV] [--arch ARCH] [--base-dir DIR] [-o DIR [--replace]] [NAME...]"
 
 // cmdExport prints, or writes under a directory, the spec as plain systemd
 // files: networkd's for networks, nspawn's for containers and a vmspawn
@@ -30,6 +30,7 @@ func cmdExport(e env, args []string) int {
 	out := fs.String("o", "", "write the files under this directory, at their paths on a host, instead of printing them")
 	replace := fs.Bool("replace", false, "with -o, write over the files an earlier export wrote, and remove those the spec no longer has")
 	arch := fs.String("arch", "amd64", "the architecture of the host the files are for, amd64 or arm64")
+	baseDir := fs.String("base-dir", "", "the directory on the host the files are for that relative paths in the spec start from")
 	fs.Var((*names)(&e.selector), "l", "only the VMs and containers with this label, as key=value; may be given more than once")
 	fs.Func("e", "only the VMs of this environment, as -l env=NAME", func(v string) error {
 		if v == "" || strings.Contains(v, "=") {
@@ -50,7 +51,10 @@ func cmdExport(e env, args []string) int {
 	if *arch != "amd64" && *arch != "arm64" {
 		return e.fail(hint.New(fmt.Sprintf("export: --arch %q", *arch), "want amd64 or arm64; "+exportUsage))
 	}
-	cfg, notes, err := config.LoadPortable(*file)
+	if *baseDir != "" && (!filepath.IsAbs(*baseDir) || filepath.Clean(*baseDir) != *baseDir) {
+		return e.fail(hint.New(fmt.Sprintf("export: --base-dir %q", *baseDir), `want a full path on the host, with no ".." and no "/" at its end`))
+	}
+	cfg, notes, err := config.LoadPortable(*file, *baseDir)
 	if err != nil {
 		return e.fail(specError(*file, err))
 	}
@@ -69,7 +73,7 @@ func cmdExport(e env, args []string) int {
 			return false
 		}
 		return len(named) == 0 || slices.Contains(named, r.Name) || slices.Contains(named, r.ID())
-	}, export.Options{AuthFile: cfg.AuthFile, Arch: *arch, Notes: notes})
+	}, export.Options{AuthFile: cfg.AuthFile, Arch: *arch, Notes: notes, Contained: inContainer(e.dataRoot)})
 	// Whatever happens next.
 	defer func() {
 		for _, w := range warnings {
@@ -98,6 +102,17 @@ func cmdExport(e env, args []string) int {
 		return e.fail(err)
 	}
 	return exitOK
+}
+
+// inContainer is whether the files under root, or the host's, are those that
+// podman or docker puts in each of its containers.
+func inContainer(root string) bool {
+	for _, p := range []string{"run/.containerenv", ".dockerenv"} {
+		if _, err := os.Lstat(filepath.Join("/", root, p)); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // writeExport writes the files under dir, refusing to write over any file

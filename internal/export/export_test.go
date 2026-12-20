@@ -15,13 +15,13 @@ import (
 
 // load is a spec as cmdExport reads it, in a directory whose other files are
 // not there.
-func load(t *testing.T, spec string) (*config.Config, map[string][]string) {
+func load(t *testing.T, spec string) (*config.Config, map[string][]config.Note) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "spawnah.toml")
 	if err := os.WriteFile(path, []byte("project = \"lab\"\n"+spec), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c, notes, err := config.LoadPortable(path)
+	c, notes, err := config.LoadPortable(path, "")
 	if err != nil {
 		t.Fatal(err)
 	}

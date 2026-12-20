@@ -238,8 +238,37 @@ func (x *exporter) warnHost(r resource.Resource) {
 		x.warn(r, "files", "the host must have %s", list(x.needs))
 	}
 	x.needs = nil
-	for _, n := range x.opts.Notes[r.ID()] {
-		x.warn(r, "host", "%s", n)
+	x.notes(r.ID(), r.ID()+": host: ")
+}
+
+// notes warns of what of the spec depends on where it was read, or notes a
+// path that cannot be used at all.
+func (x *exporter) notes(who, prefix string) {
+	for _, n := range x.opts.Notes[who] {
+		switch {
+		case n.Path == "" || !n.Unknown && !x.opts.Contained:
+			x.warnings = append(x.warnings, prefix+n.Text)
+		case strings.HasPrefix(n.Path, "~"):
+			x.home = append(x.home, who+": "+n.Path)
+		default:
+			x.relative = append(x.relative, who+": "+n.Path)
+		}
+	}
+}
+
+// refuse fails for the paths of which nobody can say where they lead.
+func (x *exporter) refuse() {
+	var why, do []string
+	if len(x.relative) > 0 {
+		why = append(why, "relative paths, which in a container start from a directory the host does not have: "+strings.Join(x.relative, ", "))
+		do = append(do, "give --base-dir DIR, the directory on the host that they start from")
+	}
+	if len(x.home) > 0 {
+		why = append(why, "paths in a home directory, which cannot be told from here: "+strings.Join(x.home, ", "))
+		do = append(do, "write those with ~ in the spec as full paths on the host")
+	}
+	if len(why) > 0 {
+		x.fail(hint.New("export: "+strings.Join(why, "; "), "%s", strings.Join(do, "; ")))
 	}
 }
 

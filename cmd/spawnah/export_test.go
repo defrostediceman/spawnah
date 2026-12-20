@@ -87,6 +87,57 @@ func TestExport(t *testing.T) {
 	}
 }
 
+func TestExportInContainer(t *testing.T) {
+	const spec = `project = "lab"
+[container.a]
+image = "localhost/a:1"
+binds = ["data:/data"]
+[container.b]
+image = "localhost/b:1"
+binds = ["~/b:/b"]
+[container.c]
+image = "localhost/c:1"
+binds = ["/srv/c:/c"]
+`
+	f := newFixture(t)
+	f.writeSpec(spec)
+	if code, out, errs := exportRun(f, "a"); code != exitOK || !strings.Contains(out, "Bind="+f.dir+"/data:/data") || !strings.Contains(errs, "warning: container.a: host: data is ") {
+		t.Errorf("outside one: code %d\n%s%s", code, out, errs)
+	}
+	for _, marker := range []string{"run/.containerenv", ".dockerenv"} {
+		path := filepath.Join(f.env.dataRoot, marker)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			args []string
+			code int
+			want string
+		}{
+			{[]string{"a"}, exitError, "container.a: data\nhint: give --base-dir DIR"},
+			{[]string{"b"}, exitError, "container.b: ~/b\nhint: write those with ~"},
+			{[]string{"--base-dir", "/etc/lab", "b"}, exitError, "container.b: ~/b\n"},
+			{[]string{"--base-dir", "etc", "a"}, exitError, `--base-dir "etc"`},
+			{[]string{"c"}, exitOK, ""},
+			{[]string{"--base-dir", "/etc/lab", "a"}, exitOK, ""},
+		} {
+			code, out, errs := exportRun(f, tc.args...)
+			if code != tc.code || !strings.Contains(errs, tc.want) || code != exitOK && out != "" {
+				t.Errorf("%s: %v: code %d\n%s%s", marker, tc.args, code, out, errs)
+			}
+			if len(tc.args) == 3 && code == exitOK && (!strings.Contains(out, "Bind=/etc/lab/data:/data") || strings.Contains(errs, "host: data")) {
+				t.Errorf("--base-dir:\n%s%s", out, errs)
+			}
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestExportDir(t *testing.T) {
 	f := newFixture(t)
 	f.writeSpec(exportSpec)

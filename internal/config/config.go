@@ -383,26 +383,40 @@ func Load(path string) (*Config, error) {
 
 // LoadPortable is Load for a spec that is to run on another host: the files
 // it names are not looked at, but for SSH keys, which are read, and nothing
-// is taken from this host. notes are what of each resource, by ID, or of
-// auth_file that host may see otherwise.
-func LoadPortable(path string) (c *Config, notes map[string][]string, err error) {
+// is taken from this host. Relative paths start from baseDir on that host, or
+// if it is empty from the spec's directory here. notes are what of each
+// resource, by ID, or of auth_file that host may see otherwise.
+func LoadPortable(path, baseDir string) (c *Config, notes map[string][]Note, err error) {
 	data, err := os.ReadFile(path) //nolint:gosec // the spec the user named
 	if err != nil {
 		return nil, nil, err
 	}
-	b := base{dir: filepath.Dir(path), portable: true, notes: map[string][]string{}}
+	b := base{dir: filepath.Dir(path), target: baseDir, portable: true, notes: map[string][]Note{}}
 	c, err = parse(string(data), b)
 	return c, b.notes, err
+}
+
+// Note is something in a spec that depends on where it is read.
+type Note struct {
+	// Path is the path it is about, if it is about one: relative, or one
+	// that starts with "~".
+	Path string
+	Text string
+	// Unknown is whether where Path leads could not be told at all.
+	Unknown bool
 }
 
 // base is what a spec's paths start from.
 type base struct {
 	dir string
+	// target is where relative paths start on the host the spec is for, if
+	// that is given.
+	target string
 	// portable is whether the spec is for another host, and notes are what
 	// is found, under the name who.
 	portable bool
 	who      string
-	notes    map[string][]string
+	notes    map[string][]Note
 }
 
 func (b base) of(who string) base {
@@ -410,19 +424,35 @@ func (b base) of(who string) base {
 	return b
 }
 
-func (b base) note(format string, args ...any) {
+func (b base) note(n Note) {
 	if b.notes != nil {
-		b.notes[b.who] = append(b.notes[b.who], fmt.Sprintf(format, args...))
+		b.notes[b.who] = append(b.notes[b.who], n)
 	}
 }
 
-// path is the full path of a file the spec names.
+// path is the full path of a file the spec names, on the host it is for.
 func (b base) path(entry string) (string, error) {
+	home := inHome(entry)
+	if b.target != "" && !home && !filepath.IsAbs(entry) {
+		return filepath.Join(b.target, entry), nil
+	}
 	path, err := b.local(entry)
+	if err != nil && b.portable && home {
+		b.note(Note{Path: entry, Unknown: true, Text: entry + ": " + err.Error()})
+		return filepath.Join("/", entry), nil
+	}
 	if err == nil && !filepath.IsAbs(entry) {
-		b.note("%s is %s on the host, as it is here: give its full path there if that is another", entry, path)
+		b.note(Note{Path: entry, Text: fmt.Sprintf("%s is %s on the host, as it is here: give its full path there if that is another", entry, path)})
 	}
 	return path, err
+}
+
+// unused is path for a file that a spec for another host has no use for.
+func (b base) unused(entry string) (string, error) {
+	if b.portable {
+		return filepath.Join("/", entry), nil
+	}
+	return b.local(entry)
 }
 
 // local is path for a file that only this host reads.
@@ -948,7 +978,7 @@ func (v *VM) validate(nets map[string]Network, b base) []error {
 		}
 	}
 	for _, name := range sortedKeys(v.Inject.Secrets) {
-		path, err := resolveCredential(name, v.Inject.Secrets[name], b.local, b)
+		path, err := resolveCredential(name, v.Inject.Secrets[name], b.unused, b)
 		_, guest := v.Inject.Credentials[name]
 		_, made := v.Inject.CredentialCommands[name]
 		switch {
@@ -1015,7 +1045,7 @@ func (v *VM) resolveFiles(b base) []error {
 		if i+1 < len(guests) && strings.HasPrefix(guests[i+1], guest+"/") {
 			errs = append(errs, fmt.Errorf("inject.files: %q is inside %q, which is a file", guests[i+1], guest))
 		}
-		from, err := b.local(v.Inject.Files[guest])
+		from, err := b.unused(v.Inject.Files[guest])
 		if v.Inject.Files[guest] == "" {
 			err = errors.New("needs the path of a file")
 		}
@@ -1137,7 +1167,7 @@ func (v VM) NetCards() []Card {
 
 // sameMAC notes an address that every host given the spec would use.
 func (b base) sameMAC(on, mac, fix string) {
-	b.note("its address on %s is %s on every host these files go to: for two on one network, %s", on, mac, fix)
+	b.note(Note{Text: fmt.Sprintf("its address on %s is %s on every host these files go to: for two on one network, %s", on, mac, fix)})
 }
 
 // cardMAC is a card's address when the spec gives none. One salted with the
@@ -1482,8 +1512,10 @@ func resolveKey(entry string, b base) (string, error) {
 	return key, nil
 }
 
+func inHome(path string) bool { return path == "~" || strings.HasPrefix(path, "~/") }
+
 func expandHome(path string) (string, error) {
-	if path != "~" && !strings.HasPrefix(path, "~/") {
+	if !inHome(path) {
 		return path, nil
 	}
 	home := ""
