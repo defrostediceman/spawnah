@@ -45,7 +45,7 @@ jobs:
     steps:
       - uses: defrostediceman/actions/checkout@main
       - uses: defrostediceman/actions/setup-just@main
-      - uses: defrostediceman/actions/setup-podman@main
+      - uses: defrostediceman/actions/setup-podman@feat/current-podman
       - id: image
         run: just image-publish "$TAG"
         env:

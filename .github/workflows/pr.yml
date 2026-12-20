@@ -32,7 +32,7 @@ jobs:
     steps:
       - uses: defrostediceman/actions/checkout@main
       - uses: defrostediceman/actions/setup-just@main
-      - uses: defrostediceman/actions/setup-podman@main
+      - uses: defrostediceman/actions/setup-podman@feat/current-podman
       - run: just ci
       - run: just sysext-merge-test
 
@@ -43,7 +43,7 @@ jobs:
     steps:
       - uses: defrostediceman/actions/checkout@main
       - uses: defrostediceman/actions/setup-just@main
-      - uses: defrostediceman/actions/setup-podman@main
+      - uses: defrostediceman/actions/setup-podman@feat/current-podman
       - run: just test-e2e
 
   release:
@@ -53,7 +53,7 @@ jobs:
     steps:
       - uses: defrostediceman/actions/checkout@main
       - uses: defrostediceman/actions/setup-just@main
-      - uses: defrostediceman/actions/setup-podman@main
+      - uses: defrostediceman/actions/setup-podman@feat/current-podman
       - run: just release-assets v0.0.0-dryrun "$RUNNER_TEMP/assets"
       - uses: defrostediceman/actions/release-step@main
         with:
