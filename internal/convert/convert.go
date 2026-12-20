@@ -193,7 +193,7 @@ const generatedBy = "# Created with podman-"
 // podmanAnnotation is whether an annotation is one podman kube generate
 // writes.
 func podmanAnnotation(k string) bool {
-	return strings.HasPrefix(k, "io.kubernetes.cri-o.SandboxID/") || strings.HasPrefix(k, "io.podman.annotations.")
+	return strings.HasPrefix(k, "io.kubernetes.cri-o.SandboxID/") || strings.HasPrefix(k, "io.podman.annotations.") || strings.HasPrefix(k, "bind-mount-options")
 }
 
 func decode(data []byte) ([]object, error) {
@@ -523,7 +523,30 @@ func (c *converter) metaExtra(who string, m meta) {
 		if strings.HasPrefix(k, "io.kubernetes.cri-o.SandboxID/") {
 			continue
 		}
+		if strings.HasPrefix(k, "bind-mount-options") {
+			c.bindOptions(who, m.Annotations[k])
+			continue
+		}
 		c.warn(who, "annotation %s: not converted, as spawnah has no equivalent", k)
+	}
+}
+
+// bindOptions warns of what podman did to a bind's host path, as
+// bind-mount-options records it: HOST:OPTION,OPTION. Options that change only
+// the mount, such as ro, say nothing: the bind has what spawnah takes.
+func (c *converter) bindOptions(who, value string) {
+	i := strings.LastIndex(value, ":")
+	if i < 0 {
+		return
+	}
+	host, opts := value[:i], strings.Split(value[i+1:], ",")
+	for _, o := range opts {
+		switch o {
+		case "z", "Z":
+			c.warn(who, "the bind of %s had :%s, by which podman relabelled it for SELinux: spawnah relabels nothing, so it must have a label the container may use already", host, o)
+		case "U":
+			c.warn(who, "the bind of %s had :U, by which podman gave it to the container's user: spawnah chowns nothing, so give it to that user", host)
+		}
 	}
 }
 

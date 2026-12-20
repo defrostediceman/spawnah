@@ -147,7 +147,11 @@ Each of these is warned of, by the container and the field:
 - Devices, a `hostPath` of type `CharDevice` or `BlockDevice` included.
 - `imagePullPolicy`: spawnah pulls an image it lacks, and looks a tag up
   again at each `plan`, `up` and `refresh`.
-- Annotations, but podman's record of the pod a container was made in.
+- Annotations, but podman's record of the pod a container was made in, and
+  `bind-mount-options`. That one says what podman did to a bind's host path:
+  a warning says that spawnah relabels nothing for SELinux, for `:z` and
+  `:Z`, and chowns nothing, for `:U`, so the path must have a fitting label
+  and owner already. `podman kube generate` records it for one bind only.
 - `replicas` above 1: one of each container is converted.
 - Any other field, and any field convert does not know, set to anything,
   `false` included: `allowPrivilegeEscalation: false` is warned of, as

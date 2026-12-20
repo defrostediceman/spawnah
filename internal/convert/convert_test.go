@@ -795,3 +795,19 @@ func FuzzConvert(f *testing.F) {
 		}
 	})
 }
+
+// podman's bind-mount-options annotation says what podman did to a bind's
+// host path, which spawnah does not do.
+func TestBindMountOptions(t *testing.T) {
+	for value, want := range map[string]string{
+		"/srv/a:z":        "the bind of /srv/a had :z, by which podman relabelled it for SELinux",
+		"/srv/b:ro,Z,U":   "the bind of /srv/b had :U, by which podman gave it to the container's user",
+		"/srv/c:ro,rbind": "",
+	} {
+		in := strings.Replace(podYAML(""), "  name: p\n", "  name: p\n  annotations:\n    bind-mount-options: "+value+"\n", 1)
+		_, warnings := convert(t, in, Options{})
+		if hasWarning(warnings, "annotation bind-mount-options") || want != "" && !hasWarning(warnings, want) || want == "" && hasWarning(warnings, "/srv/c") {
+			t.Errorf("%s:\n%s", value, strings.Join(warnings, "\n"))
+		}
+	}
+}
