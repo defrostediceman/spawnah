@@ -146,6 +146,8 @@ run that was cut off is cleaned up after and done again.
   waits for it, and so does `multi-user.target` at boot: what is ordered after
   that waits too. `journalctl -fu prepare-vmspawn-PROJECT-NAME` shows how it
   goes.
+- A pull that has not ended after two hours is stopped and tried again, with
+  the layers it already has.
 - Only a pull waits for `network-online.target`. Once the disk or root is
   there, a start needs no network.
 

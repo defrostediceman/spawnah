@@ -81,6 +81,9 @@ func (x *exporter) prepareVM(r resource.Resource, dir string) []string {
 	return []string{name, d.name}
 }
 
+// pullLimit is far more than a big image takes on a slow line.
+const pullLimit = "2h"
+
 const (
 	// copyScript copies a disk file, told by its first bytes: qcow2 or raw.
 	copyScript = `if [ "$(head -c 4 -- "$1" | od -An -tx1 | tr -d " ")" = 514649fb ]; then qemu-img convert -f qcow2 -O raw "$1" "$2"; ` +
@@ -191,7 +194,8 @@ func (x *exporter) pull(r resource.Resource, p *preparation, ref string) {
 	// Here and not as a dependency, which every later start of the guest
 	// would wait for too.
 	p.pre = append(p.pre, "-"+execLine("/usr/bin/systemctl", "start", "network-online.target"))
-	p.run(append([]string{"/usr/bin/podman"}, image.PullArgs(ref, auth, false)...)...)
+	// A pull that stalls ends here and is tried again, with the layers it had.
+	p.run(append([]string{"/usr/bin/timeout", "--kill-after=60s", pullLimit, "/usr/bin/podman"}, image.PullArgs(ref, auth, false)...)...)
 }
 
 func (x *exporter) prepareUnit(r resource.Resource, description string, p preparation) {
