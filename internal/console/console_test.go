@@ -170,9 +170,12 @@ func TestExitCodeAndClientNotice(t *testing.T) {
 func TestCancelTerminatesCommand(t *testing.T) {
 	trapped := filepath.Join(t.TempDir(), "trapped")
 	_, cancel, done := serve(t, "trap 'exit 7' TERM; : >'"+trapped+"'; while :; do sleep 0.1; done")
-	for range 250 {
+	for try := 0; ; try++ {
 		if _, err := os.Stat(trapped); err == nil {
 			break
+		}
+		if try == 250 {
+			t.Fatal("the command never started")
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
