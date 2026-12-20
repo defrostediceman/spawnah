@@ -104,6 +104,15 @@ func containerService(r resource.Resource, o Options) string {
 	for _, after := range ct.After {
 		deps += "After=" + after + "\n"
 	}
+	var reads []string
+	for _, b := range ct.Binds {
+		from, _, _ := strings.Cut(b, ":")
+		reads = append(reads, from)
+	}
+	for _, from := range ct.Credentials {
+		reads = append(reads, from)
+	}
+	deps += mountsFor(reads...)
 	// Started again after a stop of its own, sooner at first and then less
 	// often, up to every five minutes, for as long as it keeps stopping.
 	restart := map[string]string{"": "always", "on-failure": "on-failure", "never": "no"}[ct.Restart] +

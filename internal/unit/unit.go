@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -190,6 +191,13 @@ func vmService(r resource.Resource, o Options) string {
 	for _, after := range v.After {
 		deps += "After=" + after + "\n"
 	}
+	reads := []string{v.UKI, v.SecureBootVars}
+	for _, from := range []map[string]string{v.Files, v.Credentials, v.Secrets} {
+		for _, path := range from {
+			reads = append(reads, path)
+		}
+	}
+	deps += mountsFor(reads...)
 	// The first card's last: for a VM whose starts are slowed it is the one
 	// that says the VM is attached.
 	if bridge != "" {
@@ -580,6 +588,21 @@ func sortedNames[V any](m map[string]V) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// mountsFor has a unit wait for the mounts that hold the host's paths, and not
+// start without them: a bind from a share that is not mounted yet would be of
+// the empty directory under it.
+func mountsFor(paths ...string) string {
+	sort.Strings(paths)
+	var b strings.Builder
+	for _, p := range slices.Compact(paths) {
+		if !filepath.IsAbs(p) {
+			continue
+		}
+		b.WriteString("RequiresMountsFor=\"" + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%").Replace(p) + "\"\n")
+	}
+	return b.String()
 }
 
 func quoteArgs(args ...string) string {
