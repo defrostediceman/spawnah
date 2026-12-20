@@ -35,7 +35,7 @@ func internalMountsReady(e env, fs *flag.FlagSet, args []string) error {
 			if err != nil {
 				return err
 			}
-			return fmt.Errorf("not mounted: %s; see why with: systemctl status %s", strings.Join(missing, ", "), strings.Join(missing, " "))
+			return fmt.Errorf("not mounted: %s; see why with: systemctl status '%s'", strings.Join(missing, ", "), strings.Join(missing, "' '"))
 		}
 		time.Sleep(min(500*time.Millisecond, *timeout))
 	}
