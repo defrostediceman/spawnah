@@ -312,6 +312,9 @@ ip = "10.50.0.30"
 	check(t, "preset", files[PresetDir+"/50-nspawn-lab-web.preset"], []string{"\nignore systemd-nspawn@.service\n"}, nil)
 	check(t, "port", files[NetworkDir+"/10-vb-lab-web.network"],
 		[]string{"Name=vb-lab-web\nKind=veth\n", "KeepMaster=yes\n", "[Bridge]\nIsolated=yes\n"}, []string{"Bridge=sp-"})
+	if set, all := strings.Count(dropIn, "setpriv --no-new-privs nsenter "), strings.Count(dropIn, "nsenter "); all < 4 || set != all {
+		t.Errorf("%d of %d nsenter commands are under setpriv:\n%s", set, all, dropIn)
+	}
 	check(t, "lease", files[netFile("lan", ".network")],
 		[]string{"MACAddress=52:54:00:00:00:30\nAddress=10.50.0.30\n"}, nil)
 	warned(t, warnings, "container.web: networks: only its first network, lan,", "container.web: image: its own environment are",
