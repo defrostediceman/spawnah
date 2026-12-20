@@ -451,8 +451,8 @@ func TestReadyScript(t *testing.T) {
 		least, most        int
 	}{
 		{"ready", ready, early, 0, 50},
-		{"not ready", early, early, 200, 200},
-		{"no leader", "", early, 200, 200},
+		{"not ready", early, early, 150, 150},
+		{"no leader", "", early, 150, 150},
 		{"ended", early, "0", 0, 0},
 	} {
 		h.program(t, "machinectl", `[ "$*" = "show --property=Leader --value lab-web" ]; echo `+tc.leader)

@@ -720,10 +720,10 @@ type iface struct {
 	gw        netip.Addr
 }
 
-// readyScript waits, for ten seconds at most, until nspawn's init in the
+// readyScript waits, for about ten seconds at most, until nspawn's init in the
 // container blocks SIGHUP, SIGUSR1 and SIGTERM: before that it drops the
 // signal that stops it, and the stop hangs until its timeout.
-const readyScript = `i=0; while [ -d "/proc/$2" ] && [ $i -lt 200 ]; do ` +
+const readyScript = `i=0; while [ -d "/proc/$2" ] && [ $i -lt 150 ]; do ` +
 	`pid=$(machinectl show --property=Leader --value "$1" 2>/dev/null) || pid=; ` +
 	`mask=$(sed -n "s/^SigBlk:.*\(....\)$/0x\1/p" "/proc/${pid:-none}/status" 2>/dev/null) || mask=; ` +
 	`[ $((${mask:-0} & 0x4201)) -ne $((0x4201)) ] || exit 0; i=$((i+1)); sleep 0.05; done`

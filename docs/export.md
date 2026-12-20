@@ -151,6 +151,10 @@ run that was cut off is cleaned up after and done again.
   goes.
 - A pull that has not ended after two hours is stopped and tried again, with
   the layers it has finished.
+- A power cut during a pull can damage podman's own storage, and each pull then
+  fails with `unknown layer`. `podman system check --quick --repair`, as root,
+  mends it, and the next try goes on. It is not run for you, as it removes
+  damaged images and layers of everything on the host that uses podman.
 - Only a pull waits for `network-online.target`. Once the disk or root is
   there, a start needs no network.
 
@@ -164,7 +168,7 @@ so with `restart = "never"` it stays down.
 |---|---|
 | A network | `/etc/systemd/network/10-BRIDGE.netdev`, a bridge of the same name, and `10-BRIDGE.network`: the gateway's address, networkd's DHCP server, `IPMasquerade=ipv4` for `nat`, `IPv4Forwarding=yes` for `routed` and `no` for `isolated`, no router or DNS servers for `isolated` or `default_route = false`, and a `[DHCPServerStaticLease]` for each card with an `ip`, with leases of 10 minutes. A `switch` is the bridge alone |
 | A VM | `/etc/systemd/system/vmspawn-PROJECT-NAME.service`, running `systemd-vmspawn` with the VM's memory, processors, disk, TPM, firmware, data disk and credentials. Each card is a tap QEMU makes, as spawnah's are, and `/etc/systemd/network/10-TAP.network` has networkd put it on its bridge |
-| A container | `/etc/systemd/nspawn/PROJECT-NAME.nspawn`, run by `systemd-nspawn@PROJECT-NAME.service`: its program, environment, directory, user, capabilities, binds and network. A drop-in, `systemd-nspawn@PROJECT-NAME.service.d/spawnah.conf`, has its memory and CPU limits, restart policy, credentials, `depends_on` and the commands that set its addresses |
+| A container | `/etc/systemd/nspawn/PROJECT-NAME.nspawn`, run by `systemd-nspawn@PROJECT-NAME.service`: its program, environment, directory, user, capabilities, binds and network. A drop-in, `systemd-nspawn@PROJECT-NAME.service.d/spawnah.conf`, has its memory and CPU limits, restart policy, credentials, `depends_on`, the commands that set its addresses, and a wait until it can be stopped |
 | `isolate_guests` | `[Bridge] Isolated=yes` on each guest's port |
 | Host paths a guest reads | `WantsMountsFor=`, and a command that fails while one of those mounts is missing. Paths under `/srv`, `/mnt`, `/home`, `/opt` and `/root` are there under `/var` too, where they are on an image-based host |
 | `autostart` | A link in `multi-user.target.wants`, as `systemctl enable` makes, and a file in `/etc/systemd/system-preset` that has a first boot leave it there |
