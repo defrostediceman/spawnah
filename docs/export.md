@@ -115,7 +115,8 @@ spec:
   nothing: `systemctl daemon-reload`, `networkctl reload` and restarting
   what changed are yours to do, on the host.
 - A link is made, left or removed as a file is. One that leads elsewhere is
-  named, and nothing is written.
+  named, and nothing is written. A container's link for which nothing else
+  of export's is there may be yours: it is left, and named.
 - A changed `image`, `disk`, `disk_from` or `data` does not change a disk or
   root that is there. To have one made again, stop the guest and remove it.
 

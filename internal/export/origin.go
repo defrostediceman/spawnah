@@ -84,6 +84,9 @@ type Found struct {
 	Path string
 	// Origin is the file's, or for a link that of the unit it enables.
 	Origin Origin
+	// Doubtful is set for a link that may be somebody else's: it enables a
+	// unit of the project's by name, and nothing of export's is there for it.
+	Doubtful bool
 }
 
 // Find lists the files under dir that export wrote for the project, and the
@@ -115,19 +118,55 @@ func Find(dir, project string) ([]Found, error) {
 			}
 			if o, ok := ReadOrigin(content); ok && o.Project == project && o.owns(path) {
 				out = append(out, Found{Path: path, Origin: o})
-				machine := resource.MachineName(o.Project, o.Name)
-				link, ok := enableLink(VMUnit(machine), filepath.Join(UnitDir, VMUnit(machine))), path == filepath.Join(UnitDir, VMUnit(machine))
-				if o.Kind == resource.KindContainer {
-					link, ok = enableLink(ContainerUnit(machine), nspawnTemplate), strings.HasSuffix(path, "/spawnah.conf")
-				}
-				// One that leads elsewhere is not export's.
-				if target, err := os.Readlink(filepath.Join(dir, link.Path)); ok && err == nil && target == link.Link {
-					out = append(out, Found{Path: link.Path, Origin: o})
-				}
 			}
 		}
 	}
+	links, err := findLinks(dir, project, out)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, links...)
 	slices.SortFunc(out, func(a, b Found) int { return strings.Compare(a.Path, b.Path) })
+	return out, nil
+}
+
+// findLinks lists the links that enable the project's guests, given the files
+// found. One that leads elsewhere is not export's.
+func findLinks(dir, project string, files []Found) ([]Found, error) {
+	var out []Found
+	for _, kind := range []resource.Kind{resource.KindVM, resource.KindContainer} {
+		unitOf := VMUnit
+		if kind == resource.KindContainer {
+			unitOf = ContainerUnit
+		}
+		prefix, suffix, _ := strings.Cut(unitOf(resource.MachineName(project, "*")), "*")
+		names, err := fs.Glob(os.DirFS(dir), strings.TrimPrefix(enableLink(prefix+"*"+suffix, "").Path, "/"))
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range names {
+			unit := filepath.Base(p)
+			name := strings.TrimSuffix(strings.TrimPrefix(unit, prefix), suffix)
+			link, main := enableLink(unit, filepath.Join(UnitDir, unit)), filepath.Join(UnitDir, unit)
+			if kind == resource.KindContainer {
+				link, main = enableLink(unit, nspawnTemplate), filepath.Join(UnitDir, unit+".d", "spawnah.conf")
+			}
+			if target, err := os.Readlink(filepath.Join(dir, p)); err != nil || target != link.Link {
+				continue
+			}
+			f := Found{Path: link.Path, Origin: Origin{Project: project, Name: name, Kind: kind, Summed: true}, Doubtful: true}
+			if _, err := os.Lstat(filepath.Join(dir, main)); kind == resource.KindVM && errors.Is(err, os.ErrNotExist) {
+				// It leads to a unit only export makes, and that is gone.
+				f.Doubtful = false
+			}
+			for _, o := range files {
+				if o.Origin.Kind == kind && o.Origin.Name == name && (f.Doubtful || o.Path == main) {
+					f.Origin, f.Doubtful = o.Origin, false
+				}
+			}
+			out = append(out, f)
+		}
+	}
 	return out, nil
 }
 
