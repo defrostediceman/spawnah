@@ -155,19 +155,20 @@ on a machine without spawnah, each release also has an image for x86-64 and
 arm64 that holds only the binary:
 
 ```bash
-podman run --rm -v "$PWD":/work:Z ghcr.io/defrostediceman/spawnah export -f lab.toml
+podman run --rm -v "$PWD":/work:Z ghcr.io/defrostediceman/spawnah export -f lab.toml --base-dir /etc/lab
 ```
 
 It reads and writes under `/work`, where the spec's directory is mounted:
 
-- Give the directories a container binds by their full paths on the host: a
-  relative one comes out under `/work`.
+- `--base-dir` is the directory on the host that the spec's relative paths,
+  such as those of `binds`, start from. Without it `export` refuses them, as
+  it does a path that starts with `~`: write that one out in full.
 - A file spawnah reads itself, such as a public key in `root_ssh_keys`, must be
   in the container too. Keep it beside the spec, with a relative path.
-- A guest on a bridge or macvlan of the host's own network has a MAC made from
-  the host's `/etc/machine-id`, so that two hosts with the same spec do not
-  share one. For such a spec add `-v /etc/machine-id:/etc/machine-id:ro`, or
-  mount a copy of the target host's file there.
+- Nothing of the machine it runs on goes into the files. So a guest on a
+  bridge or macvlan of the host's own network has the same MAC on every host
+  given them, with a warning: for two hosts on one network, set `mac` for a
+  VM, or change it in a container's drop-in on one of them.
 
 The commands that run guests, such as `up`, need spawnah installed on the host.
 `latest` is the latest release, and each release from v0.16.0 has its tag,

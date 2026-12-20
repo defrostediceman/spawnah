@@ -40,7 +40,8 @@ memory   = "256M"
   `/var/lib/spawnah/images/trees`, and containers of the same image share
   it. It is never written: each container has a layer over it, in memory,
   that goes when it stops or restarts. Write what must last, and anything
-  large, to a bind.
+  large, to a bind. This needs an overlayfs that can be ID-mapped: Fedora
+  45's release kernel, 7.2.11, cannot, and no container starts; 7.3.9 can.
 - What the image declares beyond its program, environment, working directory
   and user is not used: its `VOLUME`s are not made, so give each a bind, and
   its `EXPOSE`d ports are not published. A container is reached at its own
