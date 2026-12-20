@@ -315,6 +315,46 @@ func TestExportReplace(t *testing.T) {
 	_ = os.Remove(at(webLink))
 	ok()
 
+	// Links whose units were removed by hand, of guests the spec does not
+	// have: a VM's can only be export's, a container's may be anybody's.
+	const (
+		goneVM = "etc/systemd/system/multi-user.target.wants/vmspawn-lab-old.service"
+		goneCT = "etc/systemd/system/multi-user.target.wants/systemd-nspawn@lab-old.service"
+		other  = "etc/systemd/system/multi-user.target.wants/vmspawn-dev-old.service"
+	)
+	for path, target := range map[string]string{
+		goneVM: "/etc/systemd/system/vmspawn-lab-old.service",
+		goneCT: "/usr/lib/systemd/system/systemd-nspawn@.service",
+		other:  "/etc/systemd/system/vmspawn-dev-old.service",
+	} {
+		if err := os.Symlink(target, at(path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	errs = ok()
+	now = tree(t, dir)
+	if !strings.Contains(errs, "removed "+at(goneVM)+"\n") || now[goneVM] != "" {
+		t.Errorf("a VM's dangling link:\n%s", errs)
+	}
+	if !strings.Contains(errs, "left "+at(goneCT)+": ") || now[goneCT] == "" {
+		t.Errorf("a container's link with nothing to it:\n%s", errs)
+	}
+	if now[other] == "" {
+		t.Error("removed another project's link")
+	}
+	_ = os.Remove(at(goneCT))
+
+	// With any file of export's left for the guest, it is export's.
+	if err := os.Remove(at(dropIn)); err != nil {
+		t.Fatal(err)
+	}
+	f.writeSpec(noDB)
+	if errs := ok(); !strings.Contains(errs, "removed "+at(dbLink)+"\n") || tree(t, dir)[dbLink] != "" {
+		t.Errorf("a container with no drop-in:\n%s", errs)
+	}
+	f.writeSpec(exportSpec)
+	ok()
+
 	// One edited and no longer in the spec is left, and said to be.
 	edited := tree(t, dir)[db] + "# mine\n"
 	write(db, edited)

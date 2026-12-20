@@ -228,6 +228,10 @@ func (e env) replaceExport(dir, project string, files []export.File, whole bool)
 			if wanted[f.Path] {
 				continue
 			}
+			if f.Doubtful {
+				fmt.Fprintf(e.stderr, "left %s: the spec has no such guest to start at boot, and nothing says spawnah export made it; if it did, remove it by hand\n", filepath.Join(dir, f.Path))
+				continue
+			}
 			// Not in the way of anything: left, and said to be.
 			if why := notOurs(f.Origin, true, project); why != "" {
 				fmt.Fprintf(e.stderr, "left %s: the spec no longer has it, but it %s; remove it by hand\n", filepath.Join(dir, f.Path), why)
