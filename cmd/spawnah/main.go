@@ -86,6 +86,9 @@ Commands:
             --base-dir is where relative paths in the spec start on that host;
             --replace writes over the files an earlier export wrote, and
             removes those of what the spec no longer has
+  convert   Print podman kube YAML, as podman kube generate writes it, as
+            a spawnah spec, and on standard error what is not converted:
+            spawnah convert [--project NAME] FILE|-
   inspect   All spawnah knows of the VMs, containers or networks named, as
             JSON, or each through --format '{{.state}} {{.address}}':
             spawnah inspect [-f FILE] [--format TEMPLATE] NAME...
@@ -259,6 +262,8 @@ func run(e env, args []string) int {
 		return cmdConfig(e, args[1:])
 	case "export":
 		return cmdExport(e, args[1:])
+	case "convert":
+		return cmdConvert(e, args[1:])
 	case "update":
 		return cmdUpdate(e, args[1:])
 	case "images":

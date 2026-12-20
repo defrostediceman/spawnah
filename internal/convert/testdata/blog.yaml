@@ -1,0 +1,114 @@
+# A web server, its database and a cache, for podman kube play.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: blog-config
+data:
+  DB_HOST: localhost
+  DB_NAME: blog
+  LOG_LEVEL: info
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: blog-secret
+stringData:
+  password: example
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: blog-db
+spec:
+  accessModes:
+  - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: blog
+  labels:
+    app: blog
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: blog
+  template:
+    metadata:
+      labels:
+        app: blog
+    spec:
+      restartPolicy: Always
+      initContainers:
+      - name: migrate
+        image: docker.io/library/busybox:1
+        command: ["sh", "-c", "echo migrating"]
+      containers:
+      - name: web
+        image: docker.io/library/nginx:alpine
+        ports:
+        - containerPort: 80
+          hostPort: 8080
+        envFrom:
+        - configMapRef:
+            name: blog-config
+        volumeMounts:
+        - name: html
+          mountPath: /usr/share/nginx/html
+          readOnly: true
+        - name: shared
+          mountPath: /var/cache/blog
+        readinessProbe:
+          httpGet:
+            path: /
+            port: 80
+        resources:
+          requests:
+            memory: 64Mi
+          limits:
+            memory: 128Mi
+            cpu: 250m
+      - name: db
+        image: docker.io/library/postgres:17-alpine
+        env:
+        - name: POSTGRES_DB
+          valueFrom:
+            configMapKeyRef:
+              name: blog-config
+              key: DB_NAME
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: blog-secret
+              key: password
+        securityContext:
+          runAsUser: 70
+          runAsGroup: 70
+        volumeMounts:
+        - name: data
+          mountPath: /var/lib/postgresql/data
+      - name: cache
+        image: docker.io/library/busybox:1
+        args: ["sh", "-c", "while true; do ls /var/cache/blog; sleep 30; done"]
+        workingDir: /var/cache/blog
+        volumeMounts:
+        - name: shared
+          mountPath: /var/cache/blog
+        - name: scratch
+          mountPath: /tmp/scratch
+      volumes:
+      - name: html
+        hostPath:
+          path: /srv/blog/html
+          type: DirectoryOrCreate
+      - name: data
+        persistentVolumeClaim:
+          claimName: blog-db
+      - name: shared
+        emptyDir: {}
+      - name: scratch
+        emptyDir: {}

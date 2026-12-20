@@ -1,0 +1,681 @@
+// SPDX-FileCopyrightText: 2026 The spawnah authors
+// SPDX-License-Identifier: Apache-2.0
+
+package convert
+
+import (
+	"bytes"
+	"errors"
+	"flag"
+	"maps"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/defrostediceman/spawnah/internal/config"
+)
+
+var update = flag.Bool("update", false, "write the golden files under testdata again")
+
+// The inputs under testdata are two outputs of podman kube generate, of pods
+// made for them and removed after, and a file for podman kube play, written
+// by hand. Each converts to the spec and warnings beside it.
+func TestGolden(t *testing.T) {
+	inputs, err := filepath.Glob(filepath.Join("testdata", "*.yaml"))
+	if err != nil || len(inputs) < 3 {
+		t.Fatalf("inputs: %v %v", inputs, err)
+	}
+	for _, in := range inputs {
+		t.Run(filepath.Base(in), func(t *testing.T) {
+			data, err := os.ReadFile(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := Convert(data, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := config.Parse(string(res.TOML), "/"); err != nil {
+				t.Fatalf("spawnah refuses the spec: %v\n%s", err, res.TOML)
+			}
+			warnings := []byte(strings.Join(res.Warnings, "\n") + "\n")
+			base := strings.TrimSuffix(in, ".yaml")
+			for file, got := range map[string][]byte{base + ".toml": res.TOML, base + ".warnings": warnings} {
+				if *update {
+					if err := os.WriteFile(file, got, 0o644); err != nil { //nolint:gosec // in the repository
+						t.Fatal(err)
+					}
+					continue
+				}
+				want, err := os.ReadFile(file)
+				if err != nil || !bytes.Equal(got, want) {
+					t.Errorf("%s is not what convert makes (%v); go test ./internal/convert -update writes it:\n%s", file, err, got)
+				}
+			}
+			again, _ := Convert(data, Options{})
+			if !bytes.Equal(again.TOML, res.TOML) || !slices.Equal(again.Warnings, res.Warnings) {
+				t.Error("a second conversion differs from the first")
+			}
+		})
+	}
+}
+
+// podYAML is a Pod of one container, NAME c in pod p, with the container's
+// fields after its image, each line indented by four spaces.
+func podYAML(container string, more ...string) string {
+	return "apiVersion: v1\nkind: Pod\nmetadata:\n  name: p\nspec:\n  containers:\n  - name: c\n    image: docker.io/library/busybox:1\n" +
+		indent(container, "    ") + strings.Join(more, "")
+}
+
+func indent(s, by string) string {
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	for _, l := range strings.Split(strings.TrimRight(s, "\n"), "\n") {
+		b.WriteString(by + l + "\n")
+	}
+	return b.String()
+}
+
+func convert(t *testing.T, in string, opts Options) (*config.Config, []string) {
+	t.Helper()
+	res, err := Convert([]byte(in), opts)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, in)
+	}
+	if !bytes.HasPrefix(res.TOML, []byte(Header)) {
+		t.Errorf("no header:\n%s", res.TOML)
+	}
+	c, err := config.Parse(string(res.TOML), "/")
+	if err != nil {
+		t.Fatalf("spawnah refuses the spec: %v\n%s", err, res.TOML)
+	}
+	return c, res.Warnings
+}
+
+func hasWarning(warnings []string, part string) bool {
+	return slices.ContainsFunc(warnings, func(w string) bool { return strings.Contains(w, part) })
+}
+
+func TestContainer(t *testing.T) {
+	for _, tc := range []struct {
+		name, in string
+		want     config.Container
+		warn     []string
+		// none are warnings that must not be given.
+		none []string
+	}{
+		{name: "command is the entrypoint", in: podYAML("command: [sh, -c, date]"),
+			want: config.Container{Entrypoint: []string{"sh", "-c", "date"}}},
+		{name: "args are the command", in: podYAML("args: [httpd, -f]"),
+			want: config.Container{Command: []string{"httpd", "-f"}}, warn: []string{"args with no command: it runs after the image's entrypoint", "podman image inspect docker.io/library/busybox:1"}},
+		{name: "command and args", in: podYAML("command: [/bin/sh]\nargs: [-c, date]"),
+			want: config.Container{Entrypoint: []string{"/bin/sh"}, Command: []string{"-c", "date"}}, none: []string{"args with no command"}},
+		{name: "empty lists are none", in: podYAML("command: []\nargs: []"), want: config.Container{}},
+		{name: "a line break", in: podYAML("command: [sh, -c]\nargs:\n- |\n  date\n  sleep 1"),
+			want: config.Container{Entrypoint: []string{"sh", "-c"}}, warn: []string{"args: not converted: a word has a line break"}},
+		{name: "an empty program", in: podYAML("command: [\"\"]\nargs: [\"\", x]"),
+			warn: []string{"command: not converted: its first word is empty", "args: not converted: its first word is empty"}, none: []string{"line break"}},
+		{name: "workingDir", in: podYAML("workingDir: /srv"), want: config.Container{Workdir: "/srv"}},
+		{name: "workingDir with a space", in: podYAML("workingDir: /my dir"), warn: []string{`workingDir "/my dir": not converted`}},
+		{name: "literal env", in: podYAML("env:\n- name: A\n  value: one\n- name: EMPTY\n  value: \"\""),
+			want: config.Container{Env: map[string]string{"A": "one", "EMPTY": ""}}},
+		{name: "env name spawnah refuses", in: podYAML("env:\n- name: a.b\n  value: x"), warn: []string{"env a.b: not converted"}},
+		{name: "a secret-like literal", in: podYAML("env:\n- name: DB_PASSWORD\n  value: x"),
+			want: config.Container{Env: map[string]string{"DB_PASSWORD": "x"}}, warn: []string{"env DB_PASSWORD: looks like a secret"}},
+		{name: "secret-like names", in: podYAML("env:\n- {name: DB_PASS, value: x}\n- {name: SIGNING_KEY, value: x}\n- {name: KEY, value: x}\n- {name: BASIC_AUTH, value: x}\n- {name: AWS_CREDENTIALS, value: x}\n- {name: SENTRY_DSN, value: x}\n- {name: DB_CONN, value: x}\n- {name: KEYBOARD, value: x}"),
+			want: config.Container{Env: map[string]string{"DB_PASS": "x", "SIGNING_KEY": "x", "KEY": "x", "BASIC_AUTH": "x", "AWS_CREDENTIALS": "x", "SENTRY_DSN": "x", "DB_CONN": "x", "KEYBOARD": "x"}},
+			warn: []string{"env DB_PASS: looks like", "env SIGNING_KEY: looks like", "env KEY: looks like", "env BASIC_AUTH: looks like", "env AWS_CREDENTIALS: looks like", "env SENTRY_DSN: looks like", "env DB_CONN: looks like"},
+			none: []string{"env KEYBOARD: looks like", "written by podman kube generate"}},
+		{name: "$(VAR) in command and args", in: podYAML("command: [/bin/$(SHELL_NAME)]\nargs: [-c, \"echo $(GREETING) $$(GREETING) $$$$ $(NOPE) $(PW) $HOME $(\"]\nenv:\n- {name: SHELL_NAME, value: sh}\n- {name: GREETING, value: \"hi $(SHELL_NAME)\"}\n- name: PW\n  valueFrom:\n    secretKeyRef: {name: s, key: pw}"),
+			want: config.Container{Entrypoint: []string{"/bin/sh"}, Command: []string{"-c", "echo hi sh $(GREETING) $$ $(NOPE) $(PW) $HOME $("}, Env: map[string]string{"SHELL_NAME": "sh", "GREETING": "hi sh"}},
+			warn: []string{"args: $(NOPE) is left as it is written, as Kubernetes and podman leave it", "args: $(PW) is left as it is written, as it is the value of Secret s"},
+			none: []string{"$(GREETING) is left", "$(SHELL_NAME) is left"}},
+		{name: "$(VAR) of a later variable", in: podYAML("env:\n- {name: A, value: \"x$(B)\"}\n- {name: B, value: y}"),
+			want: config.Container{Env: map[string]string{"A": "x$(B)", "B": "y"}}, warn: []string{"env A: $(B) is left as it is written"}},
+		{name: "configMapKeyRef", in: podYAML("env:\n- name: LEVEL\n  valueFrom:\n    configMapKeyRef:\n      name: cfg\n      key: level",
+			"---\nkind: ConfigMap\napiVersion: v1\nmetadata:\n  name: cfg\ndata:\n  level: info\n"),
+			want: config.Container{Env: map[string]string{"LEVEL": "info"}}},
+		{name: "configMapKeyRef without the key", in: podYAML("env:\n- name: LEVEL\n  valueFrom:\n    configMapKeyRef:\n      name: cfg\n      key: nope",
+			"---\nkind: ConfigMap\napiVersion: v1\nmetadata:\n  name: cfg\ndata:\n  level: info\n"),
+			warn: []string{"env LEVEL: ConfigMap cfg has no key nope"}},
+		{name: "configMapKeyRef without the ConfigMap", in: podYAML("env:\n- name: LEVEL\n  valueFrom:\n    configMapKeyRef:\n      name: cfg\n      key: level"),
+			warn: []string{"env LEVEL: ConfigMap cfg is not in the input"}},
+		{name: "envFrom, env winning", in: podYAML("envFrom:\n- configMapRef:\n    name: cfg\n  prefix: APP_\nenv:\n- name: APP_B\n  value: mine",
+			"---\nkind: ConfigMap\napiVersion: v1\nmetadata:\n  name: cfg\ndata:\n  A: \"1\"\n  B: two\n"),
+			want: config.Container{Env: map[string]string{"APP_A": "1", "APP_B": "mine"}}},
+		{name: "a ConfigMap value with a line break", in: podYAML("envFrom:\n- configMapRef:\n    name: cfg",
+			"---\nkind: ConfigMap\napiVersion: v1\nmetadata:\n  name: cfg\ndata:\n  conf: |\n    a\n    b\n"),
+			warn: []string{"env conf (ConfigMap cfg): not converted"}},
+		{name: "secretKeyRef", in: podYAML("env:\n- name: PW\n  valueFrom:\n    secretKeyRef:\n      name: s\n      key: password",
+			"---\nkind: Secret\napiVersion: v1\nmetadata:\n  name: s\nstringData:\n  password: hunter2\n"),
+			warn: []string{"env PW: Secret s, key password: not converted"}, none: []string{"hunter2"}},
+		{name: "envFrom secretRef", in: podYAML("envFrom:\n- secretRef:\n    name: s",
+			"---\nkind: Secret\napiVersion: v1\nmetadata:\n  name: s\ndata:\n  b: eA==\n  a: eQ==\n"),
+			warn: []string{"envFrom: Secret s, its keys a, b: not converted"}, none: []string{"eA=="}},
+		{name: "fieldRef", in: podYAML("env:\n- name: IP\n  valueFrom:\n    fieldRef:\n      fieldPath: status.podIP"),
+			warn: []string{"env IP: valueFrom fieldRef: not converted"}},
+		{name: "runAsUser", in: podYAML("securityContext:\n  runAsUser: 1000"), want: config.Container{User: "1000"},
+			warn: []string{"user 1000: nspawn looks the user up"}},
+		{name: "runAsUser 0", in: podYAML("securityContext:\n  runAsUser: 0"), want: config.Container{User: "root"}, none: []string{"getent"}},
+		{name: "the pod's runAsUser", in: podYAML("", "  securityContext:\n    runAsUser: 33\n    runAsGroup: 33\n"),
+			want: config.Container{User: "33"}, warn: []string{"runAsGroup 33: not converted"}},
+		{name: "the container's runAsUser over the pod's", in: podYAML("securityContext:\n  runAsUser: 7", "  securityContext:\n    runAsUser: 33\n"),
+			want: config.Container{User: "7"}},
+		{name: "capabilities", in: podYAML("securityContext:\n  capabilities:\n    add: [NET_ADMIN, CAP_NET_RAW, net_admin]\n    drop: [ALL]"),
+			want: config.Container{Capabilities: []string{"CAP_NET_ADMIN", "CAP_NET_RAW"}}, warn: []string{"capabilities.drop ALL: not converted"}},
+		{name: "a capability spawnah refuses", in: podYAML("securityContext:\n  capabilities:\n    add: [\"NET ADMIN\"]"),
+			warn: []string{"capabilities.add NET ADMIN: not converted"}},
+		{name: "privileged", in: podYAML("securityContext:\n  privileged: true\n  allowPrivilegeEscalation: false\n  readOnlyRootFilesystem: true"),
+			warn: []string{"privileged: not converted", "securityContext.readOnlyRootFilesystem true: not converted", "securityContext.allowPrivilegeEscalation false: not converted: nspawn does not stop"}},
+		{name: "hardening set to false", in: podYAML("securityContext:\n  allowPrivilegeEscalation: false\nfrobnicate: false"),
+			warn: []string{"securityContext.allowPrivilegeEscalation false: not converted", "frobnicate false: not converted"}},
+		{name: "not privileged", in: podYAML("securityContext:\n  privileged: false"), none: []string{"privileged"}},
+		{name: "limits", in: podYAML("resources:\n  limits:\n    memory: 512Mi\n    cpu: 500m\n  requests:\n    memory: 64Mi\n    cpu: 100m"),
+			want: config.Container{Memory: 512 * config.MiB, CPUs: 0.5}, warn: []string{"resources.requests cpu, memory: ignored"}},
+		{name: "decimal limits", in: podYAML("resources:\n  limits:\n    memory: 1G\n    cpu: 2"),
+			want: config.Container{Memory: 1000000000, CPUs: 2}},
+		{name: "fractional limits", in: podYAML("resources:\n  limits:\n    memory: 1.5Gi\n    cpu: \"0.25\""),
+			want: config.Container{Memory: 1536 * config.MiB, CPUs: 0.25}},
+		{name: "limits under spawnah's least", in: podYAML("resources:\n  limits:\n    memory: 1Mi\n    cpu: 1m"),
+			want: config.Container{Memory: 16 * config.MiB, CPUs: 0.01},
+			warn: []string{"resources.limits.memory 1Mi: is 16M", "resources.limits.cpu 1m: is 0.01"}},
+		{name: "a huge limit", in: podYAML("resources:\n  limits:\n    memory: 9e30\n    cpu: 9e30"),
+			want: config.Container{CPUs: 1024}, warn: []string{"resources.limits.memory 9e30: not converted: more than 4E", "resources.limits.cpu 9e30: is 1024"}},
+		{name: "the largest limit taken", in: podYAML("resources:\n  limits:\n    memory: 3Ei"),
+			want: config.Container{Memory: 3 << 60}},
+		{name: "other limits", in: podYAML("resources:\n  limits:\n    ephemeral-storage: 1Gi\n    memory: lots"),
+			warn: []string{"resources.limits.ephemeral-storage: not converted", `resources.limits.memory "lots": not converted`}},
+		{name: "probes and hooks", in: podYAML("livenessProbe:\n  exec:\n    command: [true]\nreadinessProbe:\n  tcpSocket:\n    port: 80\nstartupProbe:\n  exec:\n    command: [true]\nlifecycle:\n  preStop:\n    exec:\n      command: [true]"),
+			warn: []string{"container c: livenessProbe: not converted: spawnah runs no probes", "container c: readinessProbe: not converted", "container c: startupProbe: not converted", "container c: lifecycle: not converted: spawnah runs no hooks"}},
+		{name: "imagePullPolicy", in: podYAML("imagePullPolicy: Always"), warn: []string{"container c: imagePullPolicy: not converted"}},
+		{name: "tty", in: podYAML("tty: true\nstdin: true"), warn: []string{"tty true: not converted", "stdin true: not converted"}},
+		{name: "explicit false and empty fields", in: podYAML("tty: false\nstdin: false\nresources: {}\nsecurityContext:\n  readOnlyRootFilesystem: false\n  runAsNonRoot: false\nterminationMessagePath: \"\"", "  hostPID: false\n  enableServiceLinks: false\n"),
+			none: []string{"container c:", "pod p: spec."}},
+		{name: "an unknown field", in: podYAML("frobnicate: yes"), warn: []string{"container c: frobnicate: not converted"}},
+		{name: "a short image name", in: strings.Replace(podYAML(""), "docker.io/library/busybox:1", "nginx", 1),
+			want: config.Container{Image: "nginx"}, warn: []string{"image nginx: a short name", "docker.io/library/nginx"}},
+		{name: "localhost image", in: strings.Replace(podYAML(""), "docker.io/library/busybox:1", "localhost/mine:1", 1),
+			want: config.Container{Image: "localhost/mine:1"}, none: []string{"short name"}},
+		{name: "a registry with a port", in: strings.Replace(podYAML(""), "docker.io/library/busybox:1", "reg:5000/mine", 1),
+			want: config.Container{Image: "reg:5000/mine"}, none: []string{"short name"}},
+		{name: "a port below 1024", in: podYAML("ports:\n- containerPort: 80\n  hostPort: 80"),
+			warn: []string{"port 80: on the host's network a container cannot listen on a port below 1024"}, none: []string{"hostPort"}},
+		{name: "a hostPort of its own", in: podYAML("ports:\n- containerPort: 8080\n  hostPort: 9090\n  hostIP: 127.0.0.1"),
+			warn: []string{"hostPort 9090: not converted: spawnah publishes no ports", "hostIP 127.0.0.1: not converted"}, none: []string{"below 1024"}},
+		{name: "the host's network", in: podYAML(""), warn: []string{"pod p: its containers are on the host's network, as they shared the pod's"}},
+		{name: "hostNetwork", in: podYAML("", "  hostNetwork: true\n"), warn: []string{"as they had with hostNetwork"}},
+		{name: "init containers", in: podYAML("", "  initContainers:\n  - name: setup\n    image: docker.io/library/busybox:1\n"),
+			warn: []string{"pod p: init container setup: not converted"}},
+		{name: "host namespaces", in: podYAML("", "  hostPID: true\n  hostIPC: true\n  shareProcessNamespace: true\n"),
+			warn: []string{"pod p: spec.hostPID true: not converted", "spec.hostIPC true: not converted", "spec.shareProcessNamespace true: not converted"}},
+		{name: "the pod's other security", in: podYAML("", "  securityContext:\n    fsGroup: 2000\n"),
+			warn: []string{"pod p: spec.securityContext.fsGroup: not converted"}},
+		{name: "restart OnFailure", in: podYAML("", "  restartPolicy: OnFailure\n"), want: config.Container{Restart: "on-failure"}},
+		{name: "restart Never", in: podYAML("", "  restartPolicy: Never\n"), want: config.Container{Restart: "never"}},
+		{name: "restart Always", in: podYAML("", "  restartPolicy: Always\n"), want: config.Container{}},
+		{name: "restart unknown", in: podYAML("", "  restartPolicy: Sometimes\n"), warn: []string{`restartPolicy "Sometimes": not converted`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, warnings := convert(t, tc.in, Options{})
+			got, ok := c.Containers["p-c"]
+			if !ok {
+				t.Fatalf("no container p-c: %v", c.Containers)
+			}
+			if tc.want.Image == "" {
+				tc.want.Image = "docker.io/library/busybox:1"
+			}
+			got.Labels = nil
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("got  %+v\nwant %+v", got, tc.want)
+			}
+			for _, w := range tc.warn {
+				if !hasWarning(warnings, w) {
+					t.Errorf("no warning with %q in:\n%s", w, strings.Join(warnings, "\n"))
+				}
+			}
+			for _, w := range tc.none {
+				if hasWarning(warnings, w) {
+					t.Errorf("a warning with %q:\n%s", w, strings.Join(warnings, "\n"))
+				}
+			}
+		})
+	}
+}
+
+const volumesPod = `apiVersion: v1
+kind: Pod
+metadata:
+  name: app
+spec:
+  containers:
+  - name: web
+    image: docker.io/library/nginx:1
+    volumeMounts:
+    - {name: html, mountPath: /usr/share/nginx/html, readOnly: true}
+    - {name: shared, mountPath: /cache}
+    - {name: data, mountPath: /data}
+    - {name: logs, mountPath: /logs, subPath: web}
+    - {name: tmp, mountPath: /tmp/x}
+    - {name: conf, mountPath: /etc/conf}
+    - {name: key, mountPath: /etc/key}
+    - {name: gpu, mountPath: /dev/dri}
+    - {name: made, mountPath: /made}
+    - {name: nope, mountPath: /nope}
+    - {name: nfs, mountPath: /nfs}
+    - {name: mem, mountPath: /mem}
+  - name: worker
+    image: docker.io/library/busybox:1
+    volumeMounts:
+    - {name: shared, mountPath: /cache}
+    - {name: data, mountPath: /data, readOnly: true}
+    - {name: mem, mountPath: /mem}
+  volumes:
+  - {name: mem, emptyDir: {medium: Memory}}
+  - {name: html, hostPath: {path: /srv/www, type: Directory}}
+  - {name: shared, emptyDir: {}}
+  - {name: data, persistentVolumeClaim: {claimName: app-data}}
+  - {name: logs, hostPath: {path: /var/log/app}}
+  - {name: tmp, emptyDir: {medium: Memory}}
+  - {name: conf, configMap: {name: app-conf}}
+  - {name: key, secret: {secretName: app-key}}
+  - {name: gpu, hostPath: {path: /dev/dri/card0, type: CharDevice}}
+  - {name: made, hostPath: {path: /srv/made, type: DirectoryOrCreate}}
+  - {name: nfs, nfs: {server: nfs.example.org, path: /x}}
+  - {name: idle, emptyDir: {}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: app-data
+spec:
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: spare
+`
+
+func TestVolumes(t *testing.T) {
+	c, warnings := convert(t, volumesPod, Options{})
+	want := map[string][]string{
+		"app-web": {
+			"/srv/www:/usr/share/nginx/html:ro",
+			VolumeDir + "/app/app-shared:/cache",
+			VolumeDir + "/app/app-data:/data",
+			"/var/log/app/web:/logs",
+			"/srv/made:/made",
+			VolumeDir + "/app/app-mem:/mem",
+		},
+		"app-worker": {
+			VolumeDir + "/app/app-shared:/cache",
+			VolumeDir + "/app/app-data:/data:ro",
+			VolumeDir + "/app/app-mem:/mem",
+		},
+	}
+	for name, binds := range want {
+		if got := c.Containers[name].Binds; !slices.Equal(got, binds) {
+			t.Errorf("%s: binds %q, want %q", name, got, binds)
+		}
+	}
+	for _, w := range []string{
+		"pod app: volume data (podman volume or claim app-data): is the host directory " + VolumeDir + "/app/app-data",
+		"It has no size, as the claim's 5Gi was",
+		"/var/lib/containers/storage/volumes/app-data/_data",
+		"podman volume inspect app-data",
+		"pod app: volume shared: an emptyDir that web and worker share: is the host directory " + VolumeDir + "/app/app-shared",
+		"pod app: volume mem: an emptyDir that web and worker share: is the host directory " + VolumeDir + "/app/app-mem",
+		"It was in memory, and is on the host's disk now",
+		"container web: volume tmp at /tmp/x: an emptyDir: not converted",
+		"container web: volume conf at /etc/conf: ConfigMap app-conf's files: not converted",
+		"container web: volume key at /etc/key: Secret app-key's files: not converted",
+		"container web: volume gpu at /dev/dri: a device: not converted",
+		"container web: volume made at /made: /srv/made is not made by spawnah",
+		"container web: volume logs at /logs: subPath web: is the bind of /var/log/app/web",
+		"container web: volume nope at /nope: the pod has no such volume",
+		"container web: volume nfs at /nfs: a volume of a kind spawnah has no equivalent of",
+		"pod app: volume nfs: nfs: not converted",
+		"pod app: volume idle: no container mounts it",
+		"persistentvolumeclaim spare: no container uses it",
+	} {
+		if !hasWarning(warnings, w) {
+			t.Errorf("no warning with %q in:\n%s", w, strings.Join(warnings, "\n"))
+		}
+	}
+	// Each directory is told of once.
+	n := 0
+	for _, w := range warnings {
+		if strings.Contains(w, "is the host directory "+VolumeDir+"/app/app-data") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("the claim's directory is told of %d times", n)
+	}
+}
+
+func TestBindsSpawnahRefuses(t *testing.T) {
+	in := podYAML("volumeMounts:\n- {name: a, mountPath: /proc/x}\n- {name: b, mountPath: /x}\n- {name: c, mountPath: /x}\n- {name: d, mountPath: /y, subPath: ../up}",
+		"  volumes:\n  - {name: a, hostPath: {path: /a}}\n  - {name: b, hostPath: {path: /b}}\n  - {name: c, hostPath: {path: /c d}}\n  - {name: d, hostPath: {path: /d}}\n")
+	c, warnings := convert(t, in, Options{})
+	if got := c.Containers["p-c"].Binds; !slices.Equal(got, []string{"/b:/x"}) {
+		t.Errorf("binds %q", got)
+	}
+	for _, w := range []string{"volume a at /proc/x: not converted: nspawn sets up", "volume c at /x: not converted: a bind takes full paths, of ASCII with no space or any of \" ' \\ % $ : ,", `volume d at /y: subPath "../up": leads outside`} {
+		if !hasWarning(warnings, w) {
+			t.Errorf("no warning with %q in:\n%s", w, strings.Join(warnings, "\n"))
+		}
+	}
+}
+
+func TestPortsShared(t *testing.T) {
+	in := podYAML("ports:\n- containerPort: 8080", "  - name: d\n    image: docker.io/library/busybox:1\n    ports:\n    - containerPort: 8080\n    - containerPort: 8080\n      protocol: UDP\n")
+	_, warnings := convert(t, in, Options{})
+	if !hasWarning(warnings, "port 8080/TCP: p-c, p-d all listen on it") || hasWarning(warnings, "8080/UDP:") {
+		t.Errorf("warnings:\n%s", strings.Join(warnings, "\n"))
+	}
+}
+
+func TestProjectAndNames(t *testing.T) {
+	in := strings.Replace(podYAML(""), "name: p\n", "name: My-App_2\n  annotations:\n    io.kubernetes.cri-o.SandboxID/c: abc\n    io.podman.annotations.autoremove/c: \"TRUE\"\n  labels:\n    app: web\n    app.kubernetes.io/name: web\n  namespace: lab\n", 1)
+	in = strings.Replace(in, "- name: c\n", "- name: a-container-with-a-long-name\n", 1)
+	c, warnings := convert(t, in, Options{})
+	if c.Project != "myapp2" {
+		t.Errorf("project %q", c.Project)
+	}
+	if len(c.Containers) != 1 {
+		t.Fatalf("containers %v", c.Containers)
+	}
+	for name, ct := range c.Containers {
+		if !config.ValidName(name) || !strings.HasPrefix(name, "my-app-2-a-contai") {
+			t.Errorf("name %q", name)
+		}
+		if !reflect.DeepEqual(ct.Labels, map[string]string{"app": "web"}) {
+			t.Errorf("labels %v", ct.Labels)
+		}
+	}
+	for _, w := range []string{
+		"the project is myapp2",
+		"container a-container-with-a-long-name: is container.my-app-2-a-contai",
+		"label app.kubernetes.io/name=web: not converted",
+		"annotation io.podman.annotations.autoremove/c: not converted",
+		"metadata.namespace: not converted",
+	} {
+		if !hasWarning(warnings, w) {
+			t.Errorf("no warning with %q in:\n%s", w, strings.Join(warnings, "\n"))
+		}
+	}
+	if hasWarning(warnings, "SandboxID") {
+		t.Errorf("podman's SandboxID is warned of:\n%s", strings.Join(warnings, "\n"))
+	}
+	// The same input gives the same name.
+	again, _ := convert(t, in, Options{})
+	if !reflect.DeepEqual(slices.Sorted(maps.Keys(again.Containers)), slices.Sorted(maps.Keys(c.Containers))) {
+		t.Error("the name changed")
+	}
+
+	c, _ = convert(t, podYAML(""), Options{Project: "lab"})
+	if c.Project != "lab" {
+		t.Errorf("--project: %q", c.Project)
+	}
+	for _, bad := range []string{"my-lab", "Lab", "images", "1lab"} {
+		if _, err := Convert([]byte(podYAML("")), Options{Project: bad}); err == nil {
+			t.Errorf("--project %q taken", bad)
+		}
+	}
+}
+
+func TestContainerNames(t *testing.T) {
+	for _, tc := range []struct{ pod, ct, want string }{
+		{"web", "nginx", "web-nginx"},
+		{"Web_Pod", "Nginx.Main", "web-pod-nginx-main"},
+		{"9lives", "cat", "c-9lives-cat"},
+		{"pod", "-x-", "pod-x"},
+		{"webdb", "webdb-db", "webdb-db"},
+		{"WebDB", "webdb-db", "webdb-db"},
+		{"webdb", "webdbx", "webdb-webdbx"},
+		{"webdb", "webdb-", "webdb"},
+	} {
+		if got := containerName(tc.pod, tc.ct); got != tc.want {
+			t.Errorf("%s/%s: %q, want %q", tc.pod, tc.ct, got, tc.want)
+		}
+	}
+	long := containerName("a-rather-long-pod-name", "and-a-long-container")
+	if len(long) > 24 || !config.ValidName(long) || long != containerName("a-rather-long-pod-name", "and-a-long-container") {
+		t.Errorf("%q", long)
+	}
+	if long == containerName("a-rather-long-pod-name", "and-a-long-container2") {
+		t.Error("two long names are one")
+	}
+}
+
+func TestWorkloads(t *testing.T) {
+	tmpl := func(kind, more string) string {
+		return "apiVersion: apps/v1\nkind: " + kind + "\nmetadata:\n  name: w\n  labels:\n    tier: back\nspec:\n" + more +
+			"  template:\n    metadata:\n      labels:\n        app: w\n    spec:\n      containers:\n      - name: c\n        image: docker.io/library/busybox:1\n"
+	}
+	for _, kind := range []string{"Deployment", "DaemonSet", "Job"} {
+		c, warnings := convert(t, tmpl(kind, "  replicas: 3\n  strategy:\n    type: Recreate\n  selector:\n    matchLabels:\n      app: w\n"), Options{})
+		ct, ok := c.Containers["w-c"]
+		if !ok || c.Project != "w" {
+			t.Fatalf("%s: %+v", kind, c)
+		}
+		if !reflect.DeepEqual(ct.Labels, map[string]string{"app": "w", "tier": "back"}) {
+			t.Errorf("%s: labels %v", kind, ct.Labels)
+		}
+		who := strings.ToLower(kind) + " w"
+		for _, w := range []string{who + ": replicas 3: one of each container", who + ": spec.strategy: not converted"} {
+			if !hasWarning(warnings, w) {
+				t.Errorf("%s: no warning with %q in:\n%s", kind, w, strings.Join(warnings, "\n"))
+			}
+		}
+	}
+}
+
+func TestSeveralPods(t *testing.T) {
+	in := podYAML("") + "---\n" + strings.Replace(podYAML(""), "name: p\n", "name: q\n", 1)
+	c, warnings := convert(t, in, Options{})
+	if c.Project != "p" || len(c.Containers) != 2 || c.Containers["q-c"].Image == "" {
+		t.Errorf("%+v", c)
+	}
+	if !hasWarning(warnings, "2 pods are converted into one project, p") {
+		t.Errorf("warnings:\n%s", strings.Join(warnings, "\n"))
+	}
+}
+
+func TestOtherDocuments(t *testing.T) {
+	in := "apiVersion: v1\nkind: Service\nmetadata:\n  name: web\n---\n" + podYAML("") +
+		"---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: idle\ndata:\n  a: b\nbinaryData:\n  blob: AAAA\n" +
+		"---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: spare\nstringData:\n  token: shh\n---\n"
+	_, warnings := convert(t, in, Options{})
+	for _, w := range []string{
+		"service web: not converted: convert reads Pod",
+		"configmap idle: no container uses it",
+		"configmap idle: binaryData blob: not converted",
+		"secret spare: no container uses it, keys token",
+	} {
+		if !hasWarning(warnings, w) {
+			t.Errorf("no warning with %q in:\n%s", w, strings.Join(warnings, "\n"))
+		}
+	}
+	if hasWarning(warnings, "shh") {
+		t.Error("a secret's value is in a warning")
+	}
+}
+
+func TestErrors(t *testing.T) {
+	for name, in := range map[string]string{
+		"empty":         "",
+		"comments only": "# nothing\n---\n",
+		"no pod":        "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n",
+		"no containers": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: x\nspec:\n  containers: []\n",
+	} {
+		if _, err := Convert([]byte(in), Options{}); !errors.Is(err, ErrNothing) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, in := range map[string]string{
+		"not YAML":       "kind: Pod\n  spec: [\n",
+		"a field's type": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: x\nspec:\n  containers: yes\n",
+	} {
+		if _, err := Convert([]byte(in), Options{}); err == nil || errors.Is(err, ErrNothing) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestParseQuantity(t *testing.T) {
+	for in, want := range map[string]float64{
+		"1": 1, "500m": 0.5, "1.5": 1.5, "128Mi": 128 << 20, "1G": 1e9, "2k": 2000, "1e3": 1000, "1E": 1e18, ".5": 0.5, "100u": 1e-4, "5e-1": 0.5,
+	} {
+		if got, err := parseQuantity(in); err != nil || got != want {
+			t.Errorf("%s: %v %v, want %v", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "Mi", "1 Mi", "1MB", "abc", "1.2.3"} {
+		if _, err := parseQuantity(in); err == nil {
+			t.Errorf("%q taken", in)
+		}
+	}
+}
+
+// Input from podman kube generate may hold secrets as plain env values, and
+// is told apart by its first lines or podman's annotations.
+func TestGenerated(t *testing.T) {
+	const warning = "written by podman kube generate, which writes the value of each secret"
+	for name, in := range map[string]string{
+		"its comment":    "# Save the output of this file and use kubectl create -f to import\n#\n# Created with podman-6.2.1\n" + podYAML("env:\n- {name: A, value: x}"),
+		"an annotation":  strings.Replace(podYAML("env:\n- {name: A, value: x}"), "  name: p\n", "  name: p\n  annotations:\n    io.podman.annotations.autoremove/c: \"TRUE\"\n", 1),
+		"a sandbox's ID": strings.Replace(podYAML("env:\n- {name: A, value: x}"), "  name: p\n", "  name: p\n  annotations:\n    io.kubernetes.cri-o.SandboxID/c: abc\n", 1),
+	} {
+		_, warnings := convert(t, in, Options{})
+		n := 0
+		for _, w := range warnings {
+			if strings.Contains(w, warning) {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Errorf("%s: the warning is given %d times:\n%s", name, n, strings.Join(warnings, "\n"))
+		}
+	}
+	for name, in := range map[string]string{
+		"written by hand":      podYAML("env:\n- {name: A, value: x}"),
+		"no env value written": "# Created with podman-6.2.1\n" + podYAML(""),
+	} {
+		if _, warnings := convert(t, in, Options{}); hasWarning(warnings, warning) {
+			t.Errorf("%s: warned", name)
+		}
+	}
+}
+
+func TestExpand(t *testing.T) {
+	env := map[string]string{"A": "1", "EMPTY": ""}
+	for in, want := range map[string]string{
+		"":             "",
+		"$(A)":         "1",
+		"x$(A)y$(A)":   "x1y1",
+		"$$(A)":        "$(A)",
+		"$$$(A)":       "$1",
+		"$(EMPTY)!":    "!",
+		"$(B)":         "$(B)",
+		"$(A":          "$(A",
+		"$":            "$",
+		"a$b":          "a$b",
+		"$()":          "$()",
+		"$(A)$(B)$(A)": "1$(B)1",
+	} {
+		if got, _ := expand(in, env); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+	if _, missing := expand("$(B) $(C) $(B) $(A)", env); !slices.Equal(missing, []string{"B", "C"}) {
+		t.Errorf("missing %q", missing)
+	}
+}
+
+// podman kube generate names a pod's containers POD-NAME, which are not
+// named POD-POD-NAME, and stay apart from a container named NAME alone.
+func TestGeneratedNames(t *testing.T) {
+	in := strings.Replace(podYAML(""), "- name: c\n", "- name: p-c\n", 1) +
+		"  - name: c\n    image: docker.io/library/busybox:1\n"
+	c, warnings := convert(t, in, Options{})
+	if _, ok := c.Containers["p-c"]; !ok || len(c.Containers) != 2 {
+		t.Errorf("%v\n%s", slices.Sorted(maps.Keys(c.Containers)), strings.Join(warnings, "\n"))
+	}
+	if hasWarning(warnings, "p-p-c") {
+		t.Errorf("a doubled name:\n%s", strings.Join(warnings, "\n"))
+	}
+}
+
+// A claim X-Y and a shared emptyDir Y of pod X do not share a directory.
+func TestVolumeDirsApart(t *testing.T) {
+	in := podYAML("volumeMounts:\n- {name: y, mountPath: /y}\n- {name: claim, mountPath: /claim}",
+		"  - name: d\n    image: docker.io/library/busybox:1\n    volumeMounts:\n    - {name: y, mountPath: /y}\n"+
+			"  volumes:\n  - {name: y, emptyDir: {}}\n  - {name: claim, persistentVolumeClaim: {claimName: p-y}}\n")
+	c, warnings := convert(t, in, Options{})
+	binds := c.Containers["p-c"].Binds
+	if len(binds) != 2 {
+		t.Fatalf("binds %q", binds)
+	}
+	host := func(b string) string { return strings.Split(b, ":")[0] }
+	if host(binds[0]) == host(binds[1]) {
+		t.Errorf("one directory for both: %q", binds)
+	}
+	if host(binds[0]) != host(c.Containers["p-d"].Binds[0]) {
+		t.Errorf("the emptyDir's containers do not share it: %q %q", binds, c.Containers["p-d"].Binds)
+	}
+	if !hasWarning(warnings, "is already that of emptyDir p/y") {
+		t.Errorf("warnings:\n%s", strings.Join(warnings, "\n"))
+	}
+}
+
+// Containers of one name, in one pod or two of one name, each get a name of
+// their own.
+func TestSameNames(t *testing.T) {
+	two := podYAML("", "  - name: c\n    image: docker.io/library/busybox:1\n  - name: c\n    image: docker.io/library/busybox:1\n")
+	in := two + "---\n" + two
+	c, warnings := convert(t, in, Options{})
+	if len(c.Containers) != 6 {
+		t.Errorf("%d containers: %v\n%s", len(c.Containers), slices.Sorted(maps.Keys(c.Containers)), strings.Join(warnings, "\n"))
+	}
+	for name := range c.Containers {
+		if !config.ValidName(name) {
+			t.Errorf("%q", name)
+		}
+	}
+	again, _ := convert(t, in, Options{})
+	if !slices.Equal(slices.Sorted(maps.Keys(again.Containers)), slices.Sorted(maps.Keys(c.Containers))) {
+		t.Error("the names changed")
+	}
+}
+
+// A List's items are converted as documents of their own would be, and the
+// warnings come with an error too.
+func TestList(t *testing.T) {
+	list := "apiVersion: v1\nkind: List\nitems:\n" + indent(podYAML("env:\n- name: A\n  valueFrom:\n    configMapKeyRef: {name: cfg, key: a}"), "  ")
+	list = strings.Replace(list, "  apiVersion: v1\n", "- apiVersion: v1\n", 1) +
+		"- apiVersion: v1\n  kind: ConfigMap\n  metadata:\n    name: cfg\n  data:\n    a: x\n"
+	c, _ := convert(t, list, Options{})
+	if c.Containers["p-c"].Env["A"] != "x" {
+		t.Errorf("%+v", c.Containers)
+	}
+	pods := "apiVersion: v1\nkind: PodList\nitems:\n- metadata:\n    name: q\n  spec:\n    containers:\n    - name: c\n      image: docker.io/library/busybox:1\n"
+	if c, _ := convert(t, pods, Options{}); c.Containers["q-c"].Image == "" {
+		t.Errorf("PodList: %+v", c.Containers)
+	}
+	res, err := Convert([]byte("apiVersion: v1\nkind: List\nitems:\n- apiVersion: v1\n  kind: Service\n  metadata:\n    name: web\n"), Options{})
+	if !errors.Is(err, ErrNothing) || !hasWarning(res.Warnings, "service web: not converted") {
+		t.Errorf("%v %q", err, res.Warnings)
+	}
+	if _, err := Convert([]byte("kind: List\nitems:\n- kind: Pod\n  spec:\n    containers: yes\n"), Options{}); err == nil || !strings.Contains(err.Error(), "document 1, item 1:") {
+		t.Errorf("%v", err)
+	}
+}
