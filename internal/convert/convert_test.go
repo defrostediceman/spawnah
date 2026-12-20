@@ -811,3 +811,12 @@ func TestBindMountOptions(t *testing.T) {
 		}
 	}
 }
+
+// A container renamed as another has its name is told of once, for that.
+func TestRenamedOnce(t *testing.T) {
+	in := podYAML("", "  - name: c\n    image: docker.io/library/busybox:1\n")
+	_, warnings := convert(t, in, Options{})
+	if !hasWarning(warnings, "has the name it would have had") || hasWarning(warnings, "is not a name spawnah takes") {
+		t.Errorf("warnings:\n%s", strings.Join(warnings, "\n"))
+	}
+}
