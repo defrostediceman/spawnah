@@ -168,8 +168,14 @@ func TestExitCodeAndClientNotice(t *testing.T) {
 }
 
 func TestCancelTerminatesCommand(t *testing.T) {
-	_, cancel, done := serve(t, "trap 'exit 7' TERM; while :; do sleep 0.1; done")
-	time.Sleep(200 * time.Millisecond) // let the shell install its trap
+	trapped := filepath.Join(t.TempDir(), "trapped")
+	_, cancel, done := serve(t, "trap 'exit 7' TERM; : >'"+trapped+"'; while :; do sleep 0.1; done")
+	for range 250 {
+		if _, err := os.Stat(trapped); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	cancel()
 	select {
 	case r := <-done:
