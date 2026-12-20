@@ -741,3 +741,57 @@ func TestGeneratedNotExpanded(t *testing.T) {
 		t.Errorf("warnings:\n%s", strings.Join(warnings, "\n"))
 	}
 }
+
+// A pod or a container with no name is given one, and the spec is valid.
+func TestNoNames(t *testing.T) {
+	for _, in := range []string{
+		"kind: Pod\nspec: {containers: [{image: 0}]}\n",
+		"kind: Pod\nspec: {containers: [{image: 0}, {image: 0}]}\n---\nkind: Pod\nspec: {containers: [{image: 0}]}\n",
+		"kind: Deployment\nspec: {template: {spec: {containers: [{name: \"\", image: x/y}]}}}\n",
+	} {
+		c, warnings := convert(t, in, Options{})
+		if len(c.Containers) != strings.Count(in, "image:") {
+			t.Errorf("%q: %v\n%s", in, c.Containers, strings.Join(warnings, "\n"))
+		}
+		if !hasWarning(warnings, "no name: is named") {
+			t.Errorf("%q: warnings:\n%s", in, strings.Join(warnings, "\n"))
+		}
+	}
+	c, warnings := convert(t, "kind: Pod\nspec: {containers: [{image: 0}]}\n", Options{})
+	if c.Project != "pod" || c.Containers["container1"].Image != "0" ||
+		!hasWarning(warnings, "document 1: a Pod with no name: is named pod") || !hasWarning(warnings, "the first container has no name: is named container1") {
+		t.Errorf("%+v\n%s", c, strings.Join(warnings, "\n"))
+	}
+}
+
+// Whatever it is given, convert never writes a spec spawnah refuses.
+func FuzzConvert(f *testing.F) {
+	inputs, _ := filepath.Glob(filepath.Join("testdata", "*.yaml"))
+	for _, in := range inputs {
+		data, err := os.ReadFile(in)
+		if err != nil {
+			f.Fatal(err)
+		}
+		f.Add(data)
+	}
+	for _, in := range []string{
+		volumesPod,
+		podYAML("command: [\"$(A)\"]\nenv:\n- {name: A, value: x}"),
+		"kind: Pod\nspec: {containers: [{image: 0}]}\n",
+		"kind: List\nitems: [{kind: Pod, metadata: {name: \"-\"}, spec: {containers: [{name: \"9\", image: a}]}}]\n",
+	} {
+		f.Add([]byte(in))
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		res, err := Convert(data, Options{})
+		if err != nil {
+			if strings.Contains(err.Error(), "bug in convert") {
+				t.Fatalf("%v\n%s", err, data)
+			}
+			return
+		}
+		if _, err := config.Parse(string(res.TOML), "/"); err != nil {
+			t.Fatalf("spawnah refuses the spec: %v\n%s", err, data)
+		}
+	})
+}
