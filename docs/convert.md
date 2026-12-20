@@ -158,4 +158,5 @@ Each of these is warned of, by the container and the field:
   nspawn does not keep a container's programs from gaining privileges.
   Only an empty one, such as `resources: {}`, and a `false` that a spawnah
   container meets anyway, such as `tty`, `hostPID`, `hostUsers`,
-  `readOnlyRootFilesystem` or `runAsNonRoot`, are left out with no warning.
+  `readOnlyRootFilesystem`, `runAsNonRoot` or `setHostnameAsFQDN`, and
+  `procMount: Default`, are left out with no warning.
