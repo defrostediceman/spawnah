@@ -335,3 +335,26 @@ func hostLinkClashes(vms map[string]VM, cts map[string]Container) []error {
 	}
 	return errs
 }
+
+// ValidEnv reports whether name and value may be one of a container's env.
+func ValidEnv(name, value string) bool { return envRe.MatchString(name) && printable(value) }
+
+// ValidArg reports whether s may be a word of a container's entrypoint or
+// command: it has no control character, a line break included.
+func ValidArg(s string) bool { return printable(s) }
+
+// ValidLabel reports whether key = value may be a label.
+func ValidLabel(key, value string) bool {
+	return labelKeyRe.MatchString(key) && labelValueRe.MatchString(value)
+}
+
+// ValidUser reports whether u may be a container's user: a name or a number.
+func ValidUser(u string) bool { return userRe.MatchString(u) }
+
+// ValidCapability reports whether c is written as a capability, such as
+// CAP_NET_RAW.
+func ValidCapability(c string) bool { return capRe.MatchString(c) }
+
+// ValidBindPath reports whether p is a full path that a bind, or a
+// container's workdir, may name.
+func ValidBindPath(p string) bool { return plainPath(p) }

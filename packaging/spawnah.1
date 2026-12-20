@@ -61,6 +61,9 @@ Print the spec as spawnah reads it, each VM's template filled in: spawnah config
 .B export
 Print the spec as plain systemd files, to put on a host that does not have spawnah, or in its image: networkd's for networks, nspawn's for containers, a vmspawn service for each VM; with \-o DIR, write them under DIR: spawnah export [\-f FILE] [\-\-arch arm64] [\-\-base\-dir DIR] [\-o DIR [\-\-replace]] [NAME...]; \-\-base\-dir is where relative paths in the spec start on that host; \-\-replace writes over the files an earlier export wrote, and removes those of what the spec no longer has
 .TP
+.B convert
+Print podman kube YAML, as podman kube generate writes it, as a spawnah spec, and on standard error what is not converted: spawnah convert [\-\-project NAME] FILE|\-
+.TP
 .B inspect
 All spawnah knows of the VMs, containers or networks named, as JSON, or each through \-\-format '{{.state}} {{.address}}': spawnah inspect [\-f FILE] [\-\-format TEMPLATE] NAME...
 .TP
@@ -125,6 +128,9 @@ The architecture of the host they are for, amd64 or arm64.
 .TP
 .BI "export \-\-base\-dir " "DIR"
 Where relative paths in the spec start on the host they are for.
+.TP
+.BI "convert \-\-project " "NAME"
+The spec's project, in place of the first pod's name.
 .TP
 .BI "inspect \-\-format " "TEMPLATE"
 Print each through this Go template.

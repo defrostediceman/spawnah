@@ -1,0 +1,58 @@
+# Save the output of this file and use kubectl create -f to import
+# it into Kubernetes.
+#
+# Created with podman-6.2.1
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    io.kubernetes.cri-o.SandboxID/db: 769dcc546f4e8a897f03cf2b7a89f64225c259bb7859f1aeb1863b0e8f20dbc0
+    io.kubernetes.cri-o.SandboxID/web: 769dcc546f4e8a897f03cf2b7a89f64225c259bb7859f1aeb1863b0e8f20dbc0
+  creationTimestamp: "2026-12-20T20:54:51Z"
+  labels:
+    app: webdb
+  name: webdb
+spec:
+  containers:
+  - args:
+    - nginx
+    - -g
+    - daemon off;
+    env:
+    - name: NGINX_ENTRYPOINT_QUIET_LOGS
+      value: "1"
+    image: docker.io/library/nginx:alpine
+    name: web
+    ports:
+    - containerPort: 80
+      hostPort: 8080
+    volumeMounts:
+    - mountPath: /usr/share/nginx/html
+      name: srv-host-0
+      readOnly: true
+  - args:
+    - postgres
+    env:
+    - name: POSTGRES_PASSWORD
+      value: example
+    - name: POSTGRES_DB
+      value: app
+    image: docker.io/library/postgres:17-alpine
+    name: db
+    resources:
+      limits:
+        cpu: 1500m
+        memory: 512Mi
+    volumeMounts:
+    - mountPath: /var/lib/postgresql/data
+      name: webdb-data-pvc
+  restartPolicy: OnFailure
+  volumes:
+  - hostPath:
+      path: /srv
+      type: Directory
+    name: srv-host-0
+  - name: webdb-data-pvc
+    persistentVolumeClaim:
+      claimName: webdb-data
+

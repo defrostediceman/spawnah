@@ -5,6 +5,9 @@ image's own program, environment and working directory, unless the spec
 says otherwise. Everything it writes goes when it stops, except what is in a
 bind.
 
+To move a pod from podman, `spawnah convert` writes a spec of it: see
+[Convert](convert.md).
+
 ```toml
 [container.caddy]
 image    = "docker.io/library/caddy:2"

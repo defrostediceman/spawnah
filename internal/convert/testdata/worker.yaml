@@ -1,0 +1,54 @@
+# Save the output of this file and use kubectl create -f to import
+# it into Kubernetes.
+#
+# Created with podman-6.2.1
+apiVersion: v1
+kind: Pod
+metadata:
+  annotations:
+    io.kubernetes.cri-o.SandboxID/job: 6bd1e4c350cade85543154a31cdf79c6693538c6cc21186654f60ce3efcc2ee2
+    io.kubernetes.cri-o.SandboxID/tick: 6bd1e4c350cade85543154a31cdf79c6693538c6cc21186654f60ce3efcc2ee2
+  creationTimestamp: "2026-12-20T20:54:53Z"
+  labels:
+    app: worker
+  name: worker
+spec:
+  containers:
+  - command:
+    - sh
+    - -c
+    - while true; do date; sleep 60; done
+    env:
+    - name: MODE
+      value: batch
+    image: docker.io/library/busybox:1
+    name: job
+    securityContext:
+      capabilities:
+        add:
+        - CAP_NET_RAW
+        - CAP_SYS_TIME
+      runAsGroup: 1000
+      runAsUser: 1000
+    volumeMounts:
+    - mountPath: /scratch
+      name: tmp-0
+    workingDir: /tmp
+  - args:
+    - -c
+    - touch /cache/tick; sleep infinity
+    command:
+    - /bin/sh
+    image: docker.io/library/busybox:1
+    name: tick
+    volumeMounts:
+    - mountPath: /cache
+      name: worker-cache-pvc
+  volumes:
+  - emptyDir:
+      medium: Memory
+    name: tmp-0
+  - name: worker-cache-pvc
+    persistentVolumeClaim:
+      claimName: worker-cache
+

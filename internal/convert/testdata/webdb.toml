@@ -1,0 +1,32 @@
+# Converted from podman kube YAML by spawnah convert. Read the warnings it
+# printed: what has no equivalent in spawnah is not here, and some of what is
+# here behaves otherwise. "spawnah plan -f FILE" shows what it would make.
+
+project = "webdb"
+
+[container.webdb-db]
+image = "docker.io/library/postgres:17-alpine"
+command = ["postgres"]
+binds = ["/var/lib/spawnah-volumes/webdb/webdb-data:/var/lib/postgresql/data"]
+memory = "512M"
+cpus = 1.5
+restart = "on-failure"
+
+[container.webdb-db.env]
+POSTGRES_DB = "app"
+POSTGRES_PASSWORD = "example"
+
+[container.webdb-db.labels]
+app = "webdb"
+
+[container.webdb-web]
+image = "docker.io/library/nginx:alpine"
+command = ["nginx", "-g", "daemon off;"]
+binds = ["/srv:/usr/share/nginx/html:ro"]
+restart = "on-failure"
+
+[container.webdb-web.env]
+NGINX_ENTRYPOINT_QUIET_LOGS = "1"
+
+[container.webdb-web.labels]
+app = "webdb"

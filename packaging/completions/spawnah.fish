@@ -14,6 +14,7 @@ complete -c spawnah -n __fish_use_subcommand -a top -d 'the processes running in
 complete -c spawnah -n __fish_use_subcommand -a cp -d 'copy between the host and a running container'
 complete -c spawnah -n __fish_use_subcommand -a config -d 'the spec as spawnah reads it, templates filled in'
 complete -c spawnah -n __fish_use_subcommand -a export -d 'the spec as plain systemd files, for a host without spawnah'
+complete -c spawnah -n __fish_use_subcommand -a convert -d 'podman kube YAML as a spawnah spec'
 complete -c spawnah -n __fish_use_subcommand -a inspect -d 'all spawnah knows of what is named, as JSON'
 complete -c spawnah -n __fish_use_subcommand -a stats -d 'processor, memory and disk use'
 complete -c spawnah -n __fish_use_subcommand -a exec -d 'run a command, or a shell, in a VM or container'
@@ -86,6 +87,8 @@ complete -c spawnah -n '__fish_seen_subcommand_from export' -s o -x -d 'write th
 complete -c spawnah -n '__fish_seen_subcommand_from export' -l arch -x -d 'the architecture of the host they are for, amd64 or arm64'
 complete -c spawnah -n '__fish_seen_subcommand_from export' -l base-dir -x -d 'where relative paths in the spec start on the host they are for'
 complete -c spawnah -n '__fish_seen_subcommand_from export' -l replace -d 'with -o, write over the files an earlier export wrote'
+complete -c spawnah -n '__fish_seen_subcommand_from convert' -l project -x -d 'the spec'\''s project, in place of the first pod'\''s name'
+complete -c spawnah -n '__fish_seen_subcommand_from convert' -F
 complete -c spawnah -n '__fish_seen_subcommand_from inspect' -s f -r -F -d 'spec file'
 complete -c spawnah -n '__fish_seen_subcommand_from inspect' -s v -d 'show the output of a command that failed'
 complete -c spawnah -n '__fish_seen_subcommand_from inspect' -l format -x -d 'print each through this Go template'

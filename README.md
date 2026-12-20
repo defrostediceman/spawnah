@@ -35,7 +35,9 @@ Plan: 1 to update, 1 to replace.
 Also `refresh`, for ephemeral VMs and running containers whose image has moved, `images`, the cached
 disks, and `start`, `stop`, `restart`, `ps`, `top`, `logs`, `stats`, `inspect`
 and `cp`, which behave as podman's do. `export` prints the spec as plain
-systemd files, to put on a host without spawnah or in its image.
+systemd files, to put on a host without spawnah or in its image. `convert`
+turns podman's kube YAML into a spec, to move a pod to spawnah:
+`podman kube generate web | spawnah convert -`.
 
 ## Install
 
@@ -150,9 +152,10 @@ spawnah update --tag v0.1.0
 
 ### Container image
 
-To turn a spec into systemd files with `export`, or to check one with `config`,
-on a machine without spawnah, each release also has an image for x86-64 and
-arm64 that holds only the binary:
+To turn a spec into systemd files with `export`, to check one with `config`, or
+to turn podman's kube YAML into one with `convert`, on a machine without
+spawnah, each release also has an image for x86-64 and arm64 that holds only
+the binary:
 
 ```bash
 podman run --rm -v "$PWD":/work:Z ghcr.io/defrostediceman/spawnah export -f lab.toml --base-dir /etc/lab
@@ -201,6 +204,7 @@ it and only root can write.
 | [Containers](docs/containers.md) | OCI images under `systemd-nspawn` |
 | [Networks](docs/networks.md) | NAT, routed and isolated networks, several cards |
 | [Export](docs/export.md) | The spec as networkd, nspawn and vmspawn files |
+| [Convert](docs/convert.md) | podman's kube YAML as a spec |
 | [Images](docs/images.md) | bootc images, the disk cache, templates of your own |
 | [Credentials, files & secrets](docs/credentials.md) | What reaches the guest, and how |
 | [Requirements & limits](docs/requirements.md) | What the host needs |

@@ -1,0 +1,42 @@
+# Converted from podman kube YAML by spawnah convert. Read the warnings it
+# printed: what has no equivalent in spawnah is not here, and some of what is
+# here behaves otherwise. "spawnah plan -f FILE" shows what it would make.
+
+project = "blog"
+
+[container.blog-cache]
+image = "docker.io/library/busybox:1"
+command = ["sh", "-c", "while true; do ls /var/cache/blog; sleep 30; done"]
+workdir = "/var/cache/blog"
+binds = ["/var/lib/spawnah-volumes/blog/blog-shared:/var/cache/blog"]
+restart = "always"
+
+[container.blog-cache.labels]
+app = "blog"
+
+[container.blog-db]
+image = "docker.io/library/postgres:17-alpine"
+user = "70"
+binds = ["/var/lib/spawnah-volumes/blog/blog-db:/var/lib/postgresql/data"]
+restart = "always"
+
+[container.blog-db.env]
+POSTGRES_DB = "blog"
+
+[container.blog-db.labels]
+app = "blog"
+
+[container.blog-web]
+image = "docker.io/library/nginx:alpine"
+binds = ["/srv/blog/html:/usr/share/nginx/html:ro", "/var/lib/spawnah-volumes/blog/blog-shared:/var/cache/blog"]
+memory = "128M"
+cpus = 0.25
+restart = "always"
+
+[container.blog-web.env]
+DB_HOST = "localhost"
+DB_NAME = "blog"
+LOG_LEVEL = "info"
+
+[container.blog-web.labels]
+app = "blog"

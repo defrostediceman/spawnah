@@ -1,0 +1,27 @@
+# Converted from podman kube YAML by spawnah convert. Read the warnings it
+# printed: what has no equivalent in spawnah is not here, and some of what is
+# here behaves otherwise. "spawnah plan -f FILE" shows what it would make.
+
+project = "worker"
+
+[container.worker-job]
+image = "docker.io/library/busybox:1"
+entrypoint = ["sh", "-c", "while true; do date; sleep 60; done"]
+workdir = "/tmp"
+user = "1000"
+capabilities = ["CAP_NET_RAW", "CAP_SYS_TIME"]
+
+[container.worker-job.env]
+MODE = "batch"
+
+[container.worker-job.labels]
+app = "worker"
+
+[container.worker-tick]
+image = "docker.io/library/busybox:1"
+entrypoint = ["/bin/sh"]
+command = ["-c", "touch /cache/tick; sleep infinity"]
+binds = ["/var/lib/spawnah-volumes/worker/worker-cache:/cache"]
+
+[container.worker-tick.labels]
+app = "worker"
