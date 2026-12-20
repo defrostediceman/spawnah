@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"syscall"
@@ -578,49 +579,36 @@ func (a *Applier) prepareVM(ctx context.Context, r resource.Resource, lookedUp b
 		}
 		return "", "", a.prepareFiles(r, dir)
 	}
-	base, err := a.MakeDisk(ctx, r.VM, dir, lookedUp)
-	if err != nil {
-		return "", "", err
-	}
-	if base != "" {
+	disk := filepath.Join(dir, "disk.raw")
+	if _, err := os.Stat(disk); errors.Is(err, os.ErrNotExist) && noImage(r.VM) {
+		src, format, err := a.diskSource(r.VM)
+		if err != nil {
+			return "", "", err
+		}
+		if err := a.copyDisk(ctx, src, format, r.VM.Disk, dir, disk); err != nil {
+			return "", "", fmt.Errorf("copying %s: %w", src, err)
+		}
+	} else if errors.Is(err, os.ErrNotExist) {
+		// The base disk first: if the image cannot be had, nothing of the
+		// VM has been created yet.
+		base, err := a.Base(ctx, r.VM, lookedUp)
+		if err != nil {
+			return "", "", err
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return "", "", err
+		}
+		if err := image.Clone(base, disk); err != nil {
+			return "", "", fmt.Errorf("cloning disk: %w", err)
+		}
 		from = image.Name(base)
 		if image.IsLocal(r.VM.Image) {
 			digest = image.BuiltFrom(base)
 		}
+	} else if err != nil {
+		return "", "", err
 	}
 	return from, digest, a.prepareFiles(r, dir)
-}
-
-// MakeDisk makes disk.raw in dir, from the VM's image or the disk file it
-// names, unless there is one. The disk appears there only once whole. base
-// is the cached disk a new one was cloned from, if it was.
-func (a *Applier) MakeDisk(ctx context.Context, v *resource.VM, dir string, lookedUp bool) (base string, err error) {
-	disk := filepath.Join(dir, "disk.raw")
-	if _, err := os.Stat(disk); !errors.Is(err, os.ErrNotExist) {
-		return "", err
-	}
-	if noImage(v) {
-		src, format, err := a.diskSource(v)
-		if err != nil {
-			return "", err
-		}
-		if err := a.copyDisk(ctx, src, format, v.Disk, dir, disk); err != nil {
-			return "", fmt.Errorf("copying %s: %w", src, err)
-		}
-		return "", nil
-	}
-	// The base disk first: if the image cannot be had, nothing of the
-	// VM has been created yet.
-	if base, err = a.Base(ctx, v, lookedUp); err != nil {
-		return "", err
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	if err := image.Clone(base, disk); err != nil {
-		return "", fmt.Errorf("cloning disk: %w", err)
-	}
-	return base, nil
 }
 
 func noImage(v *resource.VM) bool { return v.DiskFrom != "" || v.DiskImport != "" || v.UKI != "" }
@@ -701,7 +689,7 @@ func (a *Applier) prepareFiles(r resource.Resource, dir string) error {
 	}
 	want := map[string]string{}
 	if r.VM.ConsoleAutologin {
-		want[unit.ConsoleCred(r.VM)] = unit.ConsoleDropIn
+		want[unit.ConsoleCred(r.VM, runtime.GOARCH)] = unit.ConsoleDropIn
 	}
 	if r.VM.RebootOnPanic {
 		want[unit.CredSysctl] = unit.PanicSysctl

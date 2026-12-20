@@ -81,17 +81,20 @@ func ReadFile(path string) (content string, ok bool, err error) {
 type Found struct {
 	// Path is the file's on a host, without the directory it was exported
 	// under.
-	Path   string
+	Path string
+	// Origin is the file's, or for a link that of the unit it enables.
 	Origin Origin
 }
 
-// Find lists the files under dir that export wrote for the project. One that
-// was copied to a name export does not give such a file is not listed.
+// Find lists the files under dir that export wrote for the project, and the
+// links that enable the units among them. One that was copied to a name
+// export does not give such a file is not listed.
 func Find(dir, project string) ([]Found, error) {
 	var out []Found
 	for _, pattern := range []string{
 		NetworkDir + "/10-*.netdev", NetworkDir + "/10-*.network", NspawnDir + "/*.nspawn",
 		UnitDir + "/prepare-*.service", UnitDir + "/vmspawn-*.service", UnitDir + "/systemd-nspawn@*.service.d/spawnah.conf",
+		PresetDir + "/50-vmspawn-*.preset", PresetDir + "/50-nspawn-*.preset",
 	} {
 		// The directory is not part of the pattern: it may hold any character.
 		paths, err := fs.Glob(os.DirFS(dir), strings.TrimPrefix(pattern, "/"))
@@ -112,6 +115,15 @@ func Find(dir, project string) ([]Found, error) {
 			}
 			if o, ok := ReadOrigin(content); ok && o.Project == project && o.owns(path) {
 				out = append(out, Found{Path: path, Origin: o})
+				machine := resource.MachineName(o.Project, o.Name)
+				link, ok := enableLink(VMUnit(machine), filepath.Join(UnitDir, VMUnit(machine))), path == filepath.Join(UnitDir, VMUnit(machine))
+				if o.Kind == resource.KindContainer {
+					link, ok = enableLink(ContainerUnit(machine), nspawnTemplate), strings.HasSuffix(path, "/spawnah.conf")
+				}
+				// One that leads elsewhere is not export's.
+				if target, err := os.Readlink(filepath.Join(dir, link.Path)); ok && err == nil && target == link.Link {
+					out = append(out, Found{Path: link.Path, Origin: o})
+				}
 			}
 		}
 	}
@@ -131,8 +143,9 @@ func (o Origin) owns(path string) bool {
 		base := NetworkDir + "/10-" + resource.BridgeName(o.Project, o.Name)
 		return path == base+".netdev" || path == base+".network"
 	case resource.KindVM:
-		return path == filepath.Join(UnitDir, VMUnit(machine)) || path == filepath.Join(UnitDir, PrepareUnit(o.Kind, machine)) || port("vt-")
+		return path == filepath.Join(UnitDir, VMUnit(machine)) || path == filepath.Join(UnitDir, PrepareUnit(o.Kind, machine)) ||
+			path == filepath.Join(UnitDir, DataUnit(machine)) || path == presetFile(o.Kind, machine) || port("vt-")
 	}
-	return path == filepath.Join(NspawnDir, machine+".nspawn") || path == filepath.Join(UnitDir, PrepareUnit(o.Kind, machine)) ||
+	return path == filepath.Join(NspawnDir, machine+".nspawn") || path == presetFile(o.Kind, machine) || path == filepath.Join(UnitDir, PrepareUnit(o.Kind, machine)) ||
 		path == filepath.Join(UnitDir, ContainerUnit(machine)+".d", "spawnah.conf") || port("vb-")
 }

@@ -381,8 +381,68 @@ func Load(path string) (*Config, error) {
 	return Parse(string(data), filepath.Dir(path))
 }
 
+// LoadPortable is Load for a spec that is to run on another host: the files
+// it names are not looked at, but for SSH keys, which are read, and nothing
+// is taken from this host. notes are what of each resource, by ID, or of
+// auth_file that host may see otherwise.
+func LoadPortable(path string) (c *Config, notes map[string][]string, err error) {
+	data, err := os.ReadFile(path) //nolint:gosec // the spec the user named
+	if err != nil {
+		return nil, nil, err
+	}
+	b := base{dir: filepath.Dir(path), portable: true, notes: map[string][]string{}}
+	c, err = parse(string(data), b)
+	return c, b.notes, err
+}
+
+// base is what a spec's paths start from.
+type base struct {
+	dir string
+	// portable is whether the spec is for another host, and notes are what
+	// is found, under the name who.
+	portable bool
+	who      string
+	notes    map[string][]string
+}
+
+func (b base) of(who string) base {
+	b.who = who
+	return b
+}
+
+func (b base) note(format string, args ...any) {
+	if b.notes != nil {
+		b.notes[b.who] = append(b.notes[b.who], fmt.Sprintf(format, args...))
+	}
+}
+
+// path is the full path of a file the spec names.
+func (b base) path(entry string) (string, error) {
+	path, err := b.local(entry)
+	if err == nil && !filepath.IsAbs(entry) {
+		b.note("%s is %s on the host, as it is here: give its full path there if that is another", entry, path)
+	}
+	return path, err
+}
+
+// local is path for a file that only this host reads.
+func (b base) local(entry string) (string, error) {
+	path, err := expandHome(entry)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(b.dir, path)
+	}
+	return filepath.Abs(path)
+}
+
 // Parse is Load on in-memory TOML; baseDir resolves relative key paths.
 func Parse(data, baseDir string) (*Config, error) {
+	return parse(data, base{dir: baseDir})
+}
+
+func parse(data string, b base) (*Config, error) {
 	var c Config
 	md, err := toml.Decode(data, &c)
 	if err != nil {
@@ -436,7 +496,7 @@ func Parse(data, baseDir string) (*Config, error) {
 	}
 
 	if c.AuthFile != "" {
-		path, err := resolveAuthFile(c.AuthFile, baseDir)
+		path, err := b.of("auth_file").path(c.AuthFile)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("auth_file: %w", err))
 		}
@@ -470,9 +530,10 @@ func Parse(data, baseDir string) (*Config, error) {
 			errs = append(errs, fmt.Errorf("vm.%s: project and VM name together are %d characters; an ephemeral VM allows %d",
 				name, n, maxEphemeralLen))
 		}
-		for _, err := range v.validate(c.Networks, baseDir) {
+		for _, err := range v.validate(c.Networks, b.of("vm."+name)) {
 			errs = append(errs, fmt.Errorf("vm.%s: %w", name, err))
 		}
+		salted := !b.portable
 		v.ExtraMACs = nil
 		if len(v.Cards) > 0 {
 			// The first card's address is salted when any card is on the
@@ -482,7 +543,10 @@ func Parse(data, baseDir string) (*Config, error) {
 			v.derived = make([]bool, len(v.Cards))
 			for i, card := range v.Cards {
 				if card.MAC == "" {
-					v.Cards[i].MAC = cardMAC(c.Project, name, i, card, card.Bridge != "" || i == 0 && anyBridge)
+					v.Cards[i].MAC = cardMAC(c.Project, name, i, card, salted && (card.Bridge != "" || i == 0 && anyBridge))
+					if card.Bridge != "" {
+						b.of("vm."+name).sameMAC("bridge "+card.Bridge, v.Cards[i].MAC, "give the card a mac")
+					}
 					v.derived[i] = true
 				}
 			}
@@ -490,11 +554,17 @@ func Parse(data, baseDir string) (*Config, error) {
 			continue
 		}
 		if v.MAC == "" && v.connected() {
-			v.MAC = cardMAC(c.Project, name, 0, Card{}, v.Bridge != "")
+			v.MAC = cardMAC(c.Project, name, 0, Card{}, salted && v.Bridge != "")
+			if v.Bridge != "" && len(v.Networks) == 0 {
+				b.of("vm."+name).sameMAC("bridge "+v.Bridge, v.MAC, "give the VM a mac")
+			}
 		}
 		if cards := v.NetCards(); len(cards) > 1 {
 			for i, card := range cards[1:] {
-				v.ExtraMACs = append(v.ExtraMACs, cardMAC(c.Project, name, i+1, card, card.Bridge != ""))
+				v.ExtraMACs = append(v.ExtraMACs, cardMAC(c.Project, name, i+1, card, salted && card.Bridge != ""))
+				if card.Bridge != "" {
+					b.of("vm."+name).sameMAC("bridge "+card.Bridge, v.ExtraMACs[i], "give it cards, and that one a mac")
+				}
 			}
 		}
 		c.VMs[name] = v
@@ -507,7 +577,7 @@ func Parse(data, baseDir string) (*Config, error) {
 		if _, ok := c.VMs[name]; ok {
 			errs = append(errs, fmt.Errorf("container.%s: vm.%s has the name: a VM and a container are told apart by name, as machines", name, name))
 		}
-		for _, err := range ct.validate(c.Networks, baseDir) {
+		for _, err := range ct.validate(c.Networks, b.of("container."+name)) {
 			errs = append(errs, fmt.Errorf("container.%s: %w", name, err))
 		}
 		ct.ExtraMACs = nil
@@ -523,7 +593,12 @@ func Parse(data, baseDir string) (*Config, error) {
 		// spec on two of them must not give one address twice.
 		ct.HostMAC = ""
 		if kind, parent := ct.HostLink(); kind == "bridge" || kind == "macvlan" {
-			ct.HostMAC = deriveMAC(c.Project, name+" card "+kind+" "+parent, hostID())
+			host := ""
+			if !b.portable {
+				host = hostID()
+			}
+			ct.HostMAC = deriveMAC(c.Project, name+" card "+kind+" "+parent, host)
+			b.of("container."+name).sameMAC(kind+" "+parent, ct.HostMAC, "change it in the drop-in of one")
 		}
 		c.Containers[name] = ct
 	}
@@ -664,13 +739,13 @@ func overlaps(nets map[string]Network) []error {
 	return errs
 }
 
-func (v *VM) validate(nets map[string]Network, baseDir string) []error {
+func (v *VM) validate(nets map[string]Network, b base) []error {
 	var errs []error
 	switch {
 	case v.UKI != "" && (v.Image != "" || v.DiskFrom != "" || v.DiskImport != ""):
 		errs = append(errs, errors.New("uki: a VM boots a UKI in place of a disk, so not with image, disk_from or disk_import"))
 	case v.UKI != "":
-		path, sum, err := resolveUKI(v.UKI, baseDir)
+		path, sum, err := resolveUKI(v.UKI, b)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("uki: %w", err))
 		}
@@ -700,7 +775,7 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 	case v.Image != "" && v.DiskFrom != "":
 		errs = append(errs, errors.New("disk_from: a VM's disk is made from an image or from a disk file, not both"))
 	case v.DiskFrom != "":
-		path, err := resolveDiskFrom(v.DiskFrom, baseDir)
+		path, err := resolveDiskFrom(v.DiskFrom, b)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("disk_from: %w", err))
 		}
@@ -803,7 +878,7 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 	case !v.SecureBoot:
 		errs = append(errs, errors.New("secure_boot_vars: is for a VM with secure_boot = true"))
 	default:
-		path, sum, err := resolveVars(v.SecureBootVars, baseDir)
+		path, sum, err := resolveVars(v.SecureBootVars, b)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("secure_boot_vars: %w", err))
 		}
@@ -844,7 +919,7 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 	}
 	keys := make([]string, 0, len(v.Inject.RootSSHKeys))
 	for _, k := range v.Inject.RootSSHKeys {
-		key, err := resolveKey(k, baseDir)
+		key, err := resolveKey(k, b)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("inject.root_ssh_keys: %w", err))
 			continue
@@ -853,7 +928,7 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 	}
 	v.Inject.RootSSHKeys = keys
 	for _, name := range sortedKeys(v.Inject.Credentials) {
-		path, err := resolveCredential(name, v.Inject.Credentials[name], baseDir)
+		path, err := resolveCredential(name, v.Inject.Credentials[name], b.path, b)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("inject.credentials: %w", err))
 			continue
@@ -873,7 +948,7 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 		}
 	}
 	for _, name := range sortedKeys(v.Inject.Secrets) {
-		path, err := resolveCredential(name, v.Inject.Secrets[name], baseDir)
+		path, err := resolveCredential(name, v.Inject.Secrets[name], b.local, b)
 		_, guest := v.Inject.Credentials[name]
 		_, made := v.Inject.CredentialCommands[name]
 		switch {
@@ -907,7 +982,7 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 			errs = append(errs, fmt.Errorf("inject.credential_env: %q: the value contains a control character", name))
 		}
 	}
-	errs = append(errs, v.resolveFiles(baseDir)...)
+	errs = append(errs, v.resolveFiles(b)...)
 	if len(v.Inject.CredentialEnv) > 0 && len(v.Inject.CredentialCommands) == 0 {
 		errs = append(errs, errors.New("inject.credential_env: the VM has no inject.credential_commands to give it to"))
 	}
@@ -916,7 +991,7 @@ func (v *VM) validate(nets map[string]Network, baseDir string) []error {
 
 const tmpfilesCred = "tmpfiles.extra" //nolint:gosec // a credential's name, not a secret
 
-func (v *VM) resolveFiles(baseDir string) []error {
+func (v *VM) resolveFiles(b base) []error {
 	if len(v.Inject.Files) == 0 {
 		return nil
 	}
@@ -940,15 +1015,9 @@ func (v *VM) resolveFiles(baseDir string) []error {
 		if i+1 < len(guests) && strings.HasPrefix(guests[i+1], guest+"/") {
 			errs = append(errs, fmt.Errorf("inject.files: %q is inside %q, which is a file", guests[i+1], guest))
 		}
-		from, err := expandHome(v.Inject.Files[guest])
-		if err == nil && from == "" {
+		from, err := b.local(v.Inject.Files[guest])
+		if v.Inject.Files[guest] == "" {
 			err = errors.New("needs the path of a file")
-		}
-		if err == nil && !filepath.IsAbs(from) {
-			from = filepath.Join(baseDir, from)
-		}
-		if err == nil {
-			from, err = filepath.Abs(from)
 		}
 		// The path goes on the VM's unit's command line as it is.
 		if err == nil && strings.ContainsFunc(from, func(r rune) bool { return r < ' ' || r == 0x7f }) {
@@ -984,25 +1053,19 @@ var vmspawnCredentials = map[string]bool{
 	"systemd.unit-dropin.sshd-vsock@.service": true,
 }
 
-func resolveCredential(name, entry, baseDir string) (string, error) {
+func resolveCredential(name, entry string, resolve func(string) (string, error), b base) (string, error) {
 	if err := checkCredentialName(name); err != nil {
 		return "", err
 	}
 	if entry == "" {
 		return "", fmt.Errorf("%q: needs the path of a file", name)
 	}
-	path, err := expandHome(entry)
+	path, err := resolve(entry)
 	if err != nil {
 		return "", err
 	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(baseDir, path)
-	}
-	if path, err = filepath.Abs(path); err != nil {
-		return "", err
-	}
 	// Resolved through symlinks, so /home and /var/home give the same setting.
-	if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil && !b.portable {
 		path = filepath.Join(dir, filepath.Base(path))
 	}
 	// The path goes on a unit's command line as it is.
@@ -1070,6 +1133,11 @@ func (v VM) NetCards() []Card {
 		}
 	}
 	return out
+}
+
+// sameMAC notes an address that every host given the spec would use.
+func (b base) sameMAC(on, mac, fix string) {
+	b.note("its address on %s is %s on every host these files go to: for two on one network, %s", on, mac, fix)
 }
 
 // cardMAC is a card's address when the spec gives none. One salted with the
@@ -1318,31 +1386,17 @@ func addressClashes(vms map[string]VM, cts map[string]Container) []error {
 	return errs
 }
 
-func resolveAuthFile(entry, baseDir string) (string, error) {
-	path, err := expandHome(entry)
+func resolveDiskFrom(entry string, b base) (string, error) {
+	path, err := b.path(entry)
 	if err != nil {
-		return "", err
-	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(baseDir, path)
-	}
-	return filepath.Abs(path)
-}
-
-func resolveDiskFrom(entry, baseDir string) (string, error) {
-	path, err := expandHome(entry)
-	if err != nil {
-		return "", err
-	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(baseDir, path)
-	}
-	if path, err = filepath.Abs(path); err != nil {
 		return "", err
 	}
 	// The path goes on a command line.
 	if strings.ContainsFunc(path, func(r rune) bool { return r <= ' ' || r >= 0x7f || strings.ContainsRune(`"'\\%$,`, r) }) {
 		return "", fmt.Errorf("%q: a path in plain characters with no spaces, quotes or commas", path)
+	}
+	if b.portable {
+		return path, nil
 	}
 	info, err := os.Stat(path)
 	if err != nil {
@@ -1356,9 +1410,9 @@ func resolveDiskFrom(entry, baseDir string) (string, error) {
 
 // resolveUKI is the full path of the UKI a VM boots, and a sum of its
 // content, so that a new one is a change to the VM.
-func resolveUKI(entry, baseDir string) (path, sum string, err error) {
-	if path, err = resolveDiskFrom(entry, baseDir); err != nil {
-		return "", "", err
+func resolveUKI(entry string, b base) (path, sum string, err error) {
+	if path, err = resolveDiskFrom(entry, b); err != nil || b.portable {
+		return path, "", err
 	}
 	f, err := os.Open(path) //nolint:gosec // the spec names the file
 	if err != nil {
@@ -1382,19 +1436,16 @@ var importRe = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 // maxVars is more than any firmware's variables take: OVMF's are 528 KiB.
 const maxVars = 64 << 20
 
-func resolveVars(entry, baseDir string) (path, sum string, err error) {
-	if path, err = expandHome(entry); err != nil {
-		return "", "", err
-	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(baseDir, path)
-	}
-	if path, err = filepath.Abs(path); err != nil {
+func resolveVars(entry string, b base) (path, sum string, err error) {
+	if path, err = b.path(entry); err != nil {
 		return "", "", err
 	}
 	// The path goes on a command line in the VM's unit.
 	if strings.ContainsFunc(path, func(r rune) bool { return r <= ' ' || r >= 0x7f || strings.ContainsRune(`"'\%$`, r) }) {
 		return "", "", fmt.Errorf("%q: a path in plain characters with no spaces or quotes", path)
+	}
+	if b.portable {
+		return path, "", nil
 	}
 	info, err := os.Stat(path)
 	if err != nil {
@@ -1411,17 +1462,14 @@ func resolveVars(entry, baseDir string) (path, sum string, err error) {
 	return path, fmt.Sprintf("%x", digest[:8]), nil
 }
 
-func resolveKey(entry, baseDir string) (string, error) {
+func resolveKey(entry string, b base) (string, error) {
 	entry = strings.TrimSpace(entry)
 	if sshKeyRe.MatchString(entry) {
 		return entry, nil
 	}
-	path, err := expandHome(entry)
+	path, err := b.local(entry)
 	if err != nil {
 		return "", err
-	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(baseDir, path)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {

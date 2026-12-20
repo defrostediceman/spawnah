@@ -27,14 +27,27 @@ const (
 	UnitDir    = "/etc/systemd/system"
 	// MachinesDir is where nspawn looks for a container's root.
 	MachinesDir = "/var/lib/machines"
+	// PresetDir is where systemd looks for what to enable at a first boot.
+	PresetDir = "/etc/systemd/system-preset"
 	// VMDir holds each VM's disk and state, a directory per machine.
 	VMDir = "/var/lib/vmspawn"
 )
 
-// File is one file to put on a host, at Path.
+// File is one file to put on a host, at Path: a symbolic link to Link if that
+// is set.
 type File struct {
 	Path    string
 	Content string
+	Link    string
+}
+
+const nspawnTemplate = "/usr/lib/systemd/system/systemd-nspawn@.service"
+
+// enableLink has systemd start a unit at boot, as systemctl enable does.
+// Containers too are put under multi-user.target: the target nspawn's
+// template names, machines.target, would have to be enabled itself.
+func enableLink(name, target string) File {
+	return File{Path: filepath.Join(UnitDir, "multi-user.target.wants", name), Link: target}
 }
 
 // VMUnit is the service an exported VM runs under.
@@ -46,10 +59,12 @@ func ContainerUnit(machine string) string { return "systemd-nspawn@" + machine +
 
 // Options are what the files hold that the spec's resources do not say.
 type Options struct {
-	// Bin is the spawnah that makes a VM's disk before its first start.
-	Bin string
 	// AuthFile is the spec's registry login file, if it names one.
 	AuthFile string
+	// Arch is the host's architecture, as Go names it.
+	Arch string
+	// Notes are what config.LoadPortable found, to be warned of.
+	Notes map[string][]string
 }
 
 // Render returns the files for the resources pick picks out, and the
@@ -86,8 +101,15 @@ func Render(all []resource.Resource, pick func(resource.Resource) bool, o Option
 	if x.err != nil {
 		return nil, x.warnings, x.err
 	}
+	if x.authUsed {
+		for _, n := range o.Notes["auth_file"] {
+			x.warnings = append(x.warnings, "auth_file: "+n)
+		}
+	}
 	for i := range x.files {
-		x.files[i].Content = seal(x.files[i].Content)
+		if x.files[i].Link == "" {
+			x.files[i].Content = seal(x.files[i].Content)
+		}
 	}
 	return x.files, x.warnings, nil
 }
@@ -99,6 +121,24 @@ type exporter struct {
 	files    []File
 	warnings []string
 	err      error
+	// needs are the files the host must have for the guest at hand.
+	needs    []string
+	authUsed bool
+}
+
+// enable adds the link, and a preset without which a first boot may remove
+// it: some distributions then disable every unit that no preset names.
+func (x *exporter) enable(r resource.Resource, link File, preset string) {
+	x.files = append(x.files, link)
+	x.add(presetFile(r.Kind, resource.MachineName(r.Project, r.Name)), header(r)+preset+"\n")
+}
+
+func presetFile(kind resource.Kind, machine string) string {
+	name := "50-vmspawn-"
+	if kind == resource.KindContainer {
+		name = "50-nspawn-"
+	}
+	return filepath.Join(PresetDir, name+machine+".preset")
 }
 
 func (x *exporter) add(path, content string) {
@@ -276,10 +316,11 @@ func (x *exporter) deps(names []string) string {
 const (
 	credsDir = "\x00d\x00"
 	instance = "\x00i\x00"
+	unitName = "\x00n\x00"
 )
 
 func execLine(args ...string) string {
-	return strings.NewReplacer(credsDir, "%d", instance, "%i").Replace(unit.QuoteArgs(args...))
+	return strings.NewReplacer(credsDir, "%d", instance, "%i", unitName, "%n").Replace(unit.QuoteArgs(args...))
 }
 
 // credential is a --set-credential value: vmspawn reads C escapes in it.
@@ -322,7 +363,7 @@ func (x *exporter) vm(r resource.Resource) {
 		args = append(args, "--firmware=bios")
 	case v.SecureBoot && v.SecureBootVars != "":
 		args = append(args, "--secure-boot=yes", "--efi-nvram-template="+v.SecureBootVars,
-			"--efi-nvram-state="+filepath.Join(dir, unit.OwnVars(v.SecureBootVarsSum)))
+			"--efi-nvram-state="+filepath.Join(dir, "efi-vars-own"))
 	case v.SecureBoot:
 		args = append(args, "--secure-boot=yes", "--firmware-features=enrolled-keys",
 			"--efi-nvram-state="+filepath.Join(dir, "efi-vars-secure-boot"))
@@ -331,7 +372,7 @@ func (x *exporter) vm(r resource.Resource) {
 	}
 	// What spawnah writes to files before each start is given as it is.
 	if v.ConsoleAutologin {
-		args = append(args, "--set-credential="+unit.ConsoleCred(v)+":"+credential(unit.ConsoleDropIn))
+		args = append(args, "--set-credential="+unit.ConsoleCred(v, x.opts.Arch)+":"+credential(unit.ConsoleDropIn))
 	}
 	if v.RebootOnPanic {
 		args = append(args, "--set-credential="+unit.CredSysctl+":"+credential(unit.PanicSysctl))
@@ -374,12 +415,10 @@ func (x *exporter) vm(r resource.Resource) {
 		// networkd puts the taps QEMU makes on their bridges.
 		deps.WriteString("Wants=systemd-networkd.service\nAfter=systemd-networkd.service\n")
 	}
-	if v.HostBridge != "" || hasHostBridge(v.NICs) {
-		deps.WriteString("Wants=network-online.target\nAfter=network-online.target\n")
-	}
 	deps.WriteString(x.deps(v.DependsOn))
-	prepare := x.prepareVM(r, dir)
-	fmt.Fprintf(&deps, "Requires=%s\nAfter=%s\n", prepare, prepare)
+	for _, prepare := range x.prepareVM(r, dir) {
+		fmt.Fprintf(&deps, "Requires=%s\nAfter=%s\n", prepare, prepare)
+	}
 	reads := []string{dir, v.UKI, v.SecureBootVars}
 	if v.Data > 0 {
 		reads = append(reads, resource.DataPath(r.Project, r.Name))
@@ -387,23 +426,31 @@ func (x *exporter) vm(r resource.Resource) {
 	for _, cred := range sortedNames(v.Credentials) {
 		reads = append(reads, v.Credentials[cred])
 	}
-	deps.WriteString(x.mountsFor(r, reads...))
+	wants, mounted := x.mountsFor(r, reads...)
+	deps.WriteString(wants)
+	x.onHost(append([]string{v.UKI, v.SecureBootVars, v.DiskFrom}, reads[len(reads)-len(v.Credentials):]...)...)
+	x.warnHost(r)
 
 	if v.Display == "vnc" {
 		fmt.Fprintf(&service, "RuntimeDirectory=%s\nRuntimeDirectoryMode=0700\n", strings.TrimSuffix(name, ".service"))
 	}
 	vnc := filepath.Join("/run", strings.TrimSuffix(name, ".service"), "vnc")
-	if extra := unit.QEMUExtra(v, vnc); len(extra) > 0 {
+	if extra := unit.QEMUExtra(v, vnc, x.opts.Arch); len(extra) > 0 {
 		fmt.Fprintf(&service, "Environment=\"SYSTEMD_VMSPAWN_QEMU_EXTRA=%s\"\n", strings.Join(extra, " "))
 	}
 	// vmspawn copies credentials to /var/tmp for QEMU, and a killed vmspawn
 	// leaves them there.
-	fmt.Fprintf(&service, "TemporaryFileSystem=/var/tmp:mode=0700\nExecStart=%s\nKillMode=mixed\nTimeoutStopSec=120\n", execLine(args...))
+	fmt.Fprintf(&service, "TemporaryFileSystem=/var/tmp:mode=0700\n%sExecStart=%s\nKillMode=mixed\nTimeoutStopSec=120\n", mounted, execLine(args...))
 	restart := map[string]string{"": "on-failure", "always": "always", "never": "no"}[v.Restart]
 	if v.Ephemeral {
 		restart = "always"
 	}
 	fmt.Fprintf(&service, "Restart=%s\n", restart)
+	if strings.Contains(service.String(), "LoadCredentialEncrypted=") {
+		// systemd reads these before any command, so a file on a late mount
+		// would use up the starts it allows at once.
+		service.WriteString("RestartSec=5\n")
+	}
 	if v.Ephemeral && v.MaxUptime > 0 {
 		fmt.Fprintf(&service, "RuntimeMaxSec=%d\n", v.MaxUptime)
 	}
@@ -413,14 +460,14 @@ func (x *exporter) vm(r resource.Resource) {
 
 	var b strings.Builder
 	b.WriteString(header(r))
-	if !v.Manual {
-		fmt.Fprintf(&b, "# Start it at boot with: systemctl enable %s\n", name)
-	}
 	fmt.Fprintf(&b, "[Unit]\nDescription=VM %s\n%s\n[Service]\nType=exec\n%s", v.Machine, deps.String(), service.String())
 	if !v.Manual {
 		b.WriteString("\n[Install]\nWantedBy=multi-user.target\n")
 	}
 	x.add(filepath.Join(UnitDir, name), b.String())
+	if !v.Manual {
+		x.enable(r, enableLink(name, filepath.Join(UnitDir, name)), "enable "+name)
+	}
 
 	if len(v.CredentialCommands) > 0 {
 		x.warn(r, "inject.credential_commands", "not carried over: spawnah runs them before each start; load what they make with --load-credential")
@@ -434,15 +481,6 @@ func (x *exporter) vm(r resource.Resource) {
 	if v.Ephemeral && v.Image != "" {
 		x.warn(r, "ephemeral", "a moved image is not changed over to between runs: that is spawnah refresh's")
 	}
-}
-
-func hasHostBridge(nics []resource.NIC) bool {
-	for _, n := range nics {
-		if n.HostBridge != "" {
-			return true
-		}
-	}
-	return false
 }
 
 // nspawnName is what nspawn calls an interface it makes: prefix and the
@@ -593,9 +631,6 @@ func (x *exporter) container(r resource.Resource) {
 
 	var nspawn strings.Builder
 	nspawn.WriteString(header(r))
-	if !ct.Manual {
-		fmt.Fprintf(&nspawn, "# Start it at boot with: systemctl enable %s\n", ContainerUnit(ct.Machine))
-	}
 	nspawn.WriteString(exec.String() + files.String() + net.String())
 	x.add(filepath.Join(NspawnDir, ct.Machine+".nspawn"), nspawn.String())
 
@@ -619,7 +654,11 @@ func (x *exporter) container(r resource.Resource) {
 	for _, cred := range sortedNames(ct.Credentials) {
 		reads = append(reads, ct.Credentials[cred])
 	}
-	unitDeps.WriteString(x.mountsFor(r, reads...))
+	wants, mounted := x.mountsFor(r, reads...)
+	unitDeps.WriteString(wants)
+	service.WriteString(mounted)
+	x.onHost(reads[1:]...)
+	x.warnHost(r)
 	if ct.Memory > 0 {
 		fmt.Fprintf(&service, "MemoryMax=%d\n", ct.Memory)
 	}
@@ -653,6 +692,11 @@ func (x *exporter) container(r resource.Resource) {
 	dropIn.WriteString(header(r))
 	fmt.Fprintf(&dropIn, "[Unit]\n%s\n[Service]\n%s", unitDeps.String(), service.String())
 	x.add(filepath.Join(UnitDir, ContainerUnit(ct.Machine)+".d", "spawnah.conf"), dropIn.String())
+	if !ct.Manual {
+		// Not enable: presets go by the template, and the first that names
+		// instances of it wins, be it another project's.
+		x.enable(r, enableLink(ContainerUnit(ct.Machine), nspawnTemplate), "ignore "+filepath.Base(nspawnTemplate))
+	}
 
 	x.warn(r, "image", "its own %s are not read, as spawnah reads them from the unpacked image: only the spec's are used", list(unknown))
 	if len(argv) == 0 {
@@ -713,22 +757,19 @@ func deviceUnit(ifname string) string {
 
 // quote is a word for a .nspawn file's lists, which nspawn splits at spaces
 // and unquotes, keeping any escape as written: so none is used, and a value
-// with both kinds of quote, a line break or a backslash at its end, which
-// would escape what follows, cannot be written.
+// with both kinds of quote or a line break cannot be written. A backslash at
+// the end joins the next line on, unless it is in quotes.
 func (x *exporter) quote(r resource.Resource, setting, s string) string {
 	switch {
 	case strings.ContainsFunc(s, func(c rune) bool { return c < ' ' && c != '\t' || c == 0x7f }):
 		x.fail(hint.New(fmt.Sprintf("%s: %s: %q has a control character, which a .nspawn file cannot hold", r.ID(), setting, s),
-			"put it in a script in the image, or a bind, and run that"))
-	case strings.HasSuffix(s, `\`):
-		x.fail(hint.New(fmt.Sprintf("%s: %s: %q ends in a backslash, which a .nspawn file cannot hold", r.ID(), setting, s),
 			"put it in a script in the image, or a bind, and run that"))
 	case strings.Contains(s, `"`) && strings.Contains(s, "'"):
 		x.fail(hint.New(fmt.Sprintf("%s: %s: %q has both kinds of quote, which a .nspawn file cannot hold", r.ID(), setting, s),
 			"put it in a script in the image, or a bind, and run that"))
 	case strings.Contains(s, `"`):
 		return "'" + s + "'"
-	case s == "" || strings.ContainsAny(s, " \t'"):
+	case s == "" || strings.ContainsAny(s, " \t'") || strings.HasSuffix(s, `\`):
 		return `"` + s + `"`
 	}
 	return s

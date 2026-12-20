@@ -17,7 +17,7 @@ _spawnah() {
     'top:the processes running in a VM or container'
     'cp:copy between the host and a running container'
     'config:the spec as spawnah reads it, templates filled in'
-    'export:the spec as plain systemd files, to run without spawnah'
+    'export:the spec as plain systemd files, for a host without spawnah'
     'inspect:all spawnah knows of what is named, as JSON'
     'stats:processor, memory and disk use'
     'exec:run a command, or a shell, in a VM or container'
@@ -54,7 +54,7 @@ _spawnah() {
     top) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '*-e[only the VMs of this environment]:env:' '--json[print JSON, for a program to read]' ;;
     cp) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*:file:_files' ;;
     config) _arguments '-f[spec file]:file:_files' ;;
-    export) _arguments '-f[spec file]:file:_files' '*-l[only the VMs with this label]:key=value:' '*-e[only the VMs of this environment]:env:' '-o[write the files under this directory]:dir:' '*--replace[with -o, write over the files an earlier export wrote]' ;;
+    export) _arguments '-f[spec file]:file:_files' '*-l[only the VMs with this label]:key=value:' '*-e[only the VMs of this environment]:env:' '-o[write the files under this directory]:dir:' '--arch[the architecture of the host they are for, amd64 or arm64]:arch:' '*--replace[with -o, write over the files an earlier export wrote]' ;;
     inspect) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '--format[print each through this Go template]:template:' ;;
     stats) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '*-e[only the VMs of this environment]:env:' '--json[print JSON, for a program to read]' '--no-stream[show the figures once]' ;;
     exec) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '-u[who to run as in a container]:user:' '-i[pipes, even on a terminal]' '-t[a terminal, even when this is not one]' '--console[attach to a VM'\''s console]' '--escape[the key that detaches from the console, as ^A]:key:' ;;

@@ -55,7 +55,6 @@ func cmdInternal(e env, args []string) int {
 		"net-down":       internalNetDown,
 		"tap-attach":     internalTapAttach,
 		"vm-poweroff":    internalVMPowerOff,
-		"vm-prepare":     internalVMPrepare,
 		"vm-run":         internalVMRun,
 	}
 	cmd, ok := cmds[args[0]]
@@ -72,9 +71,6 @@ func cmdInternal(e env, args []string) int {
 	}
 	if err != nil {
 		fmt.Fprintf(e.stderr, "spawnah internal %s: %v\n", args[0], err)
-		if h := hint.Of(err); h != "" {
-			fmt.Fprintf(e.stderr, "hint: %s\n", h)
-		}
 		return exitError
 	}
 	return exitOK
