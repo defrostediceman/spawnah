@@ -95,9 +95,13 @@ const (
 	// mountedScript fails while a mount the unit wants is not there, so that
 	// the guest does not start on the empty directory under it and is tried
 	// again. It waits a little first. systemctl quotes the names.
+	// One whose conditions were looked at and not met, as systemd's own
+	// var-lib-machines.mount, has nothing to mount and is let pass.
 	mountedScript = `i=0; while :; do late=; all=$(systemctl show --property=Wants --value -- "$1"); ` +
 		`for m in $(printf "%s\n" "$all" | sed 's/"//g; s/\\\\/\\/g'); do case $m in *.mount) ` +
-		`[ "$(systemctl show --property=LoadState --value -- "$m")" != loaded ] || systemctl --quiet is-active -- "$m" || late="$late $m" ;; esac; done; ` +
+		`[ "$(systemctl show --property=LoadState --value -- "$m")" != loaded ] || systemctl --quiet is-active -- "$m" || ` +
+		`{ [ "$(systemctl show --property=ConditionResult --value -- "$m")" = no ] && [ "$(systemctl show --property=ConditionTimestampMonotonic --value -- "$m")" != 0 ]; } || ` +
+		`late="$late $m" ;; esac; done; ` +
 		`[ -n "$late" ] || exit 0; [ $i -lt 20 ] || break; i=$((i+1)); sleep 0.5; done; printf "not mounted:%s\n" "$late" >&2; exit 1`
 )
 
