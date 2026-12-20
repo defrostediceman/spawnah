@@ -125,7 +125,8 @@ memory   = "256M"
     yet.
 - Its unit starts the mounts its binds and credential files are on, from
   `/etc/fstab` or a `.mount` unit, and waits for them. While one is not
-  there the container does not start, and its `restart` policy tries again. A
+  there the container does not start, and its `restart` policy tries again:
+  with `restart = "never"` it stays down until it is started. A
   mount that goes later does not stop it. A share mounted by hand is not
   known to systemd, so nothing waits for it. VMs do the same for the files
   they read. A unit from an older spawnah has this once `up` next writes it.
