@@ -102,13 +102,24 @@ func TestRunOnConsole(t *testing.T) {
 	}
 }
 
+// cancelOnce cancels when the command has printed want, or after 5s.
+func cancelOnce(out *syncBuffer, want string, cancel context.CancelFunc) {
+	for range 250 {
+		if strings.Contains(out.String(), want) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+}
+
 // Interrupted, it is on the console too, which is left at its prompt.
 func TestRunOnConsoleInterrupted(t *testing.T) {
 	socket := rootShell(t, "sh")
 	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(time.Second, cancel)
 	start := time.Now()
-	var out bytes.Buffer
+	var out syncBuffer
+	go cancelOnce(&out, "started", cancel)
 	code, err := RunOnConsole(ctx, socket, "echo started; sleep 30; echo not-here", &out, 5*time.Second)
 	if err != nil || code != 130 || strings.TrimSuffix(out.String(), "^C") != "started\n" || time.Since(start) > 8*time.Second {
 		t.Errorf("code %d, err %v, out %q, took %s", code, err, out.String(), time.Since(start))
@@ -133,9 +144,9 @@ func TestRunOnConsoleShellSettings(t *testing.T) {
 func TestRunOnConsoleInterruptIgnored(t *testing.T) {
 	socket := rootShell(t, "sh")
 	ctx, cancel := context.WithCancel(context.Background())
-	time.AfterFunc(time.Second, cancel)
 	start := time.Now()
-	var out bytes.Buffer
+	var out syncBuffer
+	go cancelOnce(&out, "x", cancel)
 	code, err := RunOnConsole(ctx, socket, "trap '' INT PIPE; while :; do echo x 2>/dev/null; sleep 0.01; done", &out, 5*time.Second)
 	if err != nil || code != 130 || time.Since(start) > 10*time.Second {
 		t.Errorf("code %d, err %v, took %s", code, err, time.Since(start))
