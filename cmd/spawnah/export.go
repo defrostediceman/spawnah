@@ -18,7 +18,7 @@ import (
 	"github.com/defrostediceman/spawnah/internal/resource"
 )
 
-const exportUsage = "usage: spawnah export [-f FILE] [-l KEY=VALUE] [-e ENV] [-o DIR [--replace]] [NAME...]"
+const exportUsage = "usage: spawnah export [-f FILE] [-l KEY=VALUE] [-e ENV] [--arch ARCH] [-o DIR [--replace]] [NAME...]"
 
 // cmdExport prints, or writes under a directory, the spec as plain systemd
 // files: networkd's for networks, nspawn's for containers and a vmspawn
@@ -29,6 +29,7 @@ func cmdExport(e env, args []string) int {
 	file := fs.String("f", defaultSpec, "spec file")
 	out := fs.String("o", "", "write the files under this directory, at their paths on a host, instead of printing them")
 	replace := fs.Bool("replace", false, "with -o, write over the files an earlier export wrote, and remove those the spec no longer has")
+	arch := fs.String("arch", "amd64", "the architecture of the host the files are for, amd64 or arm64")
 	fs.Var((*names)(&e.selector), "l", "only the VMs and containers with this label, as key=value; may be given more than once")
 	fs.Func("e", "only the VMs of this environment, as -l env=NAME", func(v string) error {
 		if v == "" || strings.Contains(v, "=") {
@@ -46,7 +47,10 @@ func cmdExport(e env, args []string) int {
 	if *replace && *out == "" {
 		return e.fail(hint.New("export: --replace needs -o DIR", "printed files replace nothing; "+exportUsage))
 	}
-	cfg, err := config.Load(*file)
+	if *arch != "amd64" && *arch != "arm64" {
+		return e.fail(hint.New(fmt.Sprintf("export: --arch %q", *arch), "want amd64 or arm64; "+exportUsage))
+	}
+	cfg, notes, err := config.LoadPortable(*file)
 	if err != nil {
 		return e.fail(specError(*file, err))
 	}
@@ -65,12 +69,7 @@ func cmdExport(e env, args []string) int {
 			return false
 		}
 		return len(named) == 0 || slices.Contains(named, r.Name) || slices.Contains(named, r.ID())
-	}, export.Options{Bin: e.bin, AuthFile: cfg.AuthFile})
-	if e.checkBin != nil && slices.ContainsFunc(files, func(f export.File) bool { return strings.Contains(f.Content, " internal vm-prepare ") }) {
-		if err := e.checkBin(e.bin); err != nil {
-			warnings = append(warnings, fmt.Sprintf("%v: install it, and export with that one", err))
-		}
-	}
+	}, export.Options{AuthFile: cfg.AuthFile, Arch: *arch, Notes: notes})
 	// Whatever happens next.
 	defer func() {
 		for _, w := range warnings {
@@ -84,6 +83,9 @@ func cmdExport(e env, args []string) int {
 		for i, f := range files {
 			if i > 0 {
 				fmt.Fprintln(e.stdout)
+			}
+			if f.Link != "" {
+				f.Content = "# A link, which enables the unit: ln -s " + f.Link + " " + f.Path + "\n"
 			}
 			fmt.Fprintf(e.stdout, "# %s\n%s", f.Path, f.Content)
 		}
@@ -110,23 +112,46 @@ func writeExport(dir string, files []export.File) error {
 		}
 	}
 	for _, f := range files {
-		path := filepath.Join(dir, f.Path)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { //nolint:gosec // as /etc/systemd's are
-			return err
-		}
-		w, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644) //nolint:gosec // as /etc/systemd's are
-		if err != nil {
-			return err
-		}
-		_, err = w.WriteString(f.Content)
-		if cerr := w.Close(); err == nil {
-			err = cerr
-		}
-		if err != nil {
+		if err := putFile(dir, f); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// putFile puts a file in place whole, or makes a link.
+func putFile(dir string, f export.File) error {
+	path := filepath.Join(dir, f.Path)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { //nolint:gosec // as /etc/systemd's are
+		return err
+	}
+	if f.Link != "" {
+		return os.Symlink(f.Link, path)
+	}
+	// One name, so that the next run clears what a killed one left.
+	tmp := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+".tmp")
+	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	w, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644) //nolint:gosec // as /etc/systemd's are
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp) // gone once renamed
+	_, err = w.WriteString(f.Content)
+	if err == nil {
+		err = w.Chmod(0o644)
+	}
+	if err == nil {
+		err = w.Sync()
+	}
+	if cerr := w.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // replaceExport makes the project's files under dir the ones given. It writes
@@ -141,6 +166,14 @@ func (e env) replaceExport(dir, project string, files []export.File, whole bool)
 	for _, f := range files {
 		wanted[f.Path] = true
 		path := filepath.Join(dir, f.Path)
+		if target, err := os.Readlink(path); f.Link != "" && err == nil {
+			if target == f.Link {
+				same[f.Path] = true
+			} else {
+				refused = append(refused, path+" is a link to "+target)
+			}
+			continue
+		}
 		content, ok, err := export.ReadFile(path)
 		if errors.Is(err, os.ErrNotExist) {
 			write = append(write, f)
@@ -148,6 +181,10 @@ func (e env) replaceExport(dir, project string, files []export.File, whole bool)
 		}
 		if err != nil {
 			return err
+		}
+		if f.Link != "" {
+			refused = append(refused, path+" is not a link")
+			continue
 		}
 		if ok && content == f.Content {
 			same[f.Path] = true
@@ -195,14 +232,10 @@ func (e env) replaceExport(dir, project string, files []export.File, whole bool)
 		}
 	}
 	for _, f := range write {
-		path := filepath.Join(dir, f.Path)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil { //nolint:gosec // as /etc/systemd's are
+		if err := putFile(dir, f); err != nil {
 			return err
 		}
-		if err := writeAtomic(path, []byte(f.Content), 0o644, 0); err != nil {
-			return err
-		}
-		fmt.Fprintf(e.stderr, "wrote %s\n", path)
+		fmt.Fprintf(e.stderr, "wrote %s\n", filepath.Join(dir, f.Path))
 	}
 	for _, p := range remove {
 		path := filepath.Join(dir, p)

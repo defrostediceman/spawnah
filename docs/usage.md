@@ -14,8 +14,8 @@ spawnah logs    -f lab.toml -F web    # what it printed, and goes on printing
 spawnah stats   -f lab.toml           # processor, memory and disk each one uses
 spawnah inspect -f lab.toml web       # all spawnah knows of it, as JSON
 spawnah config  -f lab.toml           # the spec as spawnah reads it, templates filled in
-spawnah export  -f lab.toml           # the spec as plain systemd files, to run without spawnah
-spawnah export  -f lab.toml -o / --replace   # put them on this host, over an earlier export's
+spawnah export  -f lab.toml           # the spec as plain systemd files, for a host without spawnah
+spawnah export  -f lab.toml -o DIR --replace   # write them under DIR, over an earlier export's
 spawnah cp      -f lab.toml FILE web:/etc/   # a file or directory, either way
 spawnah stop    -f lab.toml web       # also start and restart
 spawnah down    -f lab.toml           # stop everything, keep disks

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/netip"
 	"path"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -116,7 +115,7 @@ func printable(s string) bool {
 	return !strings.ContainsFunc(s, func(r rune) bool { return r < ' ' || r == 0x7f })
 }
 
-func (ct *Container) validate(nets map[string]Network, baseDir string) []error {
+func (ct *Container) validate(nets map[string]Network, b base) []error {
 	errs := checkNetworks(ct.Networks, nets)
 	errs = append(errs, ct.validateHostLink(nets)...)
 	if ct.MAC != "" {
@@ -176,29 +175,23 @@ func (ct *Container) validate(nets map[string]Network, baseDir string) []error {
 		errs = append(errs, fmt.Errorf("user %q: a user name or number", ct.User))
 	}
 	var targets []string
-	for i, b := range ct.Binds {
-		parts := strings.Split(b, ":")
+	for i, bind := range ct.Binds {
+		parts := strings.Split(bind, ":")
 		if len(parts) == 3 && parts[2] == "ro" {
 			parts = parts[:2]
 		} else if len(parts) != 2 {
-			errs = append(errs, fmt.Errorf(`binds: %q: want "HOST:CONTAINER" or "HOST:CONTAINER:ro"`, b))
+			errs = append(errs, fmt.Errorf(`binds: %q: want "HOST:CONTAINER" or "HOST:CONTAINER:ro"`, bind))
 			continue
 		}
-		host, err := expandHome(parts[0])
-		if err == nil && !filepath.IsAbs(host) {
-			host = filepath.Join(baseDir, host)
-		}
-		if err == nil {
-			host, err = filepath.Abs(host)
-		}
+		host, err := b.path(parts[0])
 		if err != nil || !plainPath(host) || !plainPath(parts[1]) {
-			errs = append(errs, fmt.Errorf("binds: %q: both paths in plain characters with no spaces, quotes or colons, the second a full path", b))
+			errs = append(errs, fmt.Errorf("binds: %q: both paths in plain characters with no spaces, quotes or colons, the second a full path", bind))
 			continue
 		}
 		if parts[1] == "/" || slices.ContainsFunc([]string{"/proc", "/sys", "/dev"}, func(d string) bool {
 			return parts[1] == d || strings.HasPrefix(parts[1], d+"/")
 		}) {
-			errs = append(errs, fmt.Errorf("binds: %q: not onto /, /proc, /sys or /dev, which nspawn sets up itself", b))
+			errs = append(errs, fmt.Errorf("binds: %q: not onto /, /proc, /sys or /dev, which nspawn sets up itself", bind))
 			continue
 		}
 		if slices.Contains(targets, parts[1]) {
@@ -206,12 +199,12 @@ func (ct *Container) validate(nets map[string]Network, baseDir string) []error {
 		}
 		targets = append(targets, parts[1])
 		ct.Binds[i] = host + ":" + strings.Join(parts[1:], ":")
-		if strings.HasSuffix(b, ":ro") {
+		if strings.HasSuffix(bind, ":ro") {
 			ct.Binds[i] += ":ro"
 		}
 	}
 	for name, entry := range ct.Credentials {
-		p, err := resolveCredential(name, entry, baseDir)
+		p, err := resolveCredential(name, entry, b.path, b)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("credentials: %w", err))
 			continue

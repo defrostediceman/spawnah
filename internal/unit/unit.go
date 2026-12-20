@@ -176,7 +176,7 @@ func vmService(r resource.Resource, o Options) string {
 		}
 		attaches = append(attaches, []string{o.Bin, "internal", "tap-attach", "--tap", n.Tap, "--bridge", to, "--timeout", "30s"})
 	}
-	if extra := QEMUExtra(v, VNCSocket(v.Machine)); len(extra) > 0 {
+	if extra := QEMUExtra(v, VNCSocket(v.Machine), runtime.GOARCH); len(extra) > 0 {
 		mac += "Environment=\"SYSTEMD_VMSPAWN_QEMU_EXTRA=" + strings.Join(extra, " ") + "\"\n"
 	}
 	bridge := v.Bridge
@@ -309,8 +309,8 @@ func nicNetworks(nics []resource.NIC) []string {
 // QEMU is asked for outright, with a tap of a name spawnah chose, at a PCI
 // address of its own, so the guest names it the same whatever
 // systemd-vmspawn puts where. Then its screen, served on the socket vnc,
-// and its system information.
-func QEMUExtra(v *resource.VM, vnc string) []string {
+// and its system information. arch is the host's, as Go names it.
+func QEMUExtra(v *resource.VM, vnc, arch string) []string {
 	var extra []string
 	card := func(i int, tap, mac string) {
 		id := fmt.Sprintf("nic%d", i)
@@ -326,7 +326,7 @@ func QEMUExtra(v *resource.VM, vnc string) []string {
 		card(first+i, n.Tap, n.MAC)
 	}
 	if v.Display == "vnc" {
-		extra = append(extra, displayArgs(vnc)...)
+		extra = append(extra, displayArgs(vnc, arch)...)
 	}
 	if v.SMBIOS != nil {
 		extra = append(extra, smbiosArgs(v.SMBIOS)...)
@@ -365,10 +365,10 @@ func VNCSocket(machine string) string {
 // opens no window, and VNC is not one. A keyboard and an absolute pointer go
 // with it: aarch64 has no PS/2 to fall back on, and a pointer that moves by
 // steps drifts from the viewer's.
-func displayArgs(socket string) []string {
+func displayArgs(socket, arch string) []string {
 	// x86 firmware and boot loaders draw on a VGA; aarch64 has none.
 	card := "virtio-vga"
-	if runtime.GOARCH == "arm64" {
+	if arch == "arm64" {
 		card = "virtio-gpu-pci"
 	}
 	in := displaySlot - 1
@@ -482,20 +482,26 @@ ExecStart=-/usr/sbin/agetty --autologin root --noreset --noclear --keep-baud 115
 // began as a copy of the operator's file with the given sum.
 func OwnVars(sum string) string { return "efi-vars-own-" + sum }
 
-// serialTTY is what a guest calls its first serial port.
-var serialTTY = map[bool]string{false: "ttyS0", true: "ttyAMA0"}[runtime.GOARCH == "arm64"]
-
-// CredSerialConsole is CredConsole for a VM with console "serial", whose
-// console is its first serial port.
-var CredSerialConsole = "systemd.unit-dropin.serial-getty@" + serialTTY + ".service" //nolint:gosec // a credential's name, not a secret
-
-// ConsoleCred is the credential that carries the VM's console drop-in.
-func ConsoleCred(v *resource.VM) string {
+// ConsoleCred is the credential that carries the VM's console drop-in, on a
+// host of the architecture arch. With console "serial" the VM's console is
+// its first serial port.
+func ConsoleCred(v *resource.VM, arch string) string {
 	if v.Console == "serial" {
-		return CredSerialConsole
+		return serialConsole(arch)
 	}
 	return CredConsole
 }
+
+func serialConsole(arch string) string {
+	tty := "ttyS0"
+	if arch == "arm64" {
+		tty = "ttyAMA0"
+	}
+	return "systemd.unit-dropin.serial-getty@" + tty + ".service"
+}
+
+// CredSerialConsole is this host's CredConsole for a VM with console "serial".
+var CredSerialConsole = serialConsole(runtime.GOARCH)
 
 // UKIRoot is the empty directory a VM that boots a UKI is given as its root
 // file system: vmspawn takes no VM without one, and a UKI whose root is in
@@ -549,7 +555,7 @@ func vmSpawnArgs(v *resource.VM, dir, volume string) []string {
 	}
 	creds := filepath.Join(dir, "creds")
 	if v.ConsoleAutologin {
-		args = append(args, "--load-credential="+ConsoleCred(v)+":"+filepath.Join(creds, ConsoleCred(v)))
+		args = append(args, "--load-credential="+ConsoleCred(v, runtime.GOARCH)+":"+filepath.Join(creds, ConsoleCred(v, runtime.GOARCH)))
 	}
 	if v.RebootOnPanic {
 		args = append(args, "--load-credential="+CredSysctl+":"+filepath.Join(creds, CredSysctl))

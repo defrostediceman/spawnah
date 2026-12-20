@@ -707,3 +707,77 @@ func TestSMBIOS(t *testing.T) {
 		t.Error("an unknown field is accepted")
 	}
 }
+
+// A spec for another host is read the same wherever it is read, and names
+// files that are not here.
+func TestLoadPortable(t *testing.T) {
+	dir := t.TempDir()
+	for _, d := range []string{"real", "spec"} {
+		if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("real", filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "spec/lab.toml")
+	if err := os.WriteFile(path, []byte(`project = "lab"
+auth_file = "auth.json"
+[vm.a]
+disk_from = "/srv/old.img"
+bridge = "br0"
+secure_boot = true
+secure_boot_vars = "/srv/vars.fd"
+inject = { credentials = { key = "`+dir+`/link/key" } }
+[vm.b]
+uki = "lab.efi"
+[container.c]
+image = "localhost/c:1"
+macvlan = "eth1"
+address = "192.168.1.50/24"
+binds = ["site:/srv", "/srv/data:/data:ro"]
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := hostID
+	defer func() { hostID = old }()
+	read := func(id string) (*Config, map[string][]string) {
+		hostID = func() string { return id }
+		c, notes, err := LoadPortable(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c, notes
+	}
+	c, notes := read(" on one")
+	again, _ := read(" on two")
+	a := c.VMs["a"]
+	if a.DiskFrom != "/srv/old.img" || a.SecureBootVars != "/srv/vars.fd" || a.Inject.Credentials["key"] != dir+"/link/key" {
+		t.Errorf("vm.a: %+v", a)
+	}
+	if got := c.VMs["b"].UKI; got != dir+"/spec/lab.efi" {
+		t.Errorf("uki %s", got)
+	}
+	if a.MAC == "" || a.MAC != again.VMs["a"].MAC || c.Containers["c"].HostMAC != again.Containers["c"].HostMAC {
+		t.Error("an address depends on the host that reads the spec")
+	}
+	for who, want := range map[string][]string{
+		"auth_file":   {"auth.json is " + dir + "/spec/auth.json on the host"},
+		"vm.a":        {"its address on bridge br0 is " + a.MAC},
+		"vm.b":        {"lab.efi is "},
+		"container.c": {"site is ", "its address on macvlan eth1 is "},
+	} {
+		if len(notes[who]) != len(want) {
+			t.Errorf("%s: notes %q", who, notes[who])
+			continue
+		}
+		for i, w := range want {
+			if !strings.HasPrefix(notes[who][i], w) {
+				t.Errorf("%s: note %q, want %q", who, notes[who][i], w)
+			}
+		}
+	}
+	if _, err := Load(path); err == nil {
+		t.Error("Load took files that are not there")
+	}
+}

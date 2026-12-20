@@ -77,10 +77,12 @@ Commands:
             container: spawnah cp [-f FILE] SRC DEST, one of them NAME:PATH
   config    Print the spec as spawnah reads it, each VM's template filled
             in: spawnah config [-f FILE]
-  export    Print the spec as plain systemd files, to run it without
-            spawnah: networkd's for networks, nspawn's for containers, a
-            vmspawn service for each VM; with -o DIR, write them under DIR:
-            spawnah export [-f FILE] [-o DIR [--replace]] [NAME...];
+  export    Print the spec as plain systemd files, to put on a host that
+            does not have spawnah, or in its image: networkd's for networks,
+            nspawn's for containers, a vmspawn service for each VM; with
+            -o DIR, write them under DIR:
+            spawnah export [-f FILE] [--arch arm64] [-o DIR [--replace]]
+            [NAME...];
             --replace writes over the files an earlier export wrote, and
             removes those of what the spec no longer has
   inspect   All spawnah knows of the VMs, containers or networks named, as

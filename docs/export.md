@@ -1,29 +1,71 @@
 # Export
 
-`spawnah export` prints a spec as plain systemd configuration, so the same
-networks, containers and VMs can run on a host without spawnah, but for
-making a VM's disk before its first start. It reads only the spec: it starts,
-loads and pulls nothing.
+`spawnah export` writes a spec as plain systemd configuration, for a host that
+does not have spawnah. Run it anywhere, on a workstation, in CI or in an image
+build, and put only the files it makes on the host: none of them runs spawnah.
+It starts, loads and pulls nothing.
 
 ```bash
 spawnah export -f lab.toml                 # every file, each after a line with its path
 spawnah export -f lab.toml web db          # only these, and the networks they are on
 spawnah export -f lab.toml -l role=web     # only the VMs and containers with the label
-spawnah export -f lab.toml -o /tmp/lab     # write them under /tmp/lab/etc/systemd/...
+spawnah export -f lab.toml -o out          # write them under out/etc/systemd/...
 ```
 
-To run the spec on this host:
+Then put them in the host's image:
+
+```dockerfile
+FROM quay.io/fedora/fedora-bootc:45
+RUN dnf install -y podman systemd-container systemd-networkd qemu-kvm swtpm-tools openssh-clients
+COPY out/etc/ /etc/
+```
+
+or on a host there is, and boot it. The first start makes the disks and roots
+the guests run from, and every guest comes up but those with
+`autostart = false`. To start them without a boot:
 
 ```bash
-sudo spawnah export -f lab.toml -o /
-sudo systemctl daemon-reload
-sudo networkctl reload                     # systemd-networkd must be running
-sudo systemctl start vmspawn-lab-web systemd-nspawn@lab-db
+systemctl daemon-reload
+networkctl reload                          # if systemd-networkd is running already
+systemctl start --no-block vmspawn-lab-web systemd-nspawn@lab-db
 ```
 
-With `-o DIR` the files are written under `DIR` at their paths on a host,
-such as `DIR/etc/systemd/network/...`. A file that is there already is never
-written over, and then nothing is written.
+With `-o DIR` the files are written under `DIR` at their paths on a host. A
+file that is there already is never written over, and then nothing is written.
+Printed, a link is shown as the `ln -s` command that makes it.
+
+## What the host needs
+
+- systemd 262 or later with `systemd-nspawn`, `systemd-vmspawn` and
+  `systemd-networkd`.
+- podman, and for a container tar, for guests with an `image`; `qemu-img` for
+  a `disk_from` that is a qcow2.
+- For VMs, QEMU and its firmware, `ssh-keygen` (openssh-clients) and, for one
+  with a TPM, `swtpm_setup` (swtpm-tools).
+- `nsenter`, `ip` and `machinectl` for a container on a network.
+- The files the spec names: binds, credentials, a `disk_from`, a `uki`, its
+  `secure_boot_vars`, `auth_file`. They are not looked at or copied: a warning
+  lists those of each guest. Another says where a relative path or `~` leads,
+  which is worked out where you run export. Only an SSH key's file is read
+  there, and the key put in the unit.
+- A file ending in `.cred` is tied to the host it was made on, or to its TPM:
+  make it there, with `systemd-creds encrypt`.
+- An image under `localhost/` in the podman of the host's root.
+
+systemd-networkd need not be enabled: every guest on one of the spec's
+networks starts it. Enable it if the host is to have its networks without a
+guest. A firewall of the host's, such as firewalld, must let DHCP and DNS in
+from the bridges.
+
+The files are the same wherever export runs. They are for an x86-64 host
+unless you say `--arch arm64`, which matters only for a VM with
+`display = "vnc"`, or a serial console that logs in by itself. An address
+that spawnah would derive from the host for a card on its bridge is derived
+from the names alone, so put `mac` in the spec, as a warning says, if two
+hosts on one network are to have the files.
+
+`disk_import` is refused: the disk is in the store of the spawnah that
+imported it. Put the disk file on the host and name it with `disk_from`.
 
 ## Exporting again
 
@@ -41,38 +83,45 @@ spec:
   is left, and named. Disks, roots and data disks are never removed.
 - It says what it wrote, left unchanged and removed, and loads and restarts
   nothing: `systemctl daemon-reload`, `networkctl reload` and restarting
-  what changed are yours to do. Stop and disable a guest before you take it
-  out of the spec.
+  what changed are yours to do, on the host.
+- A link is made, left or removed as a file is. One that leads elsewhere is
+  named, and nothing is written.
 - A changed `image`, `disk`, `disk_from` or `data` does not change a disk or
   root that is there. To have one made again, stop the guest and remove it.
 
-## Before the first start
+## The first start
 
 Each guest's unit needs one that makes what it runs from, once:
-`prepare-vmspawn-PROJECT-NAME.service` or
-`prepare-nspawn-PROJECT-NAME.service`. It does nothing when the disk or root
-is there, and never changes one that is. What it makes appears in place only
-once whole, so a run that was cut off is simply done again.
+`prepare-vmspawn-PROJECT-NAME.service`, `prepare-data-PROJECT-NAME.service`
+or `prepare-nspawn-PROJECT-NAME.service`. It does nothing when that is there,
+and never changes it. What it makes appears in place only once whole, and a
+run that was cut off is cleaned up after and done again.
 
 - A container's root, `/var/lib/machines/PROJECT-NAME`, is unpacked from its
   image with podman and tar.
-- A VM's disk, `/var/lib/vmspawn/PROJECT-NAME/disk.raw`, is made by the
-  spawnah that exported the spec, as `up` makes one, so that spawnah must
-  stay on the host until then. It needs podman for an `image`, and `qemu-img` for a
-  `disk_from` or `disk_import`. Once the disk, and the data disk if it has
-  one, are there the VM does not need spawnah again.
+- A VM's disk, `/var/lib/vmspawn/PROJECT-NAME/disk.raw`, is made with
+  `bootc install` in its image, as `up` makes one, or copied from its
+  `disk_from`. Each VM builds its own: there is no cache to share.
 - A VM that boots a UKI has no disk, and only an empty directory is made.
 - A data disk, in `/var/lib/storage`, is made empty. One there is left as it
   is, whatever its size. One that the VM had and that is gone is not made
-  again, as its storage may only not be mounted: the VM does not start.
+  again, as its storage may only not be mounted: the VM waits for it. To give
+  it a new one, remove `data-disk` beside its disk.
 - **To keep the disk a VM has under spawnah**, stop the VM and copy
   `/var/lib/spawnah/PROJECT/vms/NAME` to `/var/lib/vmspawn/PROJECT-NAME`
   before its first start. It gets a new disk otherwise. Its data disk is the
   same file for both: never run the two at once.
-- Pulling waits for `network-online.target`, and a disk may take minutes to
-  build: `journalctl -fu prepare-vmspawn-PROJECT-NAME` shows how it goes. If
-  it fails the guest is not started, nor tried again by itself: start it
-  again once the cause is gone.
+- If it fails, with the registry down or the like, it is tried again by itself
+  after 30 seconds, and then less often, up to every five minutes. The guest
+  waits for it, and so does `multi-user.target` at boot: what is ordered after
+  that waits too. `journalctl -fu prepare-vmspawn-PROJECT-NAME` shows how it
+  goes.
+- Only a pull waits for `network-online.target`. Once the disk or root is
+  there, a start needs no network.
+
+A guest also waits for the mounts its files are on. If one is missing, its
+start fails after about ten seconds and is tried again as its `restart` says,
+so with `restart = "never"` it stays down.
 
 ## What becomes what
 
@@ -82,16 +131,13 @@ once whole, so a run that was cut off is simply done again.
 | A VM | `/etc/systemd/system/vmspawn-PROJECT-NAME.service`, running `systemd-vmspawn` with the VM's memory, processors, disk, TPM, firmware, data disk and credentials. Each card is a tap QEMU makes, as spawnah's are, and `/etc/systemd/network/10-TAP.network` has networkd put it on its bridge |
 | A container | `/etc/systemd/nspawn/PROJECT-NAME.nspawn`, run by `systemd-nspawn@PROJECT-NAME.service`: its program, environment, directory, user, capabilities, binds and network. A drop-in, `systemd-nspawn@PROJECT-NAME.service.d/spawnah.conf`, has its memory and CPU limits, restart policy, credentials, `depends_on` and the commands that set its addresses |
 | `isolate_guests` | `[Bridge] Isolated=yes` on each guest's port |
-| Host paths a guest reads | `RequiresMountsFor=`, so that it waits for what they are on to be mounted |
+| Host paths a guest reads | `WantsMountsFor=`, and a command that fails while one of those mounts is missing. Paths under `/srv`, `/mnt`, `/home`, `/opt` and `/root` are there under `/var` too, where they are on an image-based host |
+| `autostart` | A link in `multi-user.target.wants`, as `systemctl enable` makes, and a file in `/etc/systemd/system-preset` that has a first boot leave it there |
 | `depends_on` | `After=` on the other's unit: order only, as spawnah's |
 
 - A VM's TPM and firmware variables are kept beside its disk.
 - A VM's unit has a `/var/tmp` of its own, so a credential or other file it
   reads must not be under the host's `/var/tmp`.
-- `systemd-vmspawn` needs `ssh-keygen` (openssh-clients) and, for a VM with
-  a TPM, `swtpm_setup` (swtpm-tools) on the host.
-- Nothing is enabled: each file says how, unless its VM or container has
-  `autostart = false`.
 - spawnah reads a container's program, environment, directory and user from
   the image as it unpacks it; export does not look at it, so only the spec's
   are in the `.nspawn` file. Copy the rest from `podman image inspect`.

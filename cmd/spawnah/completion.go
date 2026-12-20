@@ -57,8 +57,9 @@ var cliCommands = []cliCommand{
 	{name: "top", about: "the processes running in a VM or container", flags: specFlags(flagLabel, flagEnv, flagJSON)},
 	{name: "cp", about: "copy between the host and a running container", flags: specFlags(), files: true},
 	{name: "config", about: "the spec as spawnah reads it, templates filled in", flags: []cliFlag{flagSpec}},
-	{name: "export", about: "the spec as plain systemd files, to run without spawnah", flags: []cliFlag{flagSpec, flagLabel, flagEnv,
+	{name: "export", about: "the spec as plain systemd files, for a host without spawnah", flags: []cliFlag{flagSpec, flagLabel, flagEnv,
 		{"-o", "DIR", "write the files under this directory"},
+		{"--arch", "ARCH", "the architecture of the host they are for, amd64 or arm64"},
 		{"--replace", "", "with -o, write over the files an earlier export wrote"}}},
 	{name: "inspect", about: "all spawnah knows of what is named, as JSON", flags: specFlags(
 		cliFlag{"--format", "TEMPLATE", "print each through this Go template"})},

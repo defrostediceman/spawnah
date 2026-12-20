@@ -57,6 +57,8 @@ func TestExport(t *testing.T) {
 		"# /etc/systemd/network/10-" + lan + ".netdev\n", "# /etc/systemd/network/10-" + back + ".network\n",
 		"# /etc/systemd/system/vmspawn-lab-web.service\n", "# /etc/systemd/nspawn/lab-db.nspawn\n",
 		"# /etc/systemd/system/systemd-nspawn@lab-db.service.d/spawnah.conf\n",
+		"# /etc/systemd/system/multi-user.target.wants/vmspawn-lab-web.service\n" +
+			"# A link, which enables the unit: ln -s /etc/systemd/system/vmspawn-lab-web.service /etc/systemd/system/multi-user.target.wants/vmspawn-lab-web.service\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in:\n%s", want, out)
@@ -73,6 +75,9 @@ func TestExport(t *testing.T) {
 			strings.Contains(out, "lab-db") || strings.Contains(out, back) {
 			t.Errorf("export %v: code %d\n%s%s", args, code, out, errs)
 		}
+	}
+	if code, _, errs := exportRun(f, "--arch", "x86"); code != exitError || !strings.Contains(errs, `--arch "x86"`) {
+		t.Errorf("--arch: code %d\n%s", code, errs)
 	}
 	if code, _, errs := exportRun(f, "nope"); code != exitError || !strings.Contains(errs, `no VM, container or network "nope"`) {
 		t.Errorf("an unknown name: code %d\n%s", code, errs)
@@ -231,6 +236,32 @@ func TestExportReplace(t *testing.T) {
 	}
 	refused("vmspawn-lab-web.service was not written by spawnah export")
 	_ = os.Remove(at(web))
+	ok()
+
+	// Links go where they are not wanted, and one to elsewhere is not touched.
+	const (
+		webLink = "etc/systemd/system/multi-user.target.wants/vmspawn-lab-web.service"
+		dbLink  = "etc/systemd/system/multi-user.target.wants/systemd-nspawn@lab-db.service"
+		preset  = "etc/systemd/system-preset/50-vmspawn-lab-web.preset"
+	)
+	now = tree(t, dir)
+	if now[webLink] != "/"+web || now[dbLink] != "/usr/lib/systemd/system/systemd-nspawn@.service" || now[preset] == "" {
+		t.Errorf("the links: %q, %q", now[webLink], now[dbLink])
+	}
+	f.writeSpec(strings.ReplaceAll(exportSpec, "networks = [", "autostart = false\nnetworks = ["))
+	ok()
+	now = tree(t, dir)
+	for _, p := range []string{webLink, dbLink, preset, strings.Replace(preset, "vmspawn-lab-web", "nspawn-lab-db", 1)} {
+		if _, there := now[p]; there {
+			t.Errorf("autostart is off, and there is %s", p)
+		}
+	}
+	f.writeSpec(exportSpec)
+	if err := os.Symlink("/dev/null", at(webLink)); err != nil {
+		t.Fatal(err)
+	}
+	refused("vmspawn-lab-web.service is a link to /dev/null")
+	_ = os.Remove(at(webLink))
 	ok()
 
 	// One edited and no longer in the spec is left, and said to be.

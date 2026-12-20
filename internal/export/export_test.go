@@ -4,6 +4,8 @@
 package export
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,12 +13,24 @@ import (
 	"github.com/defrostediceman/spawnah/internal/resource"
 )
 
-func render(t *testing.T, spec string, names ...string) (map[string]string, []string) {
+// load is a spec as cmdExport reads it, in a directory whose other files are
+// not there.
+func load(t *testing.T, spec string) (*config.Config, map[string][]string) {
 	t.Helper()
-	c, err := config.Parse("project = \"lab\"\n"+spec, t.TempDir())
+	path := filepath.Join(t.TempDir(), "spawnah.toml")
+	if err := os.WriteFile(path, []byte("project = \"lab\"\n"+spec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, notes, err := config.LoadPortable(path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return c, notes
+}
+
+func render(t *testing.T, spec string, names ...string) (map[string]string, []string) {
+	t.Helper()
+	c, notes := load(t, spec)
 	files, warnings, err := Render(resource.FromConfig(c), func(r resource.Resource) bool {
 		if len(names) == 0 {
 			return true
@@ -27,7 +41,7 @@ func render(t *testing.T, spec string, names ...string) (map[string]string, []st
 			}
 		}
 		return false
-	}, Options{Bin: "/usr/bin/spawnah"})
+	}, Options{Arch: "amd64", Notes: notes})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,6 +51,9 @@ func render(t *testing.T, spec string, names ...string) (map[string]string, []st
 			t.Errorf("%s twice", f.Path)
 		}
 		out[f.Path] = f.Content
+		if f.Link != "" {
+			out[f.Path] = "-> " + f.Link
+		}
 	}
 	return out, warnings
 }
@@ -178,14 +195,19 @@ inject = { hostname = "web", root_ssh_keys = ["ssh-ed25519 AAAA one", "ssh-ed255
 		"\nAfter=vmspawn-lab-db.service\n",
 		"Wants=systemd-networkd.service\n", "TemporaryFileSystem=/var/tmp:mode=0700\n",
 		"Requires=prepare-vmspawn-lab-web.service\nAfter=prepare-vmspawn-lab-web.service\n",
-		"RequiresMountsFor=/var/lib/vmspawn/lab-web\nRequiresMountsFor=/var/lib/storage/spawnah-lab-web.volume\n",
+		"Requires=prepare-data-lab-web.service\nAfter=prepare-data-lab-web.service\n",
+		"WantsMountsFor=/var/lib/vmspawn/lab-web\nWantsMountsFor=/var/lib/storage/spawnah-lab-web.volume\n",
 		"[Install]\nWantedBy=multi-user.target\n",
-	}, []string{"spawnah internal", "/var/lib/spawnah/lab/vms/web/disk.raw --", "Wants=vmspawn-lab-db"})
+	}, []string{"RequiresMountsFor", "network-online", "Wants=vmspawn-lab-db"})
 	check(t, "first card", files[NetworkDir+"/10-vt-lab-web.network"],
 		[]string{"Name=vt-lab-web\nKind=tun\n", "Bridge=" + bridge("lan") + "\n", "[Bridge]\nIsolated=yes\n"}, nil)
 	tap := resource.ExtraTap("lab", "web", "network back")
 	check(t, "second card", files[NetworkDir+"/10-"+tap+".network"],
 		[]string{"Bridge=" + bridge("back") + "\n"}, []string{"Isolated"})
+	if got := files[UnitDir+"/multi-user.target.wants/vmspawn-lab-web.service"]; got != "-> "+UnitDir+"/vmspawn-lab-web.service" {
+		t.Errorf("the link: %q", got)
+	}
+	check(t, "preset", files[PresetDir+"/50-vmspawn-lab-web.preset"], []string{"\nenable vmspawn-lab-web.service\n"}, nil)
 	// The networks it is on, and not the VM it depends on.
 	for _, want := range []string{netFile("lan", ".netdev"), netFile("back", ".network")} {
 		if _, ok := files[want]; !ok {
@@ -214,10 +236,16 @@ inject = { console_autologin = true, reboot_on_panic = true, credentials = { a =
 		"--console=read-only", "--secure-boot=yes --firmware-features=enrolled-keys",
 		`"--set-credential=sysctl.extra:kernel.panic = 10\\n"`, "$${TERM}",
 		"LoadCredentialEncrypted=b:/etc/lab/b.cred\n", "--load-credential=a:/etc/lab/a --load-credential=b:%d/b",
-		"Restart=no\n", "LogRateLimitIntervalSec=0\n", "Wants=network-online.target\n",
-	}, []string{"[Install]", "enable"})
+		"Restart=no\nRestartSec=5\n", "LogRateLimitIntervalSec=0\n",
+	}, []string{"[Install]", "network-online"})
+	for path := range files {
+		if strings.Contains(path, ".wants/") || strings.Contains(path, "preset") {
+			t.Errorf("%s, with autostart off", path)
+		}
+	}
 	check(t, "card", files[NetworkDir+"/10-vt-lab-web.network"], []string{"Bridge=br0\n"}, nil)
-	warned(t, warnings, "vm.web: bridge: ", "vm.web: inject.files: ")
+	warned(t, warnings, "vm.web: bridge: ", "vm.web: inject.files: ", "vm.web: files: the host must have /etc/lab/a and /etc/lab/b.cred",
+		"vm.web: host: its address on bridge br0 is ")
 	for _, w := range warnings {
 		if strings.Contains(w, "ephemeral") {
 			t.Errorf("unexpected warning %q", w)
@@ -270,7 +298,7 @@ ip = "10.50.0.30"
 		"Wants=systemd-networkd.service\nAfter=systemd-networkd.service\n",
 		"\nAfter=vmspawn-lab-db.service\n",
 		"Requires=prepare-nspawn-lab-web.service\nAfter=prepare-nspawn-lab-web.service\n",
-		"RequiresMountsFor=/var/lib/machines/lab-web\nRequiresMountsFor=/srv/site\nRequiresMountsFor=/var/lib/caddy\nRequiresMountsFor=/etc/lab/key.cred\n",
+		"WantsMountsFor=/var/lib/machines/lab-web\nWantsMountsFor=/srv/site\nWantsMountsFor=/var/srv/site\nWantsMountsFor=/var/lib/caddy\nWantsMountsFor=/etc/lab/key.cred\n",
 		"MemoryMax=268435456\n", "CPUQuota=150%\n", "Restart=on-failure\n",
 		"LoadCredentialEncrypted=key:/etc/lab/key.cred\n",
 		"ExecStart=\nExecStart=/usr/bin/systemd-nspawn --quiet --keep-unit --boot --link-journal=try-guest --network-veth -U --settings=override --machine=%i --load-credential=key:%d/key\n",
@@ -278,12 +306,17 @@ ip = "10.50.0.30"
 		"ip link set dev host0 address 52:54:00:00:00:30", "ip address add 10.50.0.30/24 dev host0",
 		"ip route add default via 10.50.0.1 dev host0", "$$pid",
 	}, []string{"Wants=vmspawn-lab-db"})
+	if got := files[UnitDir+"/multi-user.target.wants/systemd-nspawn@lab-web.service"]; got != "-> "+nspawnTemplate {
+		t.Errorf("the link: %q", got)
+	}
+	check(t, "preset", files[PresetDir+"/50-nspawn-lab-web.preset"], []string{"\nignore systemd-nspawn@.service\n"}, nil)
 	check(t, "port", files[NetworkDir+"/10-vb-lab-web.network"],
 		[]string{"Name=vb-lab-web\nKind=veth\n", "KeepMaster=yes\n", "[Bridge]\nIsolated=yes\n"}, []string{"Bridge=sp-"})
 	check(t, "lease", files[netFile("lan", ".network")],
 		[]string{"MACAddress=52:54:00:00:00:30\nAddress=10.50.0.30\n"}, nil)
 	warned(t, warnings, "container.web: networks: only its first network, lan,", "container.web: image: its own environment are",
-		"container.web: networks: its program may start before")
+		"container.web: networks: its program may start before",
+		"container.web: files: the host must have /srv/site, /var/lib/caddy and /etc/lab/key.cred")
 }
 
 func TestContainerHostNetworks(t *testing.T) {
@@ -366,6 +399,8 @@ func TestQuote(t *testing.T) {
 		{"it's", `"it's"`},
 		{`back\slash`, `back\slash`},
 		{`a \ b`, `"a \ b"`},
+		{`end\`, `"end\"`},
+		{`a b\`, `"a b\"`},
 		{"$HOME", "$HOME"},
 		{"100%", "100%"},
 		{"", `""`},
@@ -375,7 +410,7 @@ func TestQuote(t *testing.T) {
 			t.Errorf("quote(%q) = %q, %v; want %q", tc.in, got, x.err, tc.want)
 		}
 	}
-	for _, in := range []string{`it's "quoted"`, "two\nlines", `two words\`} {
+	for _, in := range []string{`it's "quoted"`, "two\nlines"} {
 		var x exporter
 		if x.quote(resource.Resource{Kind: resource.KindContainer, Name: "web"}, "command", in); x.err == nil {
 			t.Errorf("quote(%q) took it", in)

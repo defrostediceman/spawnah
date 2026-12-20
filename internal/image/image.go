@@ -69,12 +69,17 @@ func (b *Builder) authName() string {
 // and an offline `up` work; with it, the host's copy cannot stand in for the
 // image the plan saw.
 func (b *Builder) pullArgs(image string, mustPull bool) []string {
+	return PullArgs(image, b.AuthFile, mustPull)
+}
+
+// PullArgs is the podman command that pulls an image.
+func PullArgs(image, authFile string, mustPull bool) []string {
 	args := []string{"pull", "--quiet"}
 	if !mustPull {
 		args = append(args, "--policy=newer")
 	}
-	if b.AuthFile != "" {
-		args = append(args, "--authfile="+b.AuthFile)
+	if authFile != "" {
+		args = append(args, "--authfile="+authFile)
 	}
 	return append(args, "--", image)
 }
@@ -116,7 +121,7 @@ func (b *Builder) Base(ctx context.Context, image string, size uint64, opts Opti
 		return "", err
 	}
 	b.Logf("building a %d MiB disk from %s (this takes a few minutes)", size>>20, image)
-	if _, err := b.Run(ctx, "podman", installArgs(image, work, opts)...); err != nil {
+	if _, err := b.Run(ctx, "podman", InstallArgs(image, work, "", opts)...); err != nil {
 		return "", fmt.Errorf("bootc install of %s: %w", image, err)
 	}
 	// What the disk was built from goes beside it first, so a listing can
@@ -311,17 +316,23 @@ func cacheKey(digest string, size uint64, opts Options) string {
 	return hex.EncodeToString(sum[:])[:32]
 }
 
-func installArgs(image, work string, opts Options) []string {
-	args := []string{
-		"run", "--rm", "--privileged", "--pid=host",
+// InstallArgs is the podman command that installs the image on the disk.raw
+// there is in work. The container has a name if one is given.
+func InstallArgs(image, work, name string, opts Options) []string {
+	args := []string{"run", "--rm"}
+	if name != "" {
+		args = append(args, "--name", name)
+	}
+	args = append(args,
+		"--privileged", "--pid=host",
 		"--security-opt", "label=type:unconfined_t",
 		"-v", "/dev:/dev",
 		"-v", "/var/lib/containers:/var/lib/containers",
-		"-v", work + ":/output",
+		"-v", work+":/output",
 		image,
 		"bootc", "install", "to-disk", "--via-loopback", "--generic-image",
 		"--filesystem", opts.filesystem(), "--wipe",
-	}
+	)
 	if opts.Bootloader != "" {
 		args = append(args, "--bootloader", opts.Bootloader)
 	}

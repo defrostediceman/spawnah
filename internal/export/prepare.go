@@ -4,11 +4,9 @@
 package export
 
 import (
-	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/defrostediceman/spawnah/internal/hint"
@@ -16,13 +14,6 @@ import (
 	"github.com/defrostediceman/spawnah/internal/resource"
 	"github.com/defrostediceman/spawnah/internal/unit"
 )
-
-// PrepareAPI is the version of the arguments of spawnah internal vm-prepare,
-// which is called from units people keep.
-const PrepareAPI = 1
-
-// DataNote is the file beside a VM's disk that says it has had its data disk.
-const DataNote = "data-disk"
 
 // PrepareUnit is the service that makes what a guest runs from, before its
 // first start.
@@ -33,62 +24,82 @@ func PrepareUnit(kind resource.Kind, machine string) string {
 	return "prepare-vmspawn-" + machine + ".service"
 }
 
-// prepareVM adds the service that makes a VM's disk in dir, with spawnah's
-// own builder, and returns its name.
-func (x *exporter) prepareVM(r resource.Resource, dir string) string {
+// DataUnit is the service that makes a VM's data disk.
+func DataUnit(machine string) string { return "prepare-data-" + machine + ".service" }
+
+// dataNote is the file beside a VM's disk that says it has had its data disk.
+const dataNote = "data-disk"
+
+// prepareVM adds the services that make a VM's disks, and returns their names.
+func (x *exporter) prepareVM(r resource.Resource, dir string) []string {
 	v := r.VM
-	args := []string{x.opts.Bin, "internal", "vm-prepare", "--api", strconv.Itoa(PrepareAPI), "--dir", dir}
-	made := filepath.Join(dir, "disk.raw")
-	reads := []string{dir, resource.DataDir}
-	pulls := false
+	name := PrepareUnit(r.Kind, v.Machine)
+	p := preparation{name: name, makes: filepath.Join(dir, "disk.raw"), reads: []string{dir}}
+	// Beside the disk, so that putting it in place is a rename.
+	work := filepath.Join(dir, ".prepare")
+	made := filepath.Join(work, "disk.raw")
 	switch {
 	case v.UKI != "":
-		args = append(args, "--no-disk")
-		made = unit.UKIRoot(dir)
-		x.warn(r, "uki", "the first start makes its directories with %s, which must be on the host", x.opts.Bin)
-	case v.DiskFrom != "" || v.DiskImport != "":
-		setting := "disk_from"
-		if v.DiskFrom != "" {
-			args = append(args, "--disk-from", v.DiskFrom)
-			reads = append(reads, v.DiskFrom)
-		} else {
-			setting = "disk_import"
-			args = append(args, "--disk-import", v.DiskImport)
-		}
-		args = append(args, "--size", strconv.FormatUint(v.Disk, 10))
-		x.warn(r, setting, "the first start makes its disk with %s and qemu-img, which must be on the host; to use a disk there is, such as spawnah's in %s, put it at %s before that",
-			x.opts.Bin, resource.VMDir(r.Project, r.Name), made)
+		p.makes = unit.UKIRoot(dir)
+		p.run("/usr/bin/mkdir", "-p", "-m", "0700", dir, p.makes)
+	case v.DiskImport != "":
+		x.fail(hint.New(r.ID()+": disk_import: the disk is in the store of the spawnah that imported it, which the host these files are for does not have",
+			"put the disk file on that host and name it with disk_from"))
+	case v.DiskFrom != "":
+		p.reads = append(p.reads, v.DiskFrom)
+		p.clean("/usr/bin/rm", "-rf", "--", work)
+		p.run("/usr/bin/mkdir", "-p", "-m", "0700", dir, work)
+		p.run("/bin/sh", "-ec", copyScript, "sh", v.DiskFrom, made)
+		p.finish(made, v.Disk)
+		x.warn(r, "disk_from", "the host needs qemu-img if it is a qcow2, to copy it at the first start")
 	default:
-		args = append(args, "--image", v.Image, "--size", strconv.FormatUint(v.Disk, 10))
+		podman := strings.TrimSuffix(name, ".service")
+		p.clean("/usr/bin/podman", "rm", "--force", "--volumes", "--ignore", "--", podman)
+		p.clean("/bin/sh", "-ec", detachScript, "sh", made)
+		p.clean("/usr/bin/rm", "-rf", "--", work)
+		x.pull(r, &p, v.Image)
+		p.run("/usr/bin/mkdir", "-p", "-m", "0700", dir, work)
+		p.run("/usr/bin/truncate", fmt.Sprintf("--size=%d", v.Disk), made)
+		var opts image.Options
 		if in := v.Install; in != nil {
-			opts, err := json.Marshal(image.Options{Filesystem: in.Filesystem, Bootloader: in.Bootloader,
-				Composefs: in.Composefs, KernelArgs: in.KernelArgs})
-			if err != nil {
-				panic(err) // plain data
-			}
-			args = append(args, "--install", string(opts))
+			opts = image.Options{Filesystem: in.Filesystem, Bootloader: in.Bootloader, Composefs: in.Composefs, KernelArgs: in.KernelArgs}
 		}
-		if x.opts.AuthFile != "" {
-			args = append(args, "--auth-file", x.authFile())
-			reads = append(reads, x.opts.AuthFile)
-		}
-		pulls = !image.IsLocal(v.Image)
-		x.warn(r, "image", "the first start builds its disk with %s and podman, which must be on the host; to use a disk there is, such as spawnah's in %s, put it at %s before that",
-			x.opts.Bin, resource.VMDir(r.Project, r.Name), made)
+		p.run(append([]string{"/usr/bin/podman"}, image.InstallArgs(v.Image, work, podman, opts)...)...)
+		p.finish(made, 0)
+		x.warn(r, "image", "the host needs podman, to build the disk at the first start")
 	}
-	// Any one of these starts it; none, and the VM does not need spawnah.
-	conditions := []string{"|!" + made}
-	if v.Data > 0 {
-		data := resource.DataPath(r.Project, r.Name)
-		args = append(args, "--data", data, "--data-size", strconv.FormatUint(v.Data, 10))
-		conditions = append(conditions, "|!"+data, "|!"+filepath.Join(dir, DataNote))
-		reads = append(reads, data)
+	x.prepareUnit(r, "Disk of VM "+v.Machine, p)
+	if v.Data == 0 {
+		return []string{name}
 	}
-	name := PrepareUnit(r.Kind, v.Machine)
-	x.add(filepath.Join(UnitDir, name), x.prepareUnit(r, "Disk of VM "+v.Machine, conditions, reads, pulls,
-		"ExecStart="+execLine(args...)+"\n"))
-	return name
+
+	data, note := resource.DataPath(r.Project, r.Name), filepath.Join(dir, dataNote)
+	d := preparation{name: DataUnit(v.Machine), makes: data, note: note, reads: []string{dir, data}}
+	d.run("/usr/bin/mkdir", "-p", "-m", "0700", filepath.Dir(data), dir)
+	d.run("/bin/sh", "-ec", dataScript, "sh", data, note, fmt.Sprint(v.Data))
+	x.prepareUnit(r, "Data disk of VM "+v.Machine, d)
+	return []string{name, d.name}
 }
+
+const (
+	// copyScript copies a disk file, told by its first bytes: qcow2 or raw.
+	copyScript = `if [ "$(head -c 4 -- "$1" | od -An -tx1 | tr -d " ")" = 514649fb ]; then qemu-img convert -f qcow2 -O raw "$1" "$2"; ` +
+		`else cp --sparse=always -- "$1" "$2"; fi`
+	// detachScript lets go of the loop devices a killed bootc leaves on a file.
+	detachScript = `for dev in $(losetup --noheadings --output NAME --associated "$1"); do losetup --detach "$dev"; done`
+	// dataScript makes an empty data disk, once. The note says the VM had
+	// one: should the file go, its storage is most likely not mounted, and
+	// the guest would take an empty disk for its own.
+	dataScript = `if [ ! -e "$1" ]; then if [ -e "$2" ]; then echo "$1 is gone: mount what holds it, or remove $2 for a new, empty one" >&2; exit 1; fi; ` +
+		`rm -f "$1.new"; truncate --size="$3" "$1.new"; chmod 0600 "$1.new"; sync "$1.new"; mv --no-clobber --no-target-directory "$1.new" "$1"; fi; : >"$2"`
+	// mountedScript fails while a mount the unit wants is not there, so that
+	// the guest does not start on the empty directory under it and is tried
+	// again. It waits a little first. systemctl quotes the names.
+	mountedScript = `i=0; while :; do late=; all=$(systemctl show --property=Wants --value -- "$1"); ` +
+		`for m in $(printf "%s\n" "$all" | sed 's/"//g; s/\\\\/\\/g'); do case $m in *.mount) ` +
+		`[ "$(systemctl show --property=LoadState --value -- "$m")" != loaded ] || systemctl --quiet is-active -- "$m" || late="$late $m" ;; esac; done; ` +
+		`[ -n "$late" ] || exit 0; [ $i -lt 20 ] || break; i=$((i+1)); sleep 0.5; done; printf "not mounted:%s\n" "$late" >&2; exit 1`
+)
 
 // prepareContainer adds the service that unpacks a container's image at root,
 // with podman and tar, and returns its name.
@@ -99,62 +110,137 @@ func (x *exporter) prepareContainer(r resource.Resource, root string) string {
 	// dot hides it from machinectl.
 	work := filepath.Join(MachinesDir, ".prepare-"+ct.Machine)
 	made, archive := filepath.Join(work, "rootfs"), filepath.Join(work, "image.tar")
-	temporary := "spawnah-prepare-" + ct.Machine
-	removeContainer := execLine("/usr/bin/podman", "rm", "--force", "--volumes", "--ignore", "--", temporary)
-	removeWork := execLine("/usr/bin/rm", "-rf", "--", work)
+	podman := strings.TrimSuffix(name, ".service")
 
-	var b strings.Builder
-	run := func(args ...string) { fmt.Fprintf(&b, "ExecStart=%s\n", execLine(args...)) }
-	reads := []string{root}
-	pulls := !image.IsLocal(ct.Image)
-	pull := []string{"/usr/bin/podman", "pull", "--quiet", "--policy=newer"}
-	if pulls && x.opts.AuthFile != "" {
-		auth := x.authFile()
-		reads = append(reads, auth)
-		if resource.Encrypted(auth) {
-			fmt.Fprintf(&b, "RuntimeDirectory=%[1]s\nRuntimeDirectoryMode=0700\n", strings.TrimSuffix(name, ".service"))
-			plain := filepath.Join("/run", strings.TrimSuffix(name, ".service"), "auth.json")
-			fmt.Fprintf(&b, "ExecStartPre=%s\n", execLine("/usr/bin/systemd-creds", "decrypt", "--no-ask-password", "--name=", auth, plain))
-			auth = plain
-		}
-		pull = append(pull, "--authfile="+auth)
-	}
-	fmt.Fprintf(&b, "# What an interrupted run left.\nExecStartPre=%s\nExecStartPre=%s\n", removeContainer, removeWork)
-	if pulls {
-		run(append(pull, "--", ct.Image)...)
-	}
-	run("/usr/bin/mkdir", "-p", "-m", "0700", MachinesDir)
-	run("/usr/bin/mkdir", "-m", "0700", work)
+	p := preparation{name: name, makes: root, reads: []string{root}}
+	p.clean("/usr/bin/podman", "rm", "--force", "--volumes", "--ignore", "--", podman)
+	p.clean("/usr/bin/rm", "-rf", "--", work)
+	x.pull(r, &p, ct.Image)
+	p.run("/usr/bin/mkdir", "-p", "-m", "0700", MachinesDir, work)
 	// The container's /: every user in it must be able to look in it.
-	run("/usr/bin/mkdir", "-m", "0755", made)
+	p.run("/usr/bin/mkdir", "-m", "0755", made)
 	// Never started: podman refuses an image with no program without one.
-	run("/usr/bin/podman", "create", "--quiet", "--pull=never", "--name", temporary, "--image-volume=ignore",
+	p.run("/usr/bin/podman", "create", "--quiet", "--pull=never", "--name", podman, "--image-volume=ignore",
 		"--entrypoint=/never-run", "--", ct.Image)
-	run("/usr/bin/podman", "export", "--output", archive, "--", temporary)
-	run("/usr/bin/tar", "--extract", "--file", archive, "--directory", made,
+	p.run("/usr/bin/podman", "export", "--output", archive, "--", podman)
+	p.run("/usr/bin/tar", "--extract", "--file", archive, "--directory", made,
 		"--numeric-owner", "--same-permissions", "--same-owner", "--xattrs", "--xattrs-include=*")
 	// On disk before it is in place.
-	run("/usr/bin/sync", "--file-system", made)
-	run("/usr/bin/mv", "--no-clobber", "--no-target-directory", "--", made, root)
-	fmt.Fprintf(&b, "ExecStopPost=-%s\nExecStopPost=-%s\n", removeContainer, removeWork)
+	p.run("/usr/bin/sync", "--file-system", made)
+	p.run("/usr/bin/mv", "--no-clobber", "--no-target-directory", "--", made, root)
 
-	x.add(filepath.Join(UnitDir, name), x.prepareUnit(r, "Root of container "+ct.Machine, []string{"!" + root}, reads, pulls, b.String()))
-	x.warn(r, "image", "the first start unpacks it with podman and tar, which must be on the host")
+	x.prepareUnit(r, "Root of container "+ct.Machine, p)
+	x.warn(r, "image", "the host needs podman and tar, to unpack it at the first start")
 	return name
 }
 
-func (x *exporter) prepareUnit(r resource.Resource, description string, conditions, reads []string, pulls bool, service string) string {
+// preparation is what a service that makes something once does.
+type preparation struct {
+	// makes is the path it makes, and runs for only if it is not there, or
+	// note is not.
+	name, makes, note string
+	// reads are the paths whose mounts it waits for.
+	reads []string
+	// cleanup are the commands that remove what a run left, before a run and
+	// after it.
+	cleanup [][]string
+	// service are its settings, and pre and commands its commands.
+	service       string
+	pre, commands []string
+}
+
+func (p *preparation) run(args ...string) { p.commands = append(p.commands, execLine(args...)) }
+
+func (p *preparation) clean(args ...string) { p.cleanup = append(p.cleanup, args) }
+
+// finish puts a disk in place, size bytes at least, once it is all on the
+// host's own disk.
+func (p *preparation) finish(made string, size uint64) {
+	if size > 0 {
+		p.run("/usr/bin/truncate", fmt.Sprintf("--size=>%d", size), made)
+	}
+	p.run("/usr/bin/chmod", "0600", made)
+	p.run("/usr/bin/sync", made)
+	p.run("/usr/bin/mv", "--no-clobber", "--no-target-directory", "--", made, p.makes)
+}
+
+// pull has p pull an image, unless it is one built on the host.
+func (x *exporter) pull(r resource.Resource, p *preparation, ref string) {
+	if image.IsLocal(ref) {
+		x.warn(r, "image", "%s is not pulled: the host's root must have it in podman", ref)
+		return
+	}
+	auth := x.opts.AuthFile
+	if auth != "" {
+		auth = x.authFile()
+		x.authUsed = true
+		x.onHost(auth)
+		p.reads = append(p.reads, auth)
+		if resource.Encrypted(auth) {
+			dir := strings.TrimSuffix(p.name, ".service")
+			p.service += fmt.Sprintf("RuntimeDirectory=%s\nRuntimeDirectoryMode=0700\n", dir)
+			plain := filepath.Join("/run", dir, "auth.json")
+			p.pre = append(p.pre, execLine("/usr/bin/systemd-creds", "decrypt", "--no-ask-password", "--name=", auth, plain))
+			auth = plain
+		}
+	}
+	// Here and not as a dependency, which every later start of the guest
+	// would wait for too.
+	p.pre = append(p.pre, "-"+execLine("/usr/bin/systemctl", "start", "network-online.target"))
+	p.run(append([]string{"/usr/bin/podman"}, image.PullArgs(ref, auth, false)...)...)
+}
+
+func (x *exporter) prepareUnit(r resource.Resource, description string, p preparation) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s# It makes what is not there, and never changes what is.\n[Unit]\nDescription=%s\n", header(r), description)
-	for _, c := range conditions {
-		fmt.Fprintf(&b, "ConditionPathExists=%s\n", c)
+	if p.note == "" {
+		fmt.Fprintf(&b, "ConditionPathExists=!%s\n", p.makes)
+	} else {
+		fmt.Fprintf(&b, "ConditionPathExists=|!%s\nConditionPathExists=|!%s\n", p.makes, p.note)
 	}
-	if pulls {
-		b.WriteString("Wants=network-online.target\nAfter=network-online.target\n")
+	wants, mounted := x.mountsFor(r, p.reads...)
+	// Tried again for as long as it fails, while the guest waits: direct has
+	// systemd not fail the guest's start too. The stop timeout is for the
+	// clean-up, which can be slow.
+	fmt.Fprintf(&b, "%sStartLimitIntervalSec=0\n\n[Service]\nType=oneshot\nTimeoutStartSec=infinity\n"+
+		"TimeoutStopSec=10min\nRestart=on-failure\nRestartMode=direct\nRestartSec=30\nRestartSteps=5\nRestartMaxDelaySec=300\n%s%s", wants, p.service, mounted)
+	if len(p.cleanup) > 0 {
+		b.WriteString("# What an interrupted run left.\n")
 	}
-	b.WriteString(x.mountsFor(r, reads...))
-	fmt.Fprintf(&b, "\n[Service]\nType=oneshot\nTimeoutStartSec=infinity\n%s", service)
-	return b.String()
+	for _, c := range p.cleanup {
+		fmt.Fprintf(&b, "ExecStartPre=%s\n", execLine(c...))
+	}
+	for _, c := range p.pre {
+		fmt.Fprintf(&b, "ExecStartPre=%s\n", c)
+	}
+	for _, c := range p.commands {
+		fmt.Fprintf(&b, "ExecStart=%s\n", c)
+	}
+	for _, c := range p.cleanup {
+		fmt.Fprintf(&b, "ExecStopPost=-%s\n", execLine(c...))
+	}
+	x.add(filepath.Join(UnitDir, p.name), b.String())
+}
+
+// onHost notes files that the host must have.
+func (x *exporter) onHost(paths ...string) {
+	for _, p := range paths {
+		if p != "" && !slices.Contains(x.needs, p) {
+			x.needs = append(x.needs, p)
+		}
+	}
+}
+
+// warnHost warns of the files noted for a guest, and of what else of it
+// depends on the host.
+func (x *exporter) warnHost(r resource.Resource) {
+	if len(x.needs) > 0 {
+		x.warn(r, "files", "the host must have %s", list(x.needs))
+	}
+	x.needs = nil
+	for _, n := range x.opts.Notes[r.ID()] {
+		x.warn(r, "host", "%s", n)
+	}
 }
 
 // authFile is the login file's path, which config takes as it is.
@@ -166,12 +252,28 @@ func (x *exporter) authFile() string {
 	return p
 }
 
-// mountsFor is the RequiresMountsFor= lines for the host paths a unit reads,
-// the empty ones left out. systemd splits each at spaces and unquotes it,
-// keeping a backslash as written, then expands "%".
-func (x *exporter) mountsFor(r resource.Resource, paths ...string) string {
-	var lines []string
+// varLinks are the directories that are links into /var on an image-based
+// host. Where they lead cannot be looked up here, so both are waited for.
+var varLinks = [][2]string{{"/srv", "/var/srv"}, {"/mnt", "/var/mnt"}, {"/home", "/var/home"}, {"/opt", "/var/opt"}, {"/root", "/var/roothome"}}
+
+// mountsFor is the WantsMountsFor= lines for the host paths a unit reads, the
+// empty ones left out, and the command that checks the mounts are there.
+// Wanted and not required: a mount that fails, or an automount left idle,
+// would stop the guest for good.
+//
+// systemd splits each line at spaces and unquotes it, keeping a backslash as
+// written, then expands "%".
+func (x *exporter) mountsFor(r resource.Resource, paths ...string) (wants, check string) {
+	var all, lines []string
 	for _, p := range paths {
+		all = append(all, p)
+		for _, l := range varLinks {
+			if rest, ok := strings.CutPrefix(p, l[0]); ok && (rest == "" || rest[0] == '/') {
+				all = append(all, l[1]+rest)
+			}
+		}
+	}
+	for _, p := range all {
 		if p == "" {
 			continue
 		}
@@ -182,16 +284,16 @@ func (x *exporter) mountsFor(r resource.Resource, paths ...string) string {
 		}
 		switch {
 		case strings.Contains(p, `"`) && strings.Contains(p, "'"):
-			x.warn(r, "paths", "no RequiresMountsFor= on %s: a unit cannot hold both kinds of quote in it", p)
+			x.warn(r, "paths", "no WantsMountsFor= on %s: a unit cannot hold both kinds of quote in it", p)
 			continue
 		case strings.Contains(p, `"`):
 			word = "'" + word + "'"
 		case strings.ContainsAny(p, " '\\"):
 			word = `"` + word + `"`
 		}
-		if line := "RequiresMountsFor=" + word + "\n"; !slices.Contains(lines, line) {
+		if line := "WantsMountsFor=" + word + "\n"; !slices.Contains(lines, line) {
 			lines = append(lines, line)
 		}
 	}
-	return strings.Join(lines, "")
+	return strings.Join(lines, ""), "# The mounts above, which may come late.\nExecStartPre=" + execLine("/bin/sh", "-ec", mountedScript, "sh", unitName) + "\n"
 }
