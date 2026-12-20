@@ -54,11 +54,13 @@ would be. Anything else, such as a `Service`, is warned of and left out.
 | An `emptyDir` two containers share | A bind of `/var/lib/spawnah-volumes/PROJECT/POD-VOLUME` for both. Where that is a claim's directory too, the second ends in a hash, with a warning |
 | An `emptyDir` one container has | Nothing: it writes into its own layer |
 
-`$(NAME)` in `command`, `args` or an `env` value is replaced with the value
-of the container's env variable `NAME`, and `$$` with `$`, as podman kube
-play and Kubernetes do. A value has only the variables before it. One that
-convert does not know, such as a Secret's, is left as it is written, with a
-warning.
+`$(NAME)` in `command` or `args` is replaced with the value of the
+container's env variable `NAME`, as written, and `$$` with `$`, as podman
+kube play does. A variable convert does not know, such as a Secret's, is
+left as it is written, with a warning. An `env` value is left as it is,
+as podman leaves it, with a warning where it has a `$(NAME)`: Kubernetes
+would put the value of the variable before it there. The output of `podman
+kube generate` is expanded already, so nothing in it is expanded again.
 
 The YAML's literal values go into the spec as they are. `podman kube
 generate` writes every value a container has as one, those of its secrets

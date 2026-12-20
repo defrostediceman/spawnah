@@ -132,11 +132,17 @@ func TestContainer(t *testing.T) {
 			warn: []string{"env DB_PASS: looks like", "env SIGNING_KEY: looks like", "env KEY: looks like", "env BASIC_AUTH: looks like", "env AWS_CREDENTIALS: looks like", "env SENTRY_DSN: looks like", "env DB_CONN: looks like"},
 			none: []string{"env KEYBOARD: looks like", "written by podman kube generate"}},
 		{name: "$(VAR) in command and args", in: podYAML("command: [/bin/$(SHELL_NAME)]\nargs: [-c, \"echo $(GREETING) $$(GREETING) $$$$ $(NOPE) $(PW) $HOME $(\"]\nenv:\n- {name: SHELL_NAME, value: sh}\n- {name: GREETING, value: \"hi $(SHELL_NAME)\"}\n- name: PW\n  valueFrom:\n    secretKeyRef: {name: s, key: pw}"),
-			want: config.Container{Entrypoint: []string{"/bin/sh"}, Command: []string{"-c", "echo hi sh $(GREETING) $$ $(NOPE) $(PW) $HOME $("}, Env: map[string]string{"SHELL_NAME": "sh", "GREETING": "hi sh"}},
-			warn: []string{"args: $(NOPE) is left as it is written, as Kubernetes and podman leave it", "args: $(PW) is left as it is written, as it is the value of Secret s"},
-			none: []string{"$(GREETING) is left", "$(SHELL_NAME) is left"}},
-		{name: "$(VAR) of a later variable", in: podYAML("env:\n- {name: A, value: \"x$(B)\"}\n- {name: B, value: y}"),
-			want: config.Container{Env: map[string]string{"A": "x$(B)", "B": "y"}}, warn: []string{"env A: $(B) is left as it is written"}},
+			want: config.Container{Entrypoint: []string{"/bin/sh"}, Command: []string{"-c", "echo hi $(SHELL_NAME) $(GREETING) $$ $(NOPE) $(PW) $HOME $("}, Env: map[string]string{"SHELL_NAME": "sh", "GREETING": "hi $(SHELL_NAME)"}},
+			warn: []string{"args: $(NOPE) is left as it is written, as podman leaves it", "args: $(PW) is left as it is written, as it is the value of Secret s",
+				"env GREETING: $(SHELL_NAME) is left as it is written, as podman kube play leaves it; Kubernetes would"},
+			none: []string{"args: $(GREETING) is left", "args: $(SHELL_NAME) is left"}},
+		{name: "$(VAR) of an envFrom secret", in: podYAML("args: [\"$(APP_TOKEN)\", \"$(OTHER)\"]\nenvFrom:\n- secretRef: {name: s}\n  prefix: APP_",
+			"---\nkind: Secret\napiVersion: v1\nmetadata:\n  name: s\nstringData:\n  TOKEN: x\n"),
+			want: config.Container{Command: []string{"$(APP_TOKEN)", "$(OTHER)"}},
+			warn: []string{"args: $(APP_TOKEN) is left as it is written, as it is the value of Secret s", "args: $(OTHER) is left as it is written, as podman leaves it"}},
+		{name: "$(VAR) of an envFrom secret not in the input", in: podYAML("args: [\"$(TOKEN)\"]\nenvFrom:\n- secretRef: {name: s}"),
+			want: config.Container{Command: []string{"$(TOKEN)"}},
+			warn: []string{"args: $(TOKEN) is left as it is written: the container has no such env variable, unless it is one of Secret s's"}},
 		{name: "configMapKeyRef", in: podYAML("env:\n- name: LEVEL\n  valueFrom:\n    configMapKeyRef:\n      name: cfg\n      key: level",
 			"---\nkind: ConfigMap\napiVersion: v1\nmetadata:\n  name: cfg\ndata:\n  level: info\n"),
 			want: config.Container{Env: map[string]string{"LEVEL": "info"}}},
@@ -677,5 +683,19 @@ func TestList(t *testing.T) {
 	}
 	if _, err := Convert([]byte("kind: List\nitems:\n- kind: Pod\n  spec:\n    containers: yes\n"), Options{}); err == nil || !strings.Contains(err.Error(), "document 1, item 1:") {
 		t.Errorf("%v", err)
+	}
+}
+
+// podman kube generate writes a command as podman expanded it, and an env
+// value as it is: neither is expanded again.
+func TestGeneratedNotExpanded(t *testing.T) {
+	in := "# Created with podman-6.1.3\n" + podYAML("args: [\"echo $(A) $$ x\"]\nenv:\n- {name: A, value: \"$(B)-b\"}\n- {name: B, value: y}")
+	c, warnings := convert(t, in, Options{})
+	ct := c.Containers["p-c"]
+	if !slices.Equal(ct.Command, []string{"echo $(A) $$ x"}) || ct.Env["A"] != "$(B)-b" {
+		t.Errorf("%+v", ct)
+	}
+	if hasWarning(warnings, "is left as it is written") {
+		t.Errorf("warnings:\n%s", strings.Join(warnings, "\n"))
 	}
 }
