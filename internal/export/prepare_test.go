@@ -388,9 +388,13 @@ func TestMountedScript(t *testing.T) {
 	h.program(t, "sleep", "exit 0")
 	// Names as systemctl prints them: quoted if they hold a backslash.
 	h.program(t, "systemctl", `case "$*" in
-*--property=Wants*) [ "$5" = guest.service ]; printf '%s\n' 'prep.service -.mount "srv-a\\x2db.mount" gone.mount' ;;
+*--property=Wants*) [ "$5" = guest.service ]; printf '%s\n' 'prep.service -.mount "srv-a\\x2db.mount" gone.mount var-lib-machines.mount' ;;
 *LoadState*gone.mount) echo not-found ;;
 *LoadState*) echo loaded ;;
+*ConditionResult*) echo no ;;
+*ConditionTimestampMonotonic*var-lib-machines.mount) [ -e `+h.dir+`/looked ] && echo 1234 || echo 0 ;;
+*ConditionTimestampMonotonic*) echo 0 ;;
+*is-active*var-lib-machines.mount) exit 3 ;;
 *is-active*'srv-a\x2db.mount') [ -e `+h.dir+`/mounted ] ;;
 *is-active*) ;;
 esac`)
@@ -400,6 +404,10 @@ esac`)
 		t.Error("a mount that is not there was let pass")
 	}
 	write(t, filepath.Join(h.dir, "mounted"), "")
+	if err := h.run(t, check, 0); err == nil {
+		t.Error("a mount that systemd has not tried was let pass")
+	}
+	write(t, filepath.Join(h.dir, "looked"), "")
 	if err := h.run(t, check, 0); err != nil {
 		t.Error(err)
 	}
