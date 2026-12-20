@@ -148,7 +148,30 @@ spawnah update
 spawnah update --tag v0.1.0
 ```
 
-For a build from source instead:
+### Container image
+
+To turn a spec into systemd files with `export`, or to check one with `config`,
+on a machine without spawnah, each release also has an image for x86-64 and
+arm64 that holds only the binary:
+
+```bash
+podman run --rm -v "$PWD":/work:Z ghcr.io/defrostediceman/spawnah export -f lab.toml
+```
+
+It reads and writes under `/work`, where the spec's directory is mounted. Give
+the host's files in the spec by their full paths: a relative one is taken from
+`/work`. The commands that run guests, such as `up`, need spawnah installed on
+the host. `latest` is the latest release, and `v0.16.0` and later tags are
+releases, signed with Cosign:
+
+```bash
+v=0.16.0  # the release's version
+cosign verify "ghcr.io/defrostediceman/spawnah:v$v" \
+    --certificate-identity "https://github.com/defrostediceman/spawnah/.github/workflows/release.yaml@refs/tags/v$v" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+### From source
 
 ```bash
 just install                        # build in the pinned Go image, install to /usr/local/bin
