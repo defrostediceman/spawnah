@@ -575,12 +575,12 @@ var reasons = map[string]string{
 }
 
 // extra warns of each field convert does not read: none has an equivalent.
-// An empty one, or one false where spawnah does what false asks anyway, says
-// nothing, and is left out silently.
+// An empty one, or one with a value a spawnah container has anyway, such as
+// false for tty, says nothing, and is left out silently.
 func (c *converter) extra(who, prefix string, rest map[string]any) {
 	for _, k := range sortedKeys(rest) {
 		v := rest[k]
-		if b, ok := v.(bool); ok && !b && metWhenFalse[k] || empty(v) {
+		if d, ok := metDefaults[k]; ok && d == v || empty(v) {
 			continue
 		}
 		at := prefix + k
@@ -595,17 +595,22 @@ func (c *converter) extra(who, prefix string, rest map[string]any) {
 	}
 }
 
-// metWhenFalse are the fields whose false a spawnah container is anyway.
-var metWhenFalse = map[string]bool{
-	"stdin": true, "stdinOnce": true, "tty": true,
-	"hostPID": true, "hostIPC": true, "shareProcessNamespace": true,
+// metDefaults are the values of fields that a spawnah container has anyway:
+// Kubernetes' defaults, which say nothing.
+var metDefaults = map[string]any{
+	"stdin": false, "stdinOnce": false, "tty": false,
+	"hostPID": false, "hostIPC": false, "shareProcessNamespace": false,
 	// A container's users are always its own, mapped onto the host's.
-	"hostUsers": true,
+	"hostUsers": false,
 	// It can write over the image, into a layer of its own.
-	"readOnlyRootFilesystem": true,
-	"runAsNonRoot":           true,
+	"readOnlyRootFilesystem": false,
+	"runAsNonRoot":           false,
 	// It has no service account and no services' variables.
-	"automountServiceAccountToken": true, "enableServiceLinks": true,
+	"automountServiceAccountToken": false, "enableServiceLinks": false,
+	// Its hostname is its machine's name, not a domain's.
+	"setHostnameAsFQDN": false,
+	// Its /proc is masked as a container's is.
+	"procMount": "Default",
 }
 
 func empty(v any) bool {
