@@ -59,6 +59,14 @@ func waitPrompt(t *testing.T, socket string) {
 	t.Fatal("no prompt")
 }
 
+// runNext is runOn once the last command's shell prompts again, which on a busy
+// machine can take longer than RunOnConsole waits.
+func runNext(t *testing.T, socket, command string) (int, string, error) {
+	t.Helper()
+	waitPrompt(t, socket)
+	return runOn(t, socket, command)
+}
+
 func runOn(t *testing.T, socket, command string) (int, string, error) {
 	t.Helper()
 	var out bytes.Buffer
@@ -81,20 +89,20 @@ func TestRunOnConsole(t *testing.T) {
 			}
 			// Once more, at the prompt it left, with more than a read's
 			// worth, which the markers may fall anywhere in.
-			code, out, err = runOn(t, socket, "seq 1 20000")
+			code, out, err = runNext(t, socket, "seq 1 20000")
 			if err != nil || code != 0 || len(out) != 108894 || !strings.HasSuffix(out, "\n19999\n20000\n") {
 				t.Errorf("code %d, err %v, %d bytes, ends %q", code, err, len(out), out[max(0, len(out)-20):])
 			}
 			// Keys the terminal and the shell act on reach the command as
 			// they are: ^U, ^C, a tab, ^V, an escape, a newline.
 			arg := "a\x15b\x03c\td\x16e\x1b#f\ng'h"
-			code, out, err = runOn(t, socket, "printf '%s' '"+strings.ReplaceAll(arg, "'", `'\''`)+"' | od -An -c | tr -s ' '")
+			code, out, err = runNext(t, socket, "printf '%s' '"+strings.ReplaceAll(arg, "'", `'\''`)+"' | od -An -c | tr -s ' '")
 			want, _ := exec.Command("sh", "-c", `printf '%s' "$1" | od -An -c | tr -s ' '`, "sh", arg).Output()
 			if err != nil || code != 0 || out != string(want) {
 				t.Errorf("keys: code %d, err %v, out %q, want %q", code, err, out, want)
 			}
 			// A pager is not started, and nothing reads the console.
-			code, out, err = runOn(t, socket, `echo "pager=$PAGER term=$TERM"; [ -t 0 ] || [ -t 1 ] || echo no-terminal`)
+			code, out, err = runNext(t, socket, `echo "pager=$PAGER term=$TERM"; [ -t 0 ] || [ -t 1 ] || echo no-terminal`)
 			if err != nil || code != 0 || out != "pager=cat term=dumb\nno-terminal\n" {
 				t.Errorf("pager: code %d, err %v, out %q", code, err, out)
 			}
@@ -102,15 +110,28 @@ func TestRunOnConsole(t *testing.T) {
 	}
 }
 
-// cancelOnce cancels when the command has printed want, or after 5s.
-func cancelOnce(out *syncBuffer, want string, cancel context.CancelFunc) {
-	for range 250 {
-		if strings.Contains(out.String(), want) {
-			break
+// cancelOnce cancels when the command has printed want, or after 5s, which
+// fails the test. The test calls what it returns once the command has ended.
+func cancelOnce(t *testing.T, out *syncBuffer, want string, cancel context.CancelFunc) (wait func()) {
+	t.Helper()
+	seen := make(chan bool, 1)
+	go func() {
+		defer cancel()
+		for range 250 {
+			if strings.Contains(out.String(), want) {
+				seen <- true
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
 		}
-		time.Sleep(20 * time.Millisecond)
+		seen <- false
+	}()
+	return func() {
+		t.Helper()
+		if !<-seen {
+			t.Errorf("never saw %q before the interrupt", want)
+		}
 	}
-	cancel()
 }
 
 // Interrupted, it is on the console too, which is left at its prompt.
@@ -119,12 +140,15 @@ func TestRunOnConsoleInterrupted(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	start := time.Now()
 	var out syncBuffer
-	go cancelOnce(&out, "started", cancel)
-	code, err := RunOnConsole(ctx, socket, "echo started; sleep 30; echo not-here", &out, 5*time.Second)
-	if err != nil || code != 130 || strings.TrimSuffix(out.String(), "^C") != "started\n" || time.Since(start) > 8*time.Second {
+	// the last of the output is held back, as it could be the end's marker
+	pad := strings.Repeat("-", 80)
+	wait := cancelOnce(t, &out, "started", cancel)
+	code, err := RunOnConsole(ctx, socket, "echo started; echo "+pad+"; sleep 30; echo not-here", &out, 5*time.Second)
+	wait()
+	if err != nil || code != 130 || strings.TrimSuffix(out.String(), "^C") != "started\n"+pad+"\n" || time.Since(start) > 8*time.Second {
 		t.Errorf("code %d, err %v, out %q, took %s", code, err, out.String(), time.Since(start))
 	}
-	if code, out, err := runOn(t, socket, "echo again"); err != nil || code != 0 || out != "again\n" {
+	if code, out, err := runNext(t, socket, "echo again"); err != nil || code != 0 || out != "again\n" {
 		t.Errorf("after: code %d, err %v, out %q", code, err, out)
 	}
 }
@@ -146,8 +170,9 @@ func TestRunOnConsoleInterruptIgnored(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	start := time.Now()
 	var out syncBuffer
-	go cancelOnce(&out, "x", cancel)
+	wait := cancelOnce(t, &out, "x", cancel)
 	code, err := RunOnConsole(ctx, socket, "trap '' INT PIPE; while :; do echo x 2>/dev/null; sleep 0.01; done", &out, 5*time.Second)
+	wait()
 	if err != nil || code != 130 || time.Since(start) > 10*time.Second {
 		t.Errorf("code %d, err %v, took %s", code, err, time.Since(start))
 	}
