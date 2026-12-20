@@ -37,7 +37,9 @@ would be. Anything else, such as a `Service`, is warned of and left out.
 
 | Kubernetes | Spec |
 |---|---|
-| A container of pod `POD` | `[container.POD-CONTAINER]`, as podman kube play names it, or `[container.CONTAINER]` where it starts with `POD-` already, as `podman kube generate` names them. A name spawnah does not take is made into one, and a long one is shortened and ends in a hash, the same each time |
+| A container of the pod the project is named after | `[container.CONTAINER]`, so its machine and unit are `PROJECT-CONTAINER`. `podman kube generate` writes a container `podman kube play` made as `POD-CONTAINER`: the `POD-` is taken off |
+| A container of another pod, or any with `--project` | `[container.POD-CONTAINER]`, as podman kube play names it, never with `POD-` twice |
+| A name spawnah does not take | Made into one. A long one is shortened and ends in a hash, and one that another has ends in another hash, the same each time |
 | The pod's name | `project`, with only a-z and 0-9, unless `--project` names one |
 | `image` | `image`. A short name, such as `nginx`, is warned of: write it in full |
 | `command` | `entrypoint`. Both drop the image's command |
@@ -86,7 +88,7 @@ podman image inspect --format '{{json .Config.Entrypoint}} {{json .Config.Env}}'
 ```
 
 ```toml
-[container.webdb-db]
+[container.db]
 entrypoint = ["docker-entrypoint.sh"]
 command    = ["postgres"]
 env        = { PGDATA = "/var/lib/postgresql/data", PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" }

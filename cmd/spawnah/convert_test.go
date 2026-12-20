@@ -49,7 +49,11 @@ func TestConvert(t *testing.T) {
 		if len(args) == 4 {
 			want = "lab"
 		}
-		if c.Project != want || c.Containers["web-nginx"].Image != "docker.io/library/nginx:1" {
+		ct := "nginx"
+		if want == "lab" {
+			ct = "web-nginx"
+		}
+		if c.Project != want || c.Containers[ct].Image != "docker.io/library/nginx:1" {
 			t.Errorf("%v:\n%s", args, stdout.String())
 		}
 		if !strings.Contains(stderr.String(), "warning: pod web, container nginx: hostPort 80: not converted") {

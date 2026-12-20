@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/defrostediceman/spawnah/internal/config"
+	"github.com/defrostediceman/spawnah/internal/resource"
 )
 
 var update = flag.Bool("update", false, "write the golden files under testdata again")
@@ -228,9 +229,9 @@ func TestContainer(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, warnings := convert(t, tc.in, Options{})
-			got, ok := c.Containers["p-c"]
+			got, ok := c.Containers["c"]
 			if !ok {
-				t.Fatalf("no container p-c: %v", c.Containers)
+				t.Fatalf("no container c: %v", c.Containers)
 			}
 			if tc.want.Image == "" {
 				tc.want.Image = "docker.io/library/busybox:1"
@@ -312,7 +313,7 @@ metadata:
 func TestVolumes(t *testing.T) {
 	c, warnings := convert(t, volumesPod, Options{})
 	want := map[string][]string{
-		"app-web": {
+		"web": {
 			"/srv/www:/usr/share/nginx/html:ro",
 			VolumeDir + "/app/app-shared:/cache",
 			VolumeDir + "/app/app-data:/data",
@@ -320,7 +321,7 @@ func TestVolumes(t *testing.T) {
 			"/srv/made:/made",
 			VolumeDir + "/app/app-mem:/mem",
 		},
-		"app-worker": {
+		"worker": {
 			VolumeDir + "/app/app-shared:/cache",
 			VolumeDir + "/app/app-data:/data:ro",
 			VolumeDir + "/app/app-mem:/mem",
@@ -371,7 +372,7 @@ func TestBindsSpawnahRefuses(t *testing.T) {
 	in := podYAML("volumeMounts:\n- {name: a, mountPath: /proc/x}\n- {name: b, mountPath: /x}\n- {name: c, mountPath: /x}\n- {name: d, mountPath: /y, subPath: ../up}",
 		"  volumes:\n  - {name: a, hostPath: {path: /a}}\n  - {name: b, hostPath: {path: /b}}\n  - {name: c, hostPath: {path: /c d}}\n  - {name: d, hostPath: {path: /d}}\n")
 	c, warnings := convert(t, in, Options{})
-	if got := c.Containers["p-c"].Binds; !slices.Equal(got, []string{"/b:/x"}) {
+	if got := c.Containers["c"].Binds; !slices.Equal(got, []string{"/b:/x"}) {
 		t.Errorf("binds %q", got)
 	}
 	for _, w := range []string{"volume a at /proc/x: not converted: nspawn sets up", "volume c at /x: not converted: a bind takes full paths, of ASCII with no space or any of \" ' \\ % $ : ,", `volume d at /y: subPath "../up": leads outside`} {
@@ -384,7 +385,7 @@ func TestBindsSpawnahRefuses(t *testing.T) {
 func TestPortsShared(t *testing.T) {
 	in := podYAML("ports:\n- containerPort: 8080", "  - name: d\n    image: docker.io/library/busybox:1\n    ports:\n    - containerPort: 8080\n    - containerPort: 8080\n      protocol: UDP\n")
 	_, warnings := convert(t, in, Options{})
-	if !hasWarning(warnings, "port 8080/TCP: p-c, p-d all listen on it") || hasWarning(warnings, "8080/UDP:") {
+	if !hasWarning(warnings, "port 8080/TCP: c, d all listen on it") || hasWarning(warnings, "8080/UDP:") {
 		t.Errorf("warnings:\n%s", strings.Join(warnings, "\n"))
 	}
 }
@@ -400,7 +401,7 @@ func TestProjectAndNames(t *testing.T) {
 		t.Fatalf("containers %v", c.Containers)
 	}
 	for name, ct := range c.Containers {
-		if !config.ValidName(name) || !strings.HasPrefix(name, "my-app-2-a-contai") {
+		if !config.ValidName(name) || !strings.HasPrefix(name, "a-container-with-") {
 			t.Errorf("name %q", name)
 		}
 		if !reflect.DeepEqual(ct.Labels, map[string]string{"app": "web"}) {
@@ -409,7 +410,7 @@ func TestProjectAndNames(t *testing.T) {
 	}
 	for _, w := range []string{
 		"the project is myapp2",
-		"container a-container-with-a-long-name: is container.my-app-2-a-contai",
+		"container a-container-with-a-long-name: is container.a-container-with-",
 		"label app.kubernetes.io/name=web: not converted",
 		"annotation io.podman.annotations.autoremove/c: not converted",
 		"metadata.namespace: not converted",
@@ -438,27 +439,82 @@ func TestProjectAndNames(t *testing.T) {
 	}
 }
 
-func TestContainerNames(t *testing.T) {
-	for _, tc := range []struct{ pod, ct, want string }{
-		{"web", "nginx", "web-nginx"},
-		{"Web_Pod", "Nginx.Main", "web-pod-nginx-main"},
-		{"9lives", "cat", "c-9lives-cat"},
-		{"pod", "-x-", "pod-x"},
-		{"webdb", "webdb-db", "webdb-db"},
-		{"WebDB", "webdb-db", "webdb-db"},
-		{"webdb", "webdbx", "webdb-webdbx"},
-		{"webdb", "webdb-", "webdb"},
+func TestCleanName(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"web-nginx", "web-nginx"},
+		{"Web_Pod-Nginx.Main", "web-pod-nginx-main"},
+		{"9lives-cat", "c-9lives-cat"},
+		{"pod--x-", "pod-x"},
+		{"", "c"},
+		{"-", "c"},
+		{"0", "c-0"},
 	} {
-		if got := containerName(tc.pod, tc.ct); got != tc.want {
-			t.Errorf("%s/%s: %q, want %q", tc.pod, tc.ct, got, tc.want)
+		if got := cleanName(tc.in); got != tc.want || !config.ValidName(got) {
+			t.Errorf("%q: %q, want %q", tc.in, got, tc.want)
 		}
 	}
-	long := containerName("a-rather-long-pod-name", "and-a-long-container")
-	if len(long) > 24 || !config.ValidName(long) || long != containerName("a-rather-long-pod-name", "and-a-long-container") {
+	long := cleanName("a-rather-long-pod-name-and-a-long-container")
+	if len(long) > 24 || !config.ValidName(long) || long != cleanName("a-rather-long-pod-name-and-a-long-container") {
 		t.Errorf("%q", long)
 	}
-	if long == containerName("a-rather-long-pod-name", "and-a-long-container2") {
+	if long == cleanName("a-rather-long-pod-name-and-a-long-container2") {
 		t.Error("two long names are one")
+	}
+}
+
+// spawnah's machine and unit names start with the project, so a container of
+// the pod whose name the project has goes by its own name; of another pod, or
+// with another project, by POD-CONTAINER; and never POD-POD-NAME.
+func TestContainerNames(t *testing.T) {
+	two := func(pod, a, b string) string {
+		return "apiVersion: v1\nkind: Pod\nmetadata:\n  name: " + pod + "\nspec:\n  containers:\n" +
+			"  - name: " + a + "\n    image: docker.io/library/busybox:1\n" +
+			"  - name: " + b + "\n    image: docker.io/library/busybox:1\n"
+	}
+	const generated = "# Created with podman-6.1.3\n"
+	for _, tc := range []struct {
+		name, in string
+		opts     Options
+		want     []string
+		machines []string
+	}{
+		{"one pod", two("webdb", "web", "db"), Options{}, []string{"db", "web"}, []string{"webdb-db", "webdb-web"}},
+		{"one generated pod", generated + two("webdb", "webdb-web", "webdb-db"), Options{}, []string{"db", "web"}, []string{"webdb-db", "webdb-web"}},
+		{"one hand-written pod", two("web", "web-server", "db"), Options{}, []string{"db", "web-server"}, []string{"web-db", "web-web-server"}},
+		{"a prefix that is all", generated + two("webdb", "webdb-", "db"), Options{}, []string{"db", "webdb"}, nil},
+		{"stripped onto another", generated + two("webdb", "webdb-db", "db"), Options{}, nil, nil},
+		{"another project", two("webdb", "web", "webdb-db"), Options{Project: "lab"}, []string{"webdb-db", "webdb-web"}, []string{"lab-webdb-db", "lab-webdb-web"}},
+		{"several pods", generated + two("a", "a-web", "a-db") + "---\n" + two("b", "web", "b-db"), Options{}, []string{"b-db", "b-web", "db", "web"},
+			[]string{"a-b-db", "a-b-web", "a-db", "a-web"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, warnings := convert(t, tc.in, tc.opts)
+			got := slices.Sorted(maps.Keys(c.Containers))
+			if tc.want != nil && !slices.Equal(got, tc.want) {
+				t.Errorf("%q, want %q\n%s", got, tc.want, strings.Join(warnings, "\n"))
+			}
+			if len(got) != strings.Count(tc.in, "image:") {
+				t.Errorf("%q: not one each", got)
+			}
+			// The names systemd and machined see.
+			var machines []string
+			for _, r := range resource.FromConfig(c) {
+				if r.Kind == resource.KindContainer {
+					machines = append(machines, resource.MachineName(c.Project, r.Name))
+					if u := r.UnitName(); !strings.HasPrefix(u, "spawnah-"+c.Project+"-ct-"+r.Name) {
+						t.Errorf("unit %q", u)
+					}
+				}
+			}
+			slices.Sort(machines)
+			if tc.machines != nil && !slices.Equal(machines, tc.machines) {
+				t.Errorf("machines %q, want %q", machines, tc.machines)
+			}
+			again, _ := convert(t, tc.in, tc.opts)
+			if !slices.Equal(slices.Sorted(maps.Keys(again.Containers)), got) {
+				t.Error("the names changed")
+			}
+		})
 	}
 }
 
@@ -469,7 +525,7 @@ func TestWorkloads(t *testing.T) {
 	}
 	for _, kind := range []string{"Deployment", "DaemonSet", "Job"} {
 		c, warnings := convert(t, tmpl(kind, "  replicas: 3\n  strategy:\n    type: Recreate\n  selector:\n    matchLabels:\n      app: w\n"), Options{})
-		ct, ok := c.Containers["w-c"]
+		ct, ok := c.Containers["c"]
 		if !ok || c.Project != "w" {
 			t.Fatalf("%s: %+v", kind, c)
 		}
@@ -607,27 +663,13 @@ func TestExpand(t *testing.T) {
 	}
 }
 
-// podman kube generate names a pod's containers POD-NAME, which are not
-// named POD-POD-NAME, and stay apart from a container named NAME alone.
-func TestGeneratedNames(t *testing.T) {
-	in := strings.Replace(podYAML(""), "- name: c\n", "- name: p-c\n", 1) +
-		"  - name: c\n    image: docker.io/library/busybox:1\n"
-	c, warnings := convert(t, in, Options{})
-	if _, ok := c.Containers["p-c"]; !ok || len(c.Containers) != 2 {
-		t.Errorf("%v\n%s", slices.Sorted(maps.Keys(c.Containers)), strings.Join(warnings, "\n"))
-	}
-	if hasWarning(warnings, "p-p-c") {
-		t.Errorf("a doubled name:\n%s", strings.Join(warnings, "\n"))
-	}
-}
-
 // A claim X-Y and a shared emptyDir Y of pod X do not share a directory.
 func TestVolumeDirsApart(t *testing.T) {
 	in := podYAML("volumeMounts:\n- {name: y, mountPath: /y}\n- {name: claim, mountPath: /claim}",
 		"  - name: d\n    image: docker.io/library/busybox:1\n    volumeMounts:\n    - {name: y, mountPath: /y}\n"+
 			"  volumes:\n  - {name: y, emptyDir: {}}\n  - {name: claim, persistentVolumeClaim: {claimName: p-y}}\n")
 	c, warnings := convert(t, in, Options{})
-	binds := c.Containers["p-c"].Binds
+	binds := c.Containers["c"].Binds
 	if len(binds) != 2 {
 		t.Fatalf("binds %q", binds)
 	}
@@ -635,8 +677,8 @@ func TestVolumeDirsApart(t *testing.T) {
 	if host(binds[0]) == host(binds[1]) {
 		t.Errorf("one directory for both: %q", binds)
 	}
-	if host(binds[0]) != host(c.Containers["p-d"].Binds[0]) {
-		t.Errorf("the emptyDir's containers do not share it: %q %q", binds, c.Containers["p-d"].Binds)
+	if host(binds[0]) != host(c.Containers["d"].Binds[0]) {
+		t.Errorf("the emptyDir's containers do not share it: %q %q", binds, c.Containers["d"].Binds)
 	}
 	if !hasWarning(warnings, "is already that of emptyDir p/y") {
 		t.Errorf("warnings:\n%s", strings.Join(warnings, "\n"))
@@ -670,11 +712,11 @@ func TestList(t *testing.T) {
 	list = strings.Replace(list, "  apiVersion: v1\n", "- apiVersion: v1\n", 1) +
 		"- apiVersion: v1\n  kind: ConfigMap\n  metadata:\n    name: cfg\n  data:\n    a: x\n"
 	c, _ := convert(t, list, Options{})
-	if c.Containers["p-c"].Env["A"] != "x" {
+	if c.Containers["c"].Env["A"] != "x" {
 		t.Errorf("%+v", c.Containers)
 	}
 	pods := "apiVersion: v1\nkind: PodList\nitems:\n- metadata:\n    name: q\n  spec:\n    containers:\n    - name: c\n      image: docker.io/library/busybox:1\n"
-	if c, _ := convert(t, pods, Options{}); c.Containers["q-c"].Image == "" {
+	if c, _ := convert(t, pods, Options{}); c.Containers["c"].Image == "" {
 		t.Errorf("PodList: %+v", c.Containers)
 	}
 	res, err := Convert([]byte("apiVersion: v1\nkind: List\nitems:\n- apiVersion: v1\n  kind: Service\n  metadata:\n    name: web\n"), Options{})
@@ -691,7 +733,7 @@ func TestList(t *testing.T) {
 func TestGeneratedNotExpanded(t *testing.T) {
 	in := "# Created with podman-6.1.3\n" + podYAML("args: [\"echo $(A) $$ x\"]\nenv:\n- {name: A, value: \"$(B)-b\"}\n- {name: B, value: y}")
 	c, warnings := convert(t, in, Options{})
-	ct := c.Containers["p-c"]
+	ct := c.Containers["c"]
 	if !slices.Equal(ct.Command, []string{"echo $(A) $$ x"}) || ct.Env["A"] != "$(B)-b" {
 		t.Errorf("%+v", ct)
 	}
