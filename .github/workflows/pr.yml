@@ -17,10 +17,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: defrostediceman/actions/checkout@main
+      - uses: defrostediceman/actions/checkout@refactor/justfiles-only
         with:
           fetch-depth: 0
-      - uses: defrostediceman/actions/lint@main
+      - uses: defrostediceman/actions/lint@refactor/justfiles-only
         with:
           from: ${{ github.event.pull_request.base.sha }}
           to: ${{ github.event.pull_request.head.sha }}
@@ -30,9 +30,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: defrostediceman/actions/checkout@main
-      - uses: defrostediceman/actions/setup-just@main
-      - uses: defrostediceman/actions/setup-podman@main
+      - uses: defrostediceman/actions/checkout@refactor/justfiles-only
+      - uses: defrostediceman/actions/setup-just@refactor/justfiles-only
+      - uses: defrostediceman/actions/setup-podman@refactor/justfiles-only
       - run: just ci
       - run: just sysext-merge-test
 
@@ -41,9 +41,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: defrostediceman/actions/checkout@main
-      - uses: defrostediceman/actions/setup-just@main
-      - uses: defrostediceman/actions/setup-podman@main
+      - uses: defrostediceman/actions/checkout@refactor/justfiles-only
+      - uses: defrostediceman/actions/setup-just@refactor/justfiles-only
+      - uses: defrostediceman/actions/setup-podman@refactor/justfiles-only
       - run: just test-e2e
 
   release:
@@ -51,12 +51,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: defrostediceman/actions/checkout@main
-      - uses: defrostediceman/actions/setup-just@main
-      - uses: defrostediceman/actions/setup-podman@main
+      - uses: defrostediceman/actions/checkout@refactor/justfiles-only
+      - uses: defrostediceman/actions/setup-just@refactor/justfiles-only
+      - uses: defrostediceman/actions/setup-podman@refactor/justfiles-only
       - run: just release-assets v0.0.0-dryrun "$RUNNER_TEMP/assets"
       - run: just image-check "$RUNNER_TEMP/assets"
-      - uses: defrostediceman/actions/release-step@main
+      - uses: defrostediceman/actions/release-step@refactor/justfiles-only
         with:
           step: dry-run
           dir: ${{ runner.temp }}/assets
