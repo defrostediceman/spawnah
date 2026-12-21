@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: defrostediceman/actions/checkout@main
-      - uses: defrostediceman/actions/setup-just@main
-      - uses: defrostediceman/actions/setup-podman@main
+      - uses: defrostediceman/actions/checkout@feat/ext-builder
+      - uses: defrostediceman/actions/setup-just@feat/ext-builder
+      - uses: defrostediceman/actions/setup-podman@feat/ext-builder
       - run: just vuln

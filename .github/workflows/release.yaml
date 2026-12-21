@@ -22,7 +22,7 @@ jobs:
       attestations: write
       contents: write
       id-token: write
-    uses: defrostediceman/actions/.github/workflows/release.yaml@main
+    uses: defrostediceman/actions/.github/workflows/release.yaml@feat/ext-builder
     with:
       check: ci test-e2e
       assets: release-assets
@@ -43,9 +43,9 @@ jobs:
       id-token: write
       packages: write
     steps:
-      - uses: defrostediceman/actions/checkout@main
-      - uses: defrostediceman/actions/setup-just@main
-      - uses: defrostediceman/actions/setup-podman@main
+      - uses: defrostediceman/actions/checkout@feat/ext-builder
+      - uses: defrostediceman/actions/setup-just@feat/ext-builder
+      - uses: defrostediceman/actions/setup-podman@feat/ext-builder
       - id: image
         run: just image-publish "$TAG"
         env:
