@@ -4,6 +4,7 @@
 package export
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -87,7 +88,7 @@ func TestPrepareVM(t *testing.T) {
 
 // Every command an exported file runs is one of the host's own.
 func TestRunsNoSpawnah(t *testing.T) {
-	allowed := []string{"/bin/sh", "/usr/bin/chmod", "/usr/bin/env", "/usr/bin/mkdir", "/usr/bin/mv", "/usr/bin/podman", "/usr/bin/rm", "/usr/bin/sync",
+	allowed := []string{"/bin/bash", "/bin/sh", "/usr/bin/chmod", "/usr/bin/env", "/usr/bin/mkdir", "/usr/bin/mv", "/usr/bin/podman", "/usr/bin/rm", "/usr/bin/sync",
 		"/usr/bin/systemctl", "/usr/bin/systemd-creds", "/usr/bin/systemd-nspawn", "/usr/bin/systemd-vmspawn", "/usr/bin/tar", "/usr/bin/timeout", "/usr/bin/truncate"}
 	files := renderWith(t, Options{AuthFile: "/etc/lab/auth.cred"}, `
 [network.lan]
@@ -219,8 +220,9 @@ func (h fakeHost) run(t *testing.T, content string, n int) error {
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Logf("%q: %v: %s", argv, err, out)
+			return fmt.Errorf("%w: %s", err, out)
 		}
-		return err
+		return nil
 	}
 	start := !strings.Contains(content, "ConditionPathExists=")
 	var failed error
@@ -482,6 +484,8 @@ for last; do :; done
 case $cmd in
 pull) [ ! -e `+dir+`/offline ] ;;
 create) [ ! -e `+state+` ]; echo "$*" >`+state+` ;;
+container) [ "$last" = prepare-nspawn-lab-web ]; [ -e `+state+` ]; echo 0123abcd ;;
+image) [ "$last" = 0123abcd ]; printf 'Ccaddy\0' ;;
 export) [ "$last" = prepare-nspawn-lab-web ]; [ -e `+state+` ]; tar -cf "$3" -C `+dir+`/image . ;;
 rm) [ "$last" = prepare-nspawn-lab-web ]; rm -f `+state+` ;;
 *) exit 1 ;;
@@ -508,10 +512,16 @@ esac`)
 	}
 	gone(t, "a failed run", root, work, state)
 	_ = os.Remove(offline)
+	// An older root's, there without it, is not kept.
+	config := filepath.Join(machines, ".lab-web.image-config")
+	write(t, config, "Cold\x00")
 	if err := h.run(t, unit, all); err != nil {
 		t.Fatal(err)
 	}
 	gone(t, "a whole run", work, state)
+	if data, err := os.ReadFile(config); err != nil || string(data) != "Ccaddy\x00" { //nolint:gosec // in the test's directory
+		t.Errorf("the image's configuration: %q, %v", data, err)
+	}
 	got := filepath.Join(root, "etc/lab")
 	if data, err := os.ReadFile(got); err != nil || string(data) != "new" {
 		t.Errorf("the root: %q, %v", data, err)

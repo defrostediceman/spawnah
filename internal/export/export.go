@@ -509,42 +509,8 @@ func (x *exporter) container(r resource.Resource) {
 	default:
 		exec.WriteString("ResolvConf=copy-uplink\n")
 	}
-	var unknown []string
-	if ct.User != "" {
-		if user, _, _ := strings.Cut(ct.User, ":"); user != "root" && user != "0" {
-			fmt.Fprintf(&exec, "User=%s\n", user)
-		}
-	} else {
-		unknown = append(unknown, "user")
-	}
-	if ct.Workdir != "" {
-		fmt.Fprintf(&exec, "WorkingDirectory=%s\n", ct.Workdir)
-	} else {
-		unknown = append(unknown, "working directory")
-	}
-	unknown = append(unknown, "environment")
-	for _, k := range sortedNames(ct.Env) {
-		fmt.Fprintf(&exec, "Environment=%s\n", x.quote(r, "env", k+"="+ct.Env[k]))
-	}
 	if len(ct.Capabilities) > 0 {
 		fmt.Fprintf(&exec, "Capability=%s\n", strings.Join(ct.Capabilities, " "))
-	}
-	var argv []string
-	switch {
-	case ct.Entrypoint != nil:
-		argv = append(append(argv, ct.Entrypoint...), ct.Command...)
-	case ct.Command != nil:
-		argv = ct.Command
-		unknown = append([]string{"entrypoint"}, unknown...)
-	default:
-		unknown = append([]string{"entrypoint", "command"}, unknown...)
-	}
-	if len(argv) > 0 {
-		words := make([]string, len(argv))
-		for i, a := range argv {
-			words[i] = x.quote(r, "command", a)
-		}
-		fmt.Fprintf(&exec, "Parameters=%s\n", strings.Join(words, " "))
 	}
 
 	var files strings.Builder
@@ -638,7 +604,9 @@ func (x *exporter) container(r resource.Resource) {
 	var nspawn strings.Builder
 	nspawn.WriteString(header(r))
 	nspawn.WriteString(exec.String() + files.String() + net.String())
-	x.add(filepath.Join(NspawnDir, ct.Machine+".nspawn"), nspawn.String())
+	// Not the .nspawn file itself: the one the start makes, with the program,
+	// would not be read beside it.
+	x.add(SettingsIn(ct.Machine), nspawn.String())
 
 	// The rest is the service's: a drop-in for systemd-nspawn@.service.
 	var unitDeps, service strings.Builder
@@ -673,6 +641,22 @@ func (x *exporter) container(r resource.Resource) {
 	}
 	restart := map[string]string{"": "always", "on-failure": "on-failure", "never": "no"}[ct.Restart]
 	fmt.Fprintf(&service, "Restart=%s\nRestartSec=1\nRestartSteps=10\nRestartMaxDelaySec=300\n", restart)
+	// The program comes partly from the image, known only once it is
+	// unpacked: its settings are made at each start, with it.
+	program, err := runArgs(ct)
+	if err != nil {
+		x.fail(fmt.Errorf("%s: %w", r.ID(), err))
+	}
+	for _, a := range program {
+		// A directory and a user are written whole, quotes and all.
+		if strings.HasPrefix(a, "--chdir=") || strings.HasPrefix(a, "--user=") {
+			continue
+		}
+		x.quote(r, "program", a)
+	}
+	fmt.Fprintf(&service, "ExecStartPre=%s\n", execLine(append([]string{"/bin/bash", "-ec", settingsScript, "bash",
+		SettingsIn(ct.Machine), ImageConfigPath(ct.Machine), root, filepath.Join(RunSettingsDir, ct.Machine+".nspawn"),
+		filepath.Join(NspawnDir, ct.Machine+".nspawn")}, program...)...))
 	if len(ct.Credentials) > 0 {
 		// A .nspawn file passes no credentials: the template's command line
 		// is given again, with them.
@@ -706,10 +690,6 @@ func (x *exporter) container(r resource.Resource) {
 		x.enable(r, enableLink(ContainerUnit(ct.Machine), nspawnTemplate), "ignore "+filepath.Base(nspawnTemplate))
 	}
 
-	x.warn(r, "image", "its own %s are not read, as spawnah reads them from the unpacked image: only the spec's are used", list(unknown))
-	if len(argv) == 0 {
-		x.warn(r, "command", "none in the spec, so nspawn would run a shell: give the container a command, or add Parameters= to %s.nspawn", ct.Machine)
-	}
 }
 
 // iface is a container's interface: what nspawn calls it, its MAC, its
@@ -776,7 +756,8 @@ func deviceUnit(ifname string) string {
 // quote is a word for a .nspawn file's lists, which nspawn splits at spaces
 // and unquotes, keeping any escape as written: so none is used, and a value
 // with both kinds of quote or a line break cannot be written. A backslash at
-// the end joins the next line on, unless it is in quotes.
+// the end joins the next line on, unless it is in quotes. settingsScript's
+// word quotes the image's values as this does.
 func (x *exporter) quote(r resource.Resource, setting, s string) string {
 	switch {
 	case strings.ContainsFunc(s, func(c rune) bool { return c < ' ' && c != '\t' || c == 0x7f }):

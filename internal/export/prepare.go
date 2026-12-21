@@ -129,15 +129,23 @@ func (x *exporter) prepareContainer(r resource.Resource, root string) string {
 	// Never started: podman refuses an image with no program without one.
 	p.run("/usr/bin/podman", "create", "--quiet", "--pull=never", "--name", podman, "--image-volume=ignore",
 		"--entrypoint=/never-run", "--", ct.Image)
+	// What the program is, from the very image unpacked.
+	config := filepath.Join(work, "image-config")
+	p.run("/bin/sh", "-ec", `umask 077; id=$(podman container inspect --format "{{.Image}}" -- "$1"); podman image inspect --format "$2" -- "$id" >"$3"`,
+		"sh", podman, imageTemplate, config)
 	p.run("/usr/bin/podman", "export", "--output", archive, "--", podman)
 	p.run("/usr/bin/tar", "--extract", "--file", archive, "--directory", made,
 		"--numeric-owner", "--same-permissions", "--same-owner", "--xattrs", "--xattrs-include=*")
 	// On disk before it is in place.
 	p.run("/usr/bin/sync", "--file-system", made)
+	// Before the root, so that one never goes with another's: a file of an
+	// older root, there without it, is replaced when the root is made again.
+	p.run("/usr/bin/mv", "--force", "--no-target-directory", "--", config, ImageConfigPath(ct.Machine))
+	p.run("/usr/bin/sync", "--file-system", ImageConfigPath(ct.Machine))
 	p.run("/usr/bin/mv", "--no-clobber", "--no-target-directory", "--", made, root)
 
 	x.prepareUnit(r, "Root of container "+ct.Machine, p)
-	x.warn(r, "image", "the host needs podman and tar, to unpack it at the first start")
+	x.warn(r, "image", "the host needs podman, tar and bash, to unpack it at the first start and run it")
 	return name
 }
 
