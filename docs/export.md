@@ -208,7 +208,9 @@ so with `restart = "never"` it stays down.
   value, stops the start, or the export, naming it and where it is from. Set
   such a variable in the spec's `env` instead, or the program with an
   `entrypoint` and `command`, or use `up`. A directory and a user are
-  written whole, so only a control character stops them.
+  written whole, so only a control character stops them, and also a quote
+  or a backslash in a user, which nspawn would ignore and run the program as
+  root, and a directory ending in a backslash.
 - The settings made at a start begin with the `.nspawn.in` file's first
   line and say what they are made from: a change to them goes at the next
   start.
