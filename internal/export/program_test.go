@@ -203,9 +203,24 @@ func TestSettingsScriptRefuses(t *testing.T) {
 	}
 	// A directory and a user are not lists: nspawn takes them whole.
 	write(t, filepath.Join(s.root, "bin/getent"), "")
-	write(t, s.config, imageFile(resource.ImageConfig{Cmd: []string{"run"}, WorkingDir: `/a b/it's "q"`, User: `o'"dd`}))
-	if got, err := s.run(t, resource.Container{Machine: "lab-web"}); err != nil || !strings.HasSuffix(got, "WorkingDirectory=/a b/it's \"q\"\nUser=o'\"dd\nParameters=run\n") {
+	write(t, s.config, imageFile(resource.ImageConfig{Cmd: []string{"run"}, WorkingDir: `/a b/it's "q"`, User: "o-dd"}))
+	if got, err := s.run(t, resource.Container{Machine: "lab-web"}); err != nil || !strings.HasSuffix(got, "WorkingDirectory=/a b/it's \"q\"\nUser=o-dd\nParameters=run\n") {
 		t.Errorf("%v:\n%s", err, got)
+	}
+	// But nspawn ignores a user with a quote or a backslash, running the
+	// program as root, and a line ending in a backslash goes on to the next.
+	for _, user := range []string{"o'k", `o"k`, `o\k`} {
+		write(t, s.config, imageFile(resource.ImageConfig{Cmd: []string{"run"}, User: user}))
+		if _, err := s.run(t, resource.Container{Machine: "lab-web"}); err == nil || !strings.Contains(err.Error(), "which nspawn refuses, running the program as root") {
+			t.Errorf("user %q: %v", user, err)
+		}
+	}
+	if _, err := s.run(t, resource.Container{Machine: "lab-web", User: "app"}); err != nil {
+		t.Errorf("the spec's user over the image's: %v", err)
+	}
+	write(t, s.config, imageFile(resource.ImageConfig{Cmd: []string{"run"}, WorkingDir: `/a\`}))
+	if _, err := s.run(t, resource.Container{Machine: "lab-web"}); err == nil || !strings.Contains(err.Error(), "ends in a backslash") {
+		t.Errorf("a directory ending in a backslash: %v", err)
 	}
 	_ = os.Remove(filepath.Join(s.root, "bin/getent"))
 	// An older export's .nspawn file, which nspawn would read instead.
