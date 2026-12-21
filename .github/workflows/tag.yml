@@ -23,7 +23,7 @@ jobs:
       actions: write
       contents: write
     steps:
-      - uses: defrostediceman/actions/checkout@main
+      - uses: defrostediceman/actions/checkout@feat/ext-builder
         with:
           fetch-depth: 0
-      - uses: defrostediceman/actions/release-tag@main
+      - uses: defrostediceman/actions/release-tag@feat/ext-builder

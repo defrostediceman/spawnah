@@ -86,9 +86,9 @@ _actions:
     d=${XDG_CACHE_HOME:-$HOME/.cache}/defrostediceman-actions/repo
     if [[ ! -d "$d/.git" ]]; then
         rm -rf "$d.new"
-        git clone -q https://github.com/defrostediceman/actions "$d.new"
+        git clone -q -b feat/ext-builder https://github.com/defrostediceman/actions "$d.new"
         rm -rf "$d" && mv "$d.new" "$d"
-    elif git -C "$d" fetch -q origin main; then
+    elif git -C "$d" fetch -q origin feat/ext-builder; then
         git -C "$d" checkout -q --force --detach FETCH_HEAD && git -C "$d" clean -qfdx
     else
         echo "offline: using the cached actions at $(git -C "$d" rev-parse --short HEAD)" >&2
