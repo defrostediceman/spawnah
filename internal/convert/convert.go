@@ -687,10 +687,6 @@ func (c *converter) container(p pod, kc kubeContainer, name string, vols map[str
 			c.warn(who, "args: not converted: %s", why)
 		}
 	}
-	if ct.Command != nil && ct.Entrypoint == nil {
-		c.warn(who, "args with no command: it runs after the image's entrypoint, with the image's environment. up reads both from the image, "+
-			"but export does not, and runs only the spec's: for export, add the image's entrypoint, and the env its program needs, as podman image inspect %s shows them", kc.Image)
-	}
 	if kc.WorkingDir != "" {
 		if config.ValidBindPath(kc.WorkingDir) {
 			ct.Workdir = kc.WorkingDir

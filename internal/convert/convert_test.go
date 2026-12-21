@@ -113,7 +113,7 @@ func TestContainer(t *testing.T) {
 		{name: "command is the entrypoint", in: podYAML("command: [sh, -c, date]"),
 			want: config.Container{Entrypoint: []string{"sh", "-c", "date"}}},
 		{name: "args are the command", in: podYAML("args: [httpd, -f]"),
-			want: config.Container{Command: []string{"httpd", "-f"}}, warn: []string{"args with no command: it runs after the image's entrypoint", "podman image inspect docker.io/library/busybox:1"}},
+			want: config.Container{Command: []string{"httpd", "-f"}}, none: []string{"entrypoint"}},
 		{name: "command and args", in: podYAML("command: [/bin/sh]\nargs: [-c, date]"),
 			want: config.Container{Entrypoint: []string{"/bin/sh"}, Command: []string{"-c", "date"}}, none: []string{"args with no command"}},
 		{name: "empty lists are none", in: podYAML("command: []\nargs: []"), want: config.Container{}},
