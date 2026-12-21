@@ -74,32 +74,16 @@ names each variable whose name looks like a secret's: with `PASS`, `SECRET`,
 
 ## For export
 
-`up` reads an image's entrypoint, command, environment, directory and user
-as it unpacks it, so a container with `args` and no `command` runs after the
-image's entrypoint, with the image's environment. [`export`](export.md)
-does not read the image, and its files run only what the spec says. A
-converted container with `args` alone, such as podman's of postgres, would
-then start without its entrypoint and its environment, and stop at once.
-Each one is warned of. Before an export, add to it the entrypoint, and the
-env its program needs, from the image. Put the env in the
-`[container.NAME.env]` table convert wrote, which a second `env` would
-clash with:
+`up` and [`export`](export.md) both run a container's image's own
+entrypoint, command, environment, directory and user where the spec gives
+none. `export` reads them on the host, from the image its first start
+unpacks. So a converted container with `args` and no `command`, such as
+podman's of postgres, runs after the image's entrypoint with the image's
+environment under either, and needs nothing added before an export.
 
-```bash
-podman image inspect --format '{{json .Config.Entrypoint}} {{json .Config.Env}}' docker.io/library/postgres:17-alpine
-```
-
-```toml
-[container.db]
-image      = "docker.io/library/postgres:17-alpine"
-entrypoint = ["docker-entrypoint.sh"]      # added
-command    = ["postgres"]
-
-[container.db.env]
-POSTGRES_DB = "app"
-PGDATA      = "/var/lib/postgresql/data"   # added
-PATH        = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"   # added
-```
+On a host with an older export, `spawnah export --replace` brings the files
+up to date. A root that older export made has none of the image's values:
+stop the container, remove its root and start it again to have them read.
 
 ## Networks
 
