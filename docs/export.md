@@ -41,7 +41,7 @@ Printed, a link is shown as the `ln -s` command that makes it.
 - For a container, a kernel whose overlayfs can be ID-mapped. With Fedora
   45's release kernel, 7.2.11, one does not start: "ID mapped mounts are
   apparently not available, sorry." 7.3.9 works.
-- podman, and for a container tar, for guests with an `image`; `qemu-img` for
+- podman, and for a container tar and bash, for guests with an `image`; `qemu-img` for
   a `disk_from` that is a qcow2.
 - For VMs, QEMU and its firmware, `ssh-keygen` (openssh-clients) and, for one
   with a TPM, `swtpm_setup` (swtpm-tools).
@@ -112,7 +112,9 @@ spec:
   spawnah 0.15.0 have no checksum and count as edited: remove them once.
 - When the whole project is exported, with no names, `-l` or `-e`, the files
   of guests and networks the spec no longer has are removed. An edited one
-  is left, and named. Disks, roots and data disks are never removed.
+  is left, and named. Disks, roots and data disks are never removed. A
+  removed container's `/run/systemd/nspawn/PROJECT-NAME.nspawn`, from its
+  last start, goes too.
 - It says what it wrote, left unchanged and removed, and loads and restarts
   nothing: `systemctl daemon-reload`, `networkctl reload` and restarting
   what changed are yours to do, on the host.
@@ -121,6 +123,11 @@ spec:
   of export's is there may be yours: it is left, and named.
 - A changed `image`, `disk`, `disk_from` or `data` does not change a disk or
   root that is there. To have one made again, stop the guest and remove it.
+- A container's `.nspawn` file, as an export before the image's own values
+  were read wrote, is removed even when the container alone is exported: it
+  would be read in place of the settings its start makes. The root that
+  export made has none of the image's values, and a note says so: stop the
+  container, remove its root and start it again to have them.
 
 ## The first start
 
@@ -131,7 +138,12 @@ and never changes it. What it makes appears in place only once whole, and a
 run that was cut off is cleaned up after and done again.
 
 - A container's root, `/var/lib/machines/PROJECT-NAME`, is unpacked from its
-  image with podman and tar.
+  image with podman and tar. Beside it, `/var/lib/machines/.PROJECT-NAME.image-config`
+  keeps that image's entrypoint, command, environment, working directory and
+  user, from `podman image inspect`, readable by root alone, as an image may
+  hold a secret in its environment. It is written just before the root
+  appears, so it is always the root's own: one left from an older root is
+  replaced when the root is made again.
 - A VM's disk, `/var/lib/vmspawn/PROJECT-NAME/disk.raw`, is made with
   `bootc install` in its image, as `up` makes one, or copied from its
   `disk_from`. Each VM builds its own: there is no cache to share.
@@ -168,7 +180,7 @@ so with `restart = "never"` it stays down.
 |---|---|
 | A network | `/etc/systemd/network/10-BRIDGE.netdev`, a bridge of the same name, and `10-BRIDGE.network`: the gateway's address, networkd's DHCP server, `IPMasquerade=ipv4` for `nat`, `IPv4Forwarding=yes` for `routed` and `no` for `isolated`, no router or DNS servers for `isolated` or `default_route = false`, and a `[DHCPServerStaticLease]` for each card with an `ip`, with leases of 10 minutes. A `switch` is the bridge alone |
 | A VM | `/etc/systemd/system/vmspawn-PROJECT-NAME.service`, running `systemd-vmspawn` with the VM's memory, processors, disk, TPM, firmware, data disk and credentials. Each card is a tap QEMU makes, as spawnah's are, and `/etc/systemd/network/10-TAP.network` has networkd put it on its bridge |
-| A container | `/etc/systemd/nspawn/PROJECT-NAME.nspawn`, run by `systemd-nspawn@PROJECT-NAME.service`: its program, environment, directory, user, capabilities, binds and network. A drop-in, `systemd-nspawn@PROJECT-NAME.service.d/spawnah.conf`, has its memory and CPU limits, restart policy, credentials, `depends_on`, the commands that set its addresses, and a wait until it can be stopped |
+| A container | `/etc/systemd/nspawn/PROJECT-NAME.nspawn.in`, its capabilities, binds and network, from which each start of `systemd-nspawn@PROJECT-NAME.service` makes `/run/systemd/nspawn/PROJECT-NAME.nspawn`, with its program, environment, directory and user. A drop-in, `systemd-nspawn@PROJECT-NAME.service.d/spawnah.conf`, has its memory and CPU limits, restart policy, credentials, `depends_on`, the command that makes its settings, the commands that set its addresses, and a wait until it can be stopped |
 | `isolate_guests` | `[Bridge] Isolated=yes` on each guest's port |
 | Host paths a guest reads | `WantsMountsFor=`, and a command that fails while one of those mounts is missing. Paths under `/srv`, `/mnt`, `/home`, `/opt` and `/root` are there under `/var` too, where they are on an image-based host |
 | `autostart` | A link in `multi-user.target.wants`, as `systemctl enable` makes, and a file in `/etc/systemd/system-preset` that has a first boot leave it there |
@@ -177,12 +189,35 @@ so with `restart = "never"` it stays down.
 - A VM's TPM and firmware variables are kept beside its disk.
 - A VM's unit has a `/var/tmp` of its own, so a credential or other file it
   reads must not be under the host's `/var/tmp`.
-- spawnah reads a container's program, environment, directory and user from
-  the image as it unpacks it; export does not look at it, so only the spec's
-  are in the `.nspawn` file. Copy the rest from `podman image inspect`.
-- With `User=`, nspawn looks the user up inside the image with its own
-  `getent`, which a busybox or distroless image may lack: then the
-  container does not start.
+- A container runs the image's own program, environment, directory and user
+  where the spec gives none, put together as `up` does (see
+  [containers.md](containers.md)). They are known only once the image is
+  unpacked, and a `.nspawn` file cannot take them from elsewhere, so a bash
+  script in the drop-in's `ExecStartPre=` makes the container's settings at
+  each start: the `.nspawn.in` file, then `Environment=`, `WorkingDirectory=`,
+  `User=` and `Parameters=` from the root's `.image-config` file and the spec.
+  nspawn itself is started as the template says, or with the credentials.
+- nspawn reads only the first `NAME.nspawn` it finds, in
+  `/etc/systemd/nspawn`, then `/run/systemd/nspawn`, then beside the root,
+  and takes the program from the file that gives its `Boot=` or
+  `ProcessTwo=`. So an `/etc/systemd/nspawn/PROJECT-NAME.nspawn`, as an older
+  export wrote, stops the start, saying so: `--replace` removes the one it
+  wrote. To change a setting, edit the `.nspawn.in` file, or the spec.
+- A value from the image or the spec that a `.nspawn` file cannot hold, with
+  both kinds of quote, or a control character but a tab in an environment's
+  value, stops the start, or the export, naming it and where it is from. Set
+  such a variable in the spec's `env` instead, or the program with an
+  `entrypoint` and `command`, or use `up`. A directory and a user are
+  written whole, so only a control character stops them.
+- The settings made at a start begin with the `.nspawn.in` file's first
+  line and say what they are made from: a change to them goes at the next
+  start.
+- A root made by an older export has no `.image-config` file, and runs with
+  the spec's values alone, with a note in its journal. To have it made, stop
+  the container, remove its root and start it again.
+- nspawn looks any user but root up inside the image with its own `getent`,
+  which a busybox or distroless image may lack: then the start fails, saying
+  so, as `up` refuses it. `user = "root"` overrides an image's user.
 - A container's addresses are set from the host once nspawn has started it,
   by `nsenter` and `ip`, under `setpriv` for SELinux, so give it an `ip` on its network. Its program may
   start before they are set, and find no address or route for a moment:

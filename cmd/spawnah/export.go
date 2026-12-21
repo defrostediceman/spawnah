@@ -215,6 +215,32 @@ func (e env) replaceExport(dir, project string, files []export.File, whole bool)
 		}
 		write = append(write, f)
 	}
+	// An older export's .nspawn file would be read in place of the settings
+	// a container's start now makes: it goes, even for some guests alone.
+	older := map[string]bool{}
+	for _, f := range files {
+		p, ok := strings.CutSuffix(f.Path, ".nspawn.in")
+		if !ok {
+			continue
+		}
+		p += ".nspawn"
+		content, ok, err := export.ReadFile(filepath.Join(dir, p))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		var o export.Origin
+		if ok {
+			o, ok = export.ReadOrigin(content)
+		}
+		if why := notOurs(o, ok, project); why != "" {
+			refused = append(refused, filepath.Join(dir, p)+" "+why+", and nspawn would read it in place of the settings made at each start")
+			continue
+		}
+		older[p] = true
+	}
 	if len(refused) > 0 {
 		return hint.New("export: nothing was written: "+strings.Join(refused, "; "),
 			"look at what is in each and remove it, or move it away, then export again")
@@ -245,6 +271,13 @@ func (e env) replaceExport(dir, project string, files []export.File, whole bool)
 		}
 	}
 
+	for p := range older {
+		if !slices.Contains(remove, p) {
+			remove = append(remove, p)
+		}
+	}
+	slices.Sort(remove)
+
 	for _, f := range files {
 		if same[f.Path] {
 			fmt.Fprintf(e.stderr, "unchanged %s\n", filepath.Join(dir, f.Path))
@@ -262,6 +295,23 @@ func (e env) replaceExport(dir, project string, files []export.File, whole bool)
 			return err
 		}
 		fmt.Fprintf(e.stderr, "removed %s\n", path)
+		if older[p] {
+			machine := strings.TrimSuffix(filepath.Base(p), ".nspawn")
+			fmt.Fprintf(e.stderr, "note: a root that an older export made has none of the image's own program, environment, directory and user: "+
+				"to have it made again with them, stop %s, remove %s and start it again\n", export.ContainerUnit(machine), filepath.Join(export.MachinesDir, machine))
+		}
+		if in, ok := strings.CutSuffix(p, ".nspawn.in"); ok {
+			// The settings its last start made, which nspawn would still read.
+			made := filepath.Join(dir, export.RunSettingsDir, filepath.Base(in)+".nspawn")
+			if content, ok, _ := export.ReadFile(made); ok {
+				if o, ok := export.ReadOrigin(content); ok && o.Project == project && o.Kind == resource.KindContainer {
+					if err := os.Remove(made); err != nil && !errors.Is(err, os.ErrNotExist) {
+						return err
+					}
+					fmt.Fprintf(e.stderr, "removed %s\n", made)
+				}
+			}
+		}
 		if strings.HasSuffix(filepath.Dir(p), ".d") {
 			// Kept if anything else is in it.
 			_ = os.Remove(filepath.Dir(path))

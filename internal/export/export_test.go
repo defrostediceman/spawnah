@@ -283,14 +283,13 @@ networks = ["lan", "back"]
 mac = "52:54:00:00:00:30"
 ip = "10.50.0.30"
 `, "web")
-	ns := files[NspawnDir+"/lab-web.nspawn"]
+	ns := files[NspawnDir+"/lab-web.nspawn.in"]
 	check(t, ".nspawn", ns, []string{
 		"[Exec]\nBoot=no\n", "ProcessTwo=yes\n", "PrivateUsers=pick\n", "ResolvConf=copy-uplink\n",
-		"User=1000\n", "WorkingDirectory=/srv\n", "Environment=A=1\nEnvironment=\"B=two words\"\n",
-		"Capability=CAP_NET_RAW\n", `Parameters=/usr/bin/caddy run --config "/etc/caddy/Caddy file"` + "\n",
+		"Capability=CAP_NET_RAW\n",
 		"Volatile=overlay\n", "PrivateUsersOwnership=map\n", "BindReadOnly=/srv/site:/srv\n", "Bind=/var/lib/caddy:/data:idmap\n",
 		"[Network]\nBridge=" + bridge("lan") + "\n",
-	}, []string{"Private=no", "VirtualEthernet=no"})
+	}, []string{"Private=no", "VirtualEthernet=no", "User=", "WorkingDirectory=", "Environment=", "Parameters="})
 	dropIn := files[UnitDir+"/systemd-nspawn@lab-web.service.d/spawnah.conf"]
 	dev := `sys-subsystem-net-devices-sp\x2d` + strings.TrimPrefix(bridge("lan"), "sp-") + ".device"
 	check(t, "drop-in", dropIn, []string{
@@ -301,6 +300,8 @@ ip = "10.50.0.30"
 		"WantsMountsFor=/var/lib/machines/lab-web\nWantsMountsFor=/srv/site\nWantsMountsFor=/var/srv/site\nWantsMountsFor=/var/lib/caddy\nWantsMountsFor=/etc/lab/key.cred\n",
 		"MemoryMax=268435456\n", "CPUQuota=150%\n", "Restart=on-failure\n",
 		"LoadCredentialEncrypted=key:/etc/lab/key.cred\n",
+		"ExecStartPre=/bin/bash -ec ", " bash /etc/systemd/nspawn/lab-web.nspawn.in /var/lib/machines/.lab-web.image-config /var/lib/machines/lab-web /run/systemd/nspawn/lab-web.nspawn /etc/systemd/nspawn/lab-web.nspawn " +
+			"\"\timage-env\" --setenv=A=1 \"--setenv=B=two words\" --chdir=/srv --user=1000 -- /usr/bin/caddy run --config \"/etc/caddy/Caddy file\"\n",
 		"ExecStart=\nExecStart=/usr/bin/systemd-nspawn --quiet --keep-unit --boot --link-journal=try-guest --network-veth -U --settings=override --machine=%i --load-credential=key:%d/key\n",
 		"machinectl show --property=Leader --value lab-web", " sh lab-web ${MAINPID}\n",
 		"ip link set dev host0 address 52:54:00:00:00:30", "ip address add 10.50.0.30/24 dev host0",
@@ -317,7 +318,7 @@ ip = "10.50.0.30"
 	}
 	check(t, "lease", files[netFile("lan", ".network")],
 		[]string{"MACAddress=52:54:00:00:00:30\nAddress=10.50.0.30\n"}, nil)
-	warned(t, warnings, "container.web: networks: only its first network, lan,", "container.web: image: its own environment are",
+	warned(t, warnings, "container.web: networks: only its first network, lan,",
 		"container.web: networks: its program may start before",
 		"container.web: files: the host must have /srv/site, /var/lib/caddy and /etc/lab/key.cred")
 }
@@ -332,8 +333,7 @@ func TestContainerHostNetworks(t *testing.T) {
 			name: "the host's",
 			spec: "",
 			want: []string{"ResolvConf=copy-host\n", "[Network]\nPrivate=no\nVirtualEthernet=no\n"},
-			not:  []string{"nsenter", "Requires=sys", "systemd-networkd"},
-			warn: []string{"container.web: command: "},
+			not:  []string{"nsenter", "Requires=sys", "systemd-networkd", "ExecStart="},
 		},
 		{
 			name: "macvlan",
@@ -362,7 +362,7 @@ func TestContainerHostNetworks(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			files, warnings := render(t, "[container.web]\nimage = \"docker.io/library/caddy:2\"\n"+tc.spec)
-			all := files[NspawnDir+"/lab-web.nspawn"] + files[UnitDir+"/systemd-nspawn@lab-web.service.d/spawnah.conf"]
+			all := files[NspawnDir+"/lab-web.nspawn.in"] + files[UnitDir+"/systemd-nspawn@lab-web.service.d/spawnah.conf"]
 			check(t, "files", all, tc.want, tc.not)
 			warned(t, warnings, tc.warn...)
 		})
@@ -431,7 +431,7 @@ command = ["sh", "-c", "echo \"it's\""]
 		t.Fatal(err)
 	}
 	files, _, err := Render(resource.FromConfig(c), func(resource.Resource) bool { return true }, Options{})
-	if err == nil || files != nil || !strings.Contains(err.Error(), "container.web: command: ") {
+	if err == nil || files != nil || !strings.Contains(err.Error(), "container.web: program: ") {
 		t.Errorf("files %v, err %v", files, err)
 	}
 }

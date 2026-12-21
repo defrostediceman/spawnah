@@ -55,7 +55,7 @@ func TestExport(t *testing.T) {
 	}
 	for _, want := range []string{
 		"# /etc/systemd/network/10-" + lan + ".netdev\n", "# /etc/systemd/network/10-" + back + ".network\n",
-		"# /etc/systemd/system/vmspawn-lab-web.service\n", "# /etc/systemd/nspawn/lab-db.nspawn\n",
+		"# /etc/systemd/system/vmspawn-lab-web.service\n", "# /etc/systemd/nspawn/lab-db.nspawn.in\n",
 		"# /etc/systemd/system/systemd-nspawn@lab-db.service.d/spawnah.conf\n",
 		"# /etc/systemd/system/multi-user.target.wants/vmspawn-lab-web.service\n" +
 			"# A link, which enables the unit: ln -s /etc/systemd/system/vmspawn-lab-web.service /etc/systemd/system/multi-user.target.wants/vmspawn-lab-web.service\n",
@@ -145,8 +145,8 @@ func TestExportDir(t *testing.T) {
 	if code, out, errs := exportRun(f, "-o", dir, "db"); code != exitOK || out != "" {
 		t.Fatalf("code %d\n%s%s", code, out, errs)
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "etc/systemd/nspawn/lab-db.nspawn"))
-	if err != nil || !strings.Contains(string(data), "Parameters=postgres\n") {
+	data, err := os.ReadFile(filepath.Join(dir, "etc/systemd/nspawn/lab-db.nspawn.in"))
+	if err != nil || !strings.Contains(string(data), "Volatile=overlay\n") {
 		t.Errorf("the .nspawn file: %v\n%s", err, data)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "etc/systemd/system/systemd-nspawn@lab-db.service.d/spawnah.conf")); err != nil {
@@ -202,7 +202,7 @@ func TestExportReplace(t *testing.T) {
 	}
 	const (
 		web    = "etc/systemd/system/vmspawn-lab-web.service"
-		db     = "etc/systemd/nspawn/lab-db.nspawn"
+		db     = "etc/systemd/nspawn/lab-db.nspawn.in"
 		dropIn = "etc/systemd/system/systemd-nspawn@lab-db.service.d/spawnah.conf"
 	)
 
@@ -242,8 +242,11 @@ func TestExportReplace(t *testing.T) {
 	if errs := ok("web"); !strings.Contains(errs, "wrote "+at(web)) || strings.Contains(errs, "removed ") {
 		t.Errorf("one VM:\n%s", errs)
 	}
+	// The settings its last start made go too.
+	made := "run/systemd/nspawn/lab-db.nspawn"
+	write(made, "# Exported by spawnah from container db of project lab.\n# Made from it at each start.\n[Exec]\n")
 	errs := ok()
-	for _, p := range []string{db, dropIn, "etc/systemd/system/prepare-nspawn-lab-db.service"} {
+	for _, p := range []string{db, dropIn, "etc/systemd/system/prepare-nspawn-lab-db.service", made} {
 		if !strings.Contains(errs, "removed "+at(p)+"\n") {
 			t.Errorf("%s is not said to be removed:\n%s", p, errs)
 		}
@@ -257,7 +260,7 @@ func TestExportReplace(t *testing.T) {
 			t.Errorf("%s was changed", path)
 		}
 	}
-	if now["etc/systemd/nspawn/dev-db.nspawn"] == "" {
+	if now["etc/systemd/nspawn/dev-db.nspawn.in"] == "" {
 		t.Error("removed another project's")
 	}
 	for path := range now {
@@ -313,6 +316,21 @@ func TestExportReplace(t *testing.T) {
 	}
 	refused("vmspawn-lab-web.service is a link to /dev/null")
 	_ = os.Remove(at(webLink))
+	ok()
+
+	// An older export's .nspawn file, which nspawn would read in place of
+	// the one a start makes, goes even when the container alone is exported.
+	older := "etc/systemd/nspawn/lab-db.nspawn"
+	write(older, tree(t, dir)[db])
+	if errs := ok("db"); !strings.Contains(errs, "removed "+at(older)+"\n") || !strings.Contains(errs, "note: a root that an older export made") {
+		t.Errorf("an older export's .nspawn file:\n%s", errs)
+	}
+	if _, err := os.Lstat(at(older)); err == nil {
+		t.Error("an older export's .nspawn file is still there")
+	}
+	write(older, "[Exec]\nBoot=no\n")
+	refused("lab-db.nspawn was not written by spawnah export, and nspawn would read it in place of the settings made at each start")
+	_ = os.Remove(at(older))
 	ok()
 
 	// Links whose units were removed by hand, of guests the spec does not

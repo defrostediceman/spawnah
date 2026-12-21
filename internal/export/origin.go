@@ -95,7 +95,7 @@ type Found struct {
 func Find(dir, project string) ([]Found, error) {
 	var out []Found
 	for _, pattern := range []string{
-		NetworkDir + "/10-*.netdev", NetworkDir + "/10-*.network", NspawnDir + "/*.nspawn",
+		NetworkDir + "/10-*.netdev", NetworkDir + "/10-*.network", NspawnDir + "/*.nspawn", NspawnDir + "/*.nspawn.in",
 		UnitDir + "/prepare-*.service", UnitDir + "/vmspawn-*.service", UnitDir + "/systemd-nspawn@*.service.d/spawnah.conf",
 		PresetDir + "/50-vmspawn-*.preset", PresetDir + "/50-nspawn-*.preset",
 	} {
@@ -185,6 +185,7 @@ func (o Origin) owns(path string) bool {
 		return path == filepath.Join(UnitDir, VMUnit(machine)) || path == filepath.Join(UnitDir, PrepareUnit(o.Kind, machine)) ||
 			path == filepath.Join(UnitDir, DataUnit(machine)) || path == presetFile(o.Kind, machine) || port("vt-")
 	}
-	return path == filepath.Join(NspawnDir, machine+".nspawn") || path == presetFile(o.Kind, machine) || path == filepath.Join(UnitDir, PrepareUnit(o.Kind, machine)) ||
+	// The .nspawn file is an older export's.
+	return path == SettingsIn(machine) || path == filepath.Join(NspawnDir, machine+".nspawn") || path == presetFile(o.Kind, machine) || path == filepath.Join(UnitDir, PrepareUnit(o.Kind, machine)) ||
 		path == filepath.Join(UnitDir, ContainerUnit(machine)+".d", "spawnah.conf") || port("vb-")
 }
