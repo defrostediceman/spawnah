@@ -943,7 +943,7 @@ func (a *Applier) DataVolumes(project string) ([]string, error) {
 
 func writeFile(path, content string, mode os.FileMode) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(content), mode); err != nil {
+	if err := os.WriteFile(tmp, []byte(content), mode); err != nil { //nolint:gosec // paths spawnah builds from validated names
 		return err
 	}
 	if err := os.Chmod(tmp, mode); err != nil {
