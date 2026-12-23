@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/defrostediceman/spawnah/internal/apply"
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/console"
 	"github.com/defrostediceman/spawnah/internal/ctnet"
@@ -447,6 +448,15 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 	if *socket == "" || fs.NArg() == 0 {
 		return fmt.Errorf("--socket and a command are required")
 	}
+	// A replace cut short left the VM's old disk put by: it is the VM's, put
+	// back before the VM runs on what the replace had made of it.
+	if project, name, ok := vmOfSocket(*socket); ok {
+		if back, err := apply.RestoreReplaced(e.dataRoot, project, name); err != nil {
+			return fmt.Errorf("putting back the VM's old disk, which a replace cut short put by: %w", err)
+		} else if back {
+			fmt.Fprintln(e.stderr, "spawnah: a replace was cut short: the VM's old disk, TPM state and firmware variables were put back")
+		}
+	}
 	// RuntimeDirectory= is for the console socket: vmspawn gets the variable only
 	// when the unit names one, or vm-poweroff could not find its control socket.
 	if err := os.Unsetenv("RUNTIME_DIRECTORY"); err != nil {
@@ -749,6 +759,17 @@ func internalCredWait(e env, fs *flag.FlagSet, args []string) error {
 		}
 	}
 	return nil
+}
+
+// vmOfSocket is the project and name of the VM whose console socket that is:
+// its machine's name is PROJECT-NAME, and a project's name has no "-".
+func vmOfSocket(socket string) (project, name string, ok bool) {
+	machine := filepath.Base(filepath.Dir(socket))
+	if socket != console.SocketPath(machine) {
+		return "", "", false
+	}
+	project, name, ok = strings.Cut(machine, "-")
+	return project, name, ok && project != "" && name != "" && resource.MachineName(project, name) == machine
 }
 
 func changeDisk(next string) error {
