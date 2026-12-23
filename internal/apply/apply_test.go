@@ -1228,6 +1228,38 @@ func TestFailedVMKeepsItsOldNetwork(t *testing.T) {
 	}
 }
 
+// A network renamed with its subnet kept goes before the new one is made, as
+// the new bridge cannot have the subnet while the old has it. Its VMs move with
+// it; one that fails to is left down, on the old unit, to be moved by the next
+// up, which no longer fails at the network for ever.
+func TestRenamedNetworkKeepingItsSubnet(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	moved := strings.NewReplacer("[network.lan]", "[network.dmz]", `networks = ["lan"]`, `networks = ["dmz"]`).Replace(spec)
+	c, err := config.Parse(moved, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.sd.calls = nil
+	f.sd.failOn = "restart spawnah-lab-vm-web"
+	if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing())); err == nil || !strings.Contains(err.Error(), "vm.web") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.unitDir, "spawnah-lab-net-lan.service")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the old network is kept, so the new one cannot take its subnet: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.unitDir, "spawnah-lab-net-dmz.service")); err != nil {
+		t.Errorf("the new network: %v", err)
+	}
+	f.sd.failOn = ""
+	if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing())); err != nil {
+		t.Fatalf("the next up: %v", err)
+	}
+	if got := plan.Diff(resource.FromConfig(c), f.existing()); len(got) != 0 {
+		t.Errorf("after the next up: %d actions left", len(got))
+	}
+}
+
 // A refresh puts the new disk beside the VM's own and records it; the VM is
 // not stopped, started or otherwise touched.
 func TestRefreshPutsADiskBy(t *testing.T) {
