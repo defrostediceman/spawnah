@@ -82,8 +82,10 @@ A VM's disk comes from an image in the policy's `images`, or from
 
 A revision describes what is on the host: a hash of what each of the
 project's units records of its spec, its disk and its image. Beside the
-project, the service keeps the namespace it is for and the spec last
-applied, for `List` and `Get`.
+project, the service keeps the namespace it is for, the spec last applied,
+and the spec each resource was last made from, for `List` and `Get`. A
+resource that is there but was never made in full, as one whose first start
+failed, has the spec `{}`.
 
 - A namespace with nothing in it has the revision `""`. Call `Plan` or `List`
   first; the first `Apply` passes `""`.

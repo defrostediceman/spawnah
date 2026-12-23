@@ -45,6 +45,8 @@ type fakeState struct {
 	disabled map[string]bool
 	health   map[string]string
 	calls    []string
+	// failOn, if set, fails the call it is, such as "stop UNIT".
+	failOn string
 }
 
 func (s *fakeState) Health(_ context.Context, unit string) (int, []credFailure) {
@@ -61,6 +63,9 @@ func (s *fakeState) Stop(_ context.Context, u string) error       { return s.do(
 
 func (s *fakeState) do(verb, unit string) error {
 	s.calls = append(s.calls, verb+" "+unit)
+	if s.failOn == verb+" "+unit {
+		return errors.New("systemd said no")
+	}
 	return nil
 }
 func (s *fakeState) State(_ context.Context, unit string) string {

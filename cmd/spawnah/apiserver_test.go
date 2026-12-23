@@ -890,3 +890,36 @@ func TestAPISpecMadeFrom(t *testing.T) {
 		t.Errorf("network made: %v", g)
 	}
 }
+
+// A Destroy that does not finish forgets what it took away: the VM made
+// again by its id is not said to be made from the spec of the one before.
+func TestAPIPartialDestroyForgetsWhatWent(t *testing.T) {
+	f := apiFixture(t)
+	f.env.root = true
+	f.env.lockDir = filepath.Join(f.dir, "locks")
+	f.applied("lb0", "lab-a", apiSpec)
+	sd := f.env.systemd.(*fakeState)
+	sd.failOn = "stop spawnah-lb0-net-lan.service"
+	r := f.call(1000, "Destroy", map[string]any{"namespace": "lab-a", "allow_data_loss": true})
+	if errorOf(r) != "" || param(r, "complete") != false {
+		t.Fatalf("destroy: %v", r)
+	}
+	if _, err := os.Stat(filepath.Join(f.env.unitDir, "spawnah-lb0-vm-r1.service")); !os.IsNotExist(err) {
+		t.Fatalf("r1 is still there: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(f.env.dataRoot, resource.ProjectDir("lb0"), apiRecordFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec apiRecord
+	if err := json.Unmarshal(data, &rec); err != nil {
+		t.Fatal(err)
+	}
+	made := rec.madeFrom()
+	if _, ok := made["vm.r1"]; ok {
+		t.Errorf("r1 went, but the record says what it was made from: %s", data)
+	}
+	if _, ok := made["network.lan"]; !ok {
+		t.Errorf("lan is still there, but the record forgot it: %s", data)
+	}
+}
