@@ -1275,12 +1275,7 @@ func cmdDestroy(ctx context.Context, e env, cfg *config.Config, yes bool) (int, 
 			return exitError, err
 		}
 	}
-	if len(actions) > 0 || len(left) == 0 {
-		plan.Render(e.stdout, actions)
-	}
-	for _, v := range left {
-		fmt.Fprintf(e.stdout, "  - %s  delete (a data disk its VM left, DATA ON IT IS LOST)\n", v)
-	}
+	plan.RenderLeft(e.stdout, actions, left)
 	if len(actions) > 0 || len(left) > 0 {
 		if !confirm(e, actions, yes, left...) {
 			return exitError, errNotConfirmed
@@ -1296,7 +1291,7 @@ func cmdDestroy(ctx context.Context, e env, cfg *config.Config, yes bool) (int, 
 	if len(e.selector) > 0 {
 		return exitOK, nil
 	}
-	return exitOK, a.CleanProject(cfg.Project)
+	return exitOK, a.CleanProject(cfg.Project, left)
 }
 
 // leftDataDisks returns the project's data disks that no VM the actions

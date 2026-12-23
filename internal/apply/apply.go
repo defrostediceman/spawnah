@@ -888,14 +888,11 @@ func (a *Applier) ClearTrouble(project, name string) error {
 	return nil
 }
 
-// CleanProject removes a project's data directory.
-func (a *Applier) CleanProject(project string) error {
-	volumes, err := a.DataVolumes(project)
-	if err != nil {
-		return err
-	}
+// CleanProject removes a project's data directory, and the data disks of VMs
+// that are gone that were named: one put there since is not removed unasked.
+func (a *Applier) CleanProject(project string, volumes []string) error {
 	for _, v := range volumes {
-		if err := os.Remove(a.path(v)); err != nil {
+		if err := os.Remove(a.path(v)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}

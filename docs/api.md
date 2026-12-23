@@ -98,6 +98,8 @@ applied, for `List` and `Get`.
   is `InvalidSpec`: `Destroy` is for that, and forgets the namespace.
 - `Apply`, `Reset` or `Destroy` that would lose data without
   `allow_data_loss` is `DataLossRefused`, naming the resources.
+  `Destroy` names a data disk left by a VM that is gone as that VM,
+  `vm.NAME`, though `List` has no such resource.
 - `List` is not paged: the policy's ceilings bound its size.
 
 ## Imports

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -287,7 +288,7 @@ func TestDeleteAndClean(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(f.root, resource.VMDir("lab", "half"), "creds"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.a.CleanProject("lab"); err != nil {
+	if err := f.a.CleanProject("lab", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(f.root, resource.ProjectDir("lab"))); !errors.Is(err, os.ErrNotExist) {
@@ -558,7 +559,11 @@ func TestLeftoverDataDisk(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := f.a.CleanProject("lab"); err != nil {
+	volumes, err := f.a.DataVolumes("lab")
+	if err != nil || !slices.Equal(volumes, []string{resource.DataPath("lab", "gone"), resource.DataPath("lab", "web")}) {
+		t.Fatalf("the project's data disks: %q, %v", volumes, err)
+	}
+	if err := f.a.CleanProject("lab", volumes); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(stray); !errors.Is(err, os.ErrNotExist) {
