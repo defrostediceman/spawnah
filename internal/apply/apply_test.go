@@ -258,8 +258,10 @@ func TestReplaceRebuildsDisk(t *testing.T) {
 	if _, err := os.Stat(f.vmFile("tpm/state")); !errors.Is(err, os.ErrNotExist) {
 		t.Error("replace kept the old TPM state")
 	}
-	if _, err := os.Stat(filepath.Join(f.root, replacedDir("lab", "web"))); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the old disk was left put by: %v", err)
+	for _, d := range []string{replacedDir("lab", "web"), replacedDir("lab", "web") + ".gone"} {
+		if _, err := os.Stat(filepath.Join(f.root, d)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the old disk was left: %s: %v", d, err)
+		}
 	}
 }
 
@@ -300,6 +302,68 @@ func TestFailedReplaceKeepsTheOldDisk(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(f.root, replacedDir("lab", "web"))); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s: left put by: %v", how, err)
 		}
+		// It was running, and runs again on its old disk.
+		if last := f.sd.calls[len(f.sd.calls)-1]; last != "start spawnah-lab-vm-web.service" {
+			t.Errorf("%s: not started again: %q", how, f.sd.calls)
+		}
+	}
+}
+
+// A VM that was not running is not started by having its old disk put back.
+func TestPutBackLeavesAStoppedVMStopped(t *testing.T) {
+	f := newFixture(t)
+	manual := strings.Replace(spec, `memory = "4G"`, `memory = "4G"`+"\nautostart = false", 1)
+	f.converge(manual)
+	kept := filepath.Join(f.root, replacedDir("lab", "web"))
+	if err := os.MkdirAll(kept, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(kept, "disk.raw"), []byte("OLD"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	existing := f.existing()
+	for i := range existing {
+		existing[i].Active = false
+	}
+	c, _ := config.Parse(strings.Replace(manual, `memory = "4G"`, `memory = "4G"`+"\ncpus = 3", 1), t.TempDir())
+	f.sd.calls = nil
+	if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), existing)); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, f.vmFile("disk.raw")); got != "OLD" {
+		t.Errorf("not put back: disk = %q", got)
+	}
+	for _, call := range f.sd.calls {
+		if strings.HasPrefix(call, "start spawnah-lab-vm-web") || strings.HasPrefix(call, "restart spawnah-lab-vm-web") {
+			t.Errorf("started: %q", f.sd.calls)
+		}
+	}
+}
+
+// The unit puts back what a replace cut short put by before each start.
+func TestRestoreReplaced(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, resource.VMDir("lab", "web"))
+	kept := filepath.Join(root, replacedDir("lab", "web"))
+	if back, err := RestoreReplaced(root, "lab", "web"); back || err != nil {
+		t.Errorf("nothing put by: %v, %v", back, err)
+	}
+	for d, content := range map[string]string{dir: "half", kept: "OLD"} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "disk.raw"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if back, err := RestoreReplaced(root, "lab", "web"); !back || err != nil {
+		t.Fatalf("put back: %v, %v", back, err)
+	}
+	if got := read(t, filepath.Join(dir, "disk.raw")); got != "OLD" {
+		t.Errorf("disk = %q", got)
+	}
+	if _, err := os.Stat(kept); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("left put by: %v", err)
 	}
 }
 

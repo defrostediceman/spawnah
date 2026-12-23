@@ -191,6 +191,9 @@ func WritesVMUnit(act plan.Action) bool {
 }
 
 func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
+	// Set when a new unit that was not taken up could not be taken back: the
+	// old disk is then not put under it.
+	newUnitLeft := false
 	// Refused before anything changes, so the rest go on and no unit is
 	// written that would fail at start.
 	if a.VMSpawn != nil && WritesVMUnit(act) {
@@ -296,10 +299,16 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 				a.dropReplaced(act.Desired.Project, act.Desired.Name)
 				return
 			}
+			if newUnitLeft {
+				return
+			}
 			// Given up at the new unit, which is not there now: the old
 			// disk is the VM's again.
 			if _, serr := os.Stat(kept); errors.Is(serr, os.ErrNotExist) {
 				if rerr := os.Rename(kept+".gone", kept); rerr != nil {
+					if !errors.Is(rerr, os.ErrNotExist) {
+						err = errors.Join(err, fmt.Errorf("putting back the VM's old disk, kept in %s.gone: %w", kept, rerr))
+					}
 					return
 				}
 			}
@@ -308,8 +317,15 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 				err = errors.Join(err, rerr)
 				return
 			}
-			if back {
-				err = fmt.Errorf("%w (its old disk, TPM state and firmware variables were put back)", err)
+			if !back {
+				return
+			}
+			err = fmt.Errorf("%w (its old disk, TPM state and firmware variables were put back)", err)
+			// As it was: running, if it was.
+			if act.Existing.Active {
+				if serr := a.start(context.WithoutCancel(ctx), act.Desired.UnitName(), false); serr != nil {
+					err = errors.Join(err, serr)
+				}
 			}
 		}()
 	case plan.Create:
@@ -390,6 +406,7 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 	err = a.takeUp(ctx, r, act)
 	if err != nil && was != nil {
 		if werr := writeFile(f.Path, string(was), 0o644); werr != nil {
+			newUnitLeft = true
 			return errors.Join(err, fmt.Errorf("putting back the unit it replaces: %w", werr))
 		}
 		if rerr := a.Systemd.DaemonReload(context.WithoutCancel(ctx)); rerr != nil {
@@ -441,14 +458,26 @@ func (a *Applier) putBack(ctx context.Context, project, name string) (bool, erro
 	if err := a.Systemd.Stop(ctx, resource.UnitName(project, resource.KindVM, name)); err != nil {
 		return false, fail(err)
 	}
-	dir := a.path(resource.VMDir(project, name))
-	if err := os.RemoveAll(dir); err != nil {
-		return false, fail(err)
-	}
-	if err := os.Rename(kept, dir); err != nil {
+	if _, err := RestoreReplaced(a.Root, project, name); err != nil {
 		return false, fail(err)
 	}
 	return true, nil
+}
+
+// RestoreReplaced puts a VM's directory that a replace cut short put by back
+// in place of what it made, under root; the VM must not be running. A VM's
+// unit does it before each start, so no VM runs on a disk with its old one
+// put by beside it, to be put back over it at some later change.
+func RestoreReplaced(root, project, name string) (bool, error) {
+	dir := filepath.Join(root, resource.VMDir(project, name))
+	kept := filepath.Join(root, replacedDir(project, name))
+	if _, err := os.Stat(kept); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return false, err
+	}
+	return true, os.Rename(kept, dir)
 }
 
 // dropReplaced removes what a replace left past its point of no return: only
