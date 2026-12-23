@@ -275,7 +275,12 @@ func describe(a Action) string {
 
 // Render prints a plan and its summary line.
 func Render(w io.Writer, actions []Action) {
-	if len(actions) == 0 {
+	RenderLeft(w, actions, nil)
+}
+
+// RenderLeft is Render with data disks of VMs that are gone, which go too.
+func RenderLeft(w io.Writer, actions []Action, volumes []string) {
+	if len(actions) == 0 && len(volumes) == 0 {
 		fmt.Fprintln(w, "No changes. The host matches the spec.")
 		return
 	}
@@ -283,10 +288,17 @@ func Render(w io.Writer, actions []Action) {
 	for _, a := range actions {
 		width = max(width, len(a.ID()))
 	}
+	for _, v := range volumes {
+		width = max(width, len(v))
+	}
 	counts := map[Op]int{}
 	for _, a := range actions {
 		counts[a.Op]++
 		fmt.Fprintf(w, "%4s %-*s  %s\n", symbols[a.Op], width, a.ID(), describe(a))
+	}
+	for _, v := range volumes {
+		counts[Delete]++
+		fmt.Fprintf(w, "%4s %-*s  %s\n", symbols[Delete], width, v, "delete (a data disk its VM left, DATA ON IT IS LOST)")
 	}
 	var parts []string
 	for _, c := range []struct {

@@ -309,7 +309,7 @@ func (s *apiServer) destroy(ctx context.Context, c *varlink.Call) (any, error) {
 		}
 		failed := s.run(ctx, cfg, actions)
 		if len(failed) == 0 {
-			if err := a.CleanProject(project); err != nil {
+			if err := a.CleanProject(project, left); err != nil {
 				return nil, err
 			}
 		}

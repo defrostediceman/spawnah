@@ -1821,7 +1821,8 @@ func TestDestroyAsksAboutLeftDataDisks(t *testing.T) {
 		return err == nil
 	}
 	code, out := runIt("destroy")
-	if code != exitError || strings.Contains(out, "No changes") || !strings.Contains(out, "- "+left+"  delete (a data disk its VM left, DATA ON IT IS LOST)") ||
+	if code != exitError || strings.Contains(out, "No changes") || !strings.Contains(out, "   - "+left+"  delete (a data disk its VM left, DATA ON IT IS LOST)") ||
+		!strings.Contains(out, "Plan: 2 to delete.") ||
 		!strings.Contains(out, "This destroys 2 data disks left by VMs that are gone") || !strings.Contains(out, "nothing was changed") {
 		t.Errorf("no VMs, no answer: code %d\n%s", code, out)
 	}
