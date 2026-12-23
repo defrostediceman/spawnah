@@ -1162,11 +1162,11 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 			if len(batch) == 0 {
 				continue
 			}
-			if err := e.applyLocked(ctx, cfg, batch, e.vmspawnCheck(ctx, batch)); err != nil {
-				errs = append(errs, fmt.Errorf("%s: %w", batch[0].ID(), err))
-				continue
+			ok, err := e.applyDone(ctx, cfg, batch, e.vmspawnCheck(ctx, batch))
+			done = append(done, ok...)
+			if err != nil {
+				errs = append(errs, err)
 			}
-			done = append(done, batch...)
 		}
 		e.dropSuperseded(superseded(done))
 		if applyErr = errors.Join(errs...); applyErr == nil {
@@ -1240,10 +1240,11 @@ func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error
 		return exitError, errNotConfirmed
 	}
 	fmt.Fprintln(e.stdout)
-	if err := e.applyLocked(ctx, cfg, actions, check); err != nil {
+	done, err := e.applyDone(ctx, cfg, actions, check)
+	e.dropSuperseded(superseded(done))
+	if err != nil {
 		return exitError, err
 	}
-	e.dropSuperseded(superseded(actions))
 	fmt.Fprintln(e.stdout, "\nDone.")
 	return exitOK, nil
 }
@@ -1684,6 +1685,22 @@ func (e env) applyLocked(ctx context.Context, cfg *config.Config, actions []plan
 	a := e.applier(cfg)
 	a.VMSpawn = check
 	return a.Apply(ctx, actions)
+}
+
+// applyDone applies a plan as applyLocked does, and returns with its error
+// the actions that did not fail. A plan refused before anything was done has
+// none.
+func (e env) applyDone(ctx context.Context, cfg *config.Config, actions []plan.Action, check func(*resource.VM) error) ([]plan.Action, error) {
+	var failed []string
+	e.failed = func(id string, _ error) { failed = append(failed, id) }
+	err := e.applyLocked(ctx, cfg, actions, check)
+	if err == nil {
+		return actions, nil
+	}
+	if len(failed) == 0 {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(actions), func(a plan.Action) bool { return slices.Contains(failed, a.ID()) }), err
 }
 
 // vmspawnCheck refuses each VM's unit where this host's systemd-vmspawn is
