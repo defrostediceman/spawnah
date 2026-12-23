@@ -740,9 +740,14 @@ func looksSecret(name string) bool {
 // whose values convert does not know, with what each is.
 func (c *converter) env(who string, kc kubeContainer) (map[string]string, map[string]string) {
 	env, unknown := map[string]string{}, map[string]string{}
+	// Each source replaces what came before it, whether or not its value
+	// can be converted: a value refused leaves no earlier one in its place.
 	set := func(name, value, from string) {
+		delete(unknown, name)
 		if !config.ValidEnv(name, value) {
 			c.warn(who, "env %s%s: not converted: a name is letters, digits and \"_\", and a value has no line break or other control character", name, from)
+			delete(env, name)
+			unknown[name] = "a value convert refused"
 			return
 		}
 		env[name] = value
@@ -767,9 +772,13 @@ func (c *converter) env(who string, kc kubeContainer) (map[string]string, map[st
 			c.secretWarning(who, "envFrom", name, "")
 			keys, known := c.secrets[name]
 			for _, k := range keys {
+				delete(env, ef.Prefix+k)
 				unknown[ef.Prefix+k] = "the value of Secret " + name + ", which is not converted"
 			}
 			if !known {
+				if len(env) > 0 {
+					c.warn(who, "envFrom Secret %s: not in the input; any of the variables before it that it sets would take its value, not the one converted", name)
+				}
 				unknown["*"] = name
 			}
 		}
