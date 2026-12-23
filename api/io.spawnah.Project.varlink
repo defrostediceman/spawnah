@@ -136,7 +136,7 @@ method Restart(namespace: string, names: []string) -> (errors: []ResourceError)
 
 # One VM: a new disk from its image or import, with fresh firmware variables
 # and TPM state. All or nothing.
-# Errors: NotFound, DataLossRefused.
+# Errors: NotFound, DataLossRefused, CeilingExceeded.
 method Reset(namespace: string, name: string, allow_data_loss: bool) -> ()
 
 # Removes every resource of the namespace, disks included. complete is false

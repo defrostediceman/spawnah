@@ -765,3 +765,39 @@ func TestAPIMethodsMatchIDL(t *testing.T) {
 		t.Errorf("IDL %v\nserved %v", idl, served)
 	}
 }
+
+// Reset makes a VM as its namespace's spec says, which an Apply that failed
+// may have left asking for more than the VM has: it is held to the ceilings
+// as Apply is.
+func TestAPIResetHeldToCeilings(t *testing.T) {
+	f := apiFixture(t)
+	f.env.root = true
+	vm := func(memory string) string {
+		return `{"vm": {"r1": {"image": "quay.io/fedora/fedora-bootc:45", "memory": "` + memory + `"}}}`
+	}
+	f.applied("lb0", "lab-a", vm("2G"))
+	rec, _ := json.Marshal(apiRecord{Client: "lab", Namespace: "lab-a", Spec: json.RawMessage(vm("6G"))})
+	if err := os.WriteFile(filepath.Join(f.env.dataRoot, resource.ProjectDir("lb0"), apiRecordFile), rec, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.applied("lb1", "lab-b", vm("4G"))
+	unitFile := filepath.Join(f.env.unitDir, "spawnah-lb0-vm-r1.service")
+	before, err := os.ReadFile(unitFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ran []string
+	f.env.run = func(_ context.Context, name string, _ ...string) ([]byte, error) {
+		ran = append(ran, name)
+		return nil, fmt.Errorf("%s: not here", name)
+	}
+	sd := f.env.systemd.(*fakeState)
+	sd.calls = nil
+	r := f.call(1000, "Reset", map[string]any{"namespace": "lab-a", "name": "r1", "allow_data_loss": true})
+	if errorOf(r) != "CeilingExceeded" || param(r, "resource") != "memory" || param(r, "requested") != float64(10<<30) {
+		t.Errorf("reset over the ceiling: %v", r)
+	}
+	if after, err := os.ReadFile(unitFile); err != nil || !bytes.Equal(after, before) || len(sd.calls)+len(ran) != 0 {
+		t.Errorf("reset ran: %v %v %v", err, sd.calls, ran)
+	}
+}

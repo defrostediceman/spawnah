@@ -459,12 +459,7 @@ func (s *apiServer) ceilings(ctx context.Context, project string, desired []reso
 			return err
 		}
 		for _, x := range existing {
-			r := resource.Resource{Kind: x.Kind}
-			if x.Kind == resource.KindVM {
-				r.VM = &resource.VM{}
-				_ = json.Unmarshal([]byte(x.Spec), r.VM)
-			}
-			u.add(counted(r))
+			u.add(counted(asMade(x)))
 		}
 	}
 	if serr != nil {
@@ -488,6 +483,16 @@ func (s *apiServer) ceilings(ctx context.Context, project string, desired []reso
 		}
 	}
 	return nil
+}
+
+// asMade is what an existing resource takes, as its unit was made.
+func asMade(x host.Existing) resource.Resource {
+	r := resource.Resource{Kind: x.Kind, Name: x.Name}
+	if x.Kind == resource.KindVM {
+		r.VM = &resource.VM{}
+		_ = json.Unmarshal([]byte(x.Spec), r.VM)
+	}
+	return r
 }
 
 func toAPIActions(actions []plan.Action) []apiAction {
