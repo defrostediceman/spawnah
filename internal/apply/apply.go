@@ -210,9 +210,8 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 			return err
 		}
 		a.dropReplaced(act.Desired.Project, act.Desired.Name)
-		// Started as it was, not enabled: one kept from boot stays so. A
-		// replace stops it again at once.
-		if back && act.Existing.Active && act.Op != plan.Replace {
+		// Started as it was, not enabled: one kept from boot stays so.
+		if back && act.Existing.Active {
 			if err := a.startAgain(ctx, act.Desired.UnitName()); err != nil {
 				return err
 			}
@@ -284,6 +283,21 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 		} else if _, err := a.Base(ctx, act.Desired.VM, act.Desired.ImageDigest != ""); err != nil {
 			return err
 		}
+		// Held from before it is put by until the replace is done, the lock
+		// going with the directory when it is renamed: a start from outside
+		// spawnah while the replace runs fails, and never puts it back from
+		// under the replace.
+		dir := a.path(resource.VMDir(act.Desired.Project, act.Desired.Name))
+		lock, lerr := os.Open(dir)
+		switch {
+		case lerr == nil:
+			defer lock.Close()
+			if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil { //nolint:gosec // a descriptor fits an int
+				return err
+			}
+		case !errors.Is(lerr, os.ErrNotExist):
+			return lerr
+		}
 		if err := a.Systemd.Stop(ctx, act.Desired.UnitName()); err != nil {
 			return err
 		}
@@ -292,16 +306,8 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 		// until the new VM is in place, and back if it cannot be: a replace
 		// that fails loses nothing.
 		kept := a.path(replacedDir(act.Desired.Project, act.Desired.Name))
-		if err := os.Rename(a.path(resource.VMDir(act.Desired.Project, act.Desired.Name)), kept); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := os.Rename(dir, kept); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
-		}
-		// Held while the replace runs: a start from outside spawnah, which
-		// would put it back, sees the replace is going on and waits for it.
-		if lock, err := os.Open(kept); err == nil {
-			defer lock.Close()
-			if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil { //nolint:gosec // a descriptor fits an int
-				return err
-			}
 		}
 		defer func() {
 			if err == nil {
@@ -498,7 +504,9 @@ var ErrReplacing = errors.New("a replace of the VM is going on")
 // RestoreReplaced puts a VM's directory that a replace cut short put by back
 // in place of what it made, under root; the VM must not be running. A VM's
 // unit does it before each start, so no VM runs on a disk with its old one
-// put by beside it, to be put back over it at some later change.
+// put by beside it, to be put back over it at some later change. While a
+// replace runs it answers ErrReplacing and the start fails; systemd's
+// Restart=, or the replace itself, starts the VM after.
 func RestoreReplaced(root, project, name string) (bool, error) {
 	lock, err := os.Open(filepath.Join(root, replacedDir(project, name)))
 	if errors.Is(err, os.ErrNotExist) {
@@ -514,7 +522,7 @@ func RestoreReplaced(root, project, name string) (bool, error) {
 		}
 		return false, err
 	}
-	// Put back by the replace itself while the lock was waited for.
+	// Put back, or past its point of no return, since it was opened.
 	if _, err := os.Stat(filepath.Join(root, replacedDir(project, name))); errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
