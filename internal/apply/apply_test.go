@@ -302,6 +302,46 @@ func TestFailedReplaceKeepsTheOldDisk(t *testing.T) {
 	}
 }
 
+// A replace cut short by a crash, once the VM's directory was put by, loses
+// nothing at the next run: neither a replace again that fails, nor a start.
+func TestCutShortReplaceIsPutBack(t *testing.T) {
+	for _, next := range []string{"replace", "start"} {
+		f := newFixture(t)
+		f.converge(spec)
+		if err := os.WriteFile(f.vmFile("disk.raw"), []byte("guest wrote this"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Where the crash left it: put by, and a half-made disk in its place.
+		kept := filepath.Join(f.root, replacedDir("lab", "web"))
+		if err := os.Rename(filepath.Dir(f.vmFile("disk.raw")), kept); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(f.vmFile("disk.raw")), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f.vmFile("disk.raw"), []byte("half"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		existing := f.existing()
+		for i := range existing {
+			existing[i].Active = false
+		}
+		text := spec
+		if next == "replace" {
+			text = strings.Replace(spec, `memory = "4G"`, `disk = "40G"`, 1)
+			f.a.Base = func(context.Context, *resource.VM, bool) (string, error) { return "", errors.New("no such image") }
+		}
+		c, _ := config.Parse(text, t.TempDir())
+		_ = f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), existing))
+		if got := read(t, f.vmFile("disk.raw")); got != "guest wrote this" {
+			t.Errorf("%s: disk = %q", next, got)
+		}
+		if _, err := os.Stat(kept); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: left put by: %v", next, err)
+		}
+	}
+}
+
 // What a replace cut short put by goes when the VM is made or deleted.
 func TestLeftoverReplacedDirIsRemoved(t *testing.T) {
 	f := newFixture(t)

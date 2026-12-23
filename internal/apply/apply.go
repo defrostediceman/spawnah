@@ -198,6 +198,13 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 			return err
 		}
 	}
+	// A replace cut short, by a crash or a kill, left the VM's old disk put
+	// by: it is the VM's, whatever is done to it now.
+	if act.Desired != nil && act.Desired.Kind == resource.KindVM && act.Existing != nil && act.Op != plan.Delete {
+		if err := a.putBack(ctx, act.Desired.Project, act.Desired.Name); err != nil {
+			return err
+		}
+	}
 	switch act.Op {
 	case plan.Delete:
 		return a.remove(ctx, *act.Existing)
@@ -273,22 +280,22 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 		// that fails loses nothing.
 		dir := a.path(resource.VMDir(act.Desired.Project, act.Desired.Name))
 		kept := a.path(replacedDir(act.Desired.Project, act.Desired.Name))
-		if err := os.RemoveAll(kept); err != nil {
-			return err
-		}
 		if err := os.Rename(dir, kept); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		defer func() {
 			if err == nil {
-				err = os.RemoveAll(kept)
+				// The new VM is in place: what is left is only space.
+				if rerr := os.RemoveAll(kept); rerr != nil {
+					a.Logf("%s: removing the old disk, kept in %s: %v", act.ID(), kept, rerr)
+				}
 				return
 			}
 			if _, serr := os.Stat(kept); serr != nil {
 				return
 			}
-			if rerr := errors.Join(os.RemoveAll(dir), os.Rename(kept, dir)); rerr != nil {
-				err = errors.Join(err, fmt.Errorf("putting back the VM's old disk, kept in %s: %w", kept, rerr))
+			if rerr := a.putBack(context.WithoutCancel(ctx), act.Desired.Project, act.Desired.Name); rerr != nil {
+				err = errors.Join(err, rerr)
 				return
 			}
 			err = fmt.Errorf("%w (its old disk, TPM state and firmware variables were put back)", err)
@@ -367,6 +374,30 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 // VM's name has no ".", so it is no other VM's.
 func replacedDir(project, name string) string {
 	return resource.VMDir(project, name) + ".replaced"
+}
+
+// putBack puts a VM's directory that a replace put by back in place of what
+// the replace made, the VM stopped first: a start it was given may still be
+// going, and its disk and TPM state are about to be swapped from under it.
+func (a *Applier) putBack(ctx context.Context, project, name string) error {
+	kept := a.path(replacedDir(project, name))
+	if _, err := os.Stat(kept); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	fail := func(err error) error {
+		return fmt.Errorf("putting back the VM's old disk, kept in %s: %w", kept, err)
+	}
+	if err := a.Systemd.Stop(ctx, resource.UnitName(project, resource.KindVM, name)); err != nil {
+		return fail(err)
+	}
+	dir := a.path(resource.VMDir(project, name))
+	if err := os.RemoveAll(dir); err != nil {
+		return fail(err)
+	}
+	if err := os.Rename(kept, dir); err != nil {
+		return fail(err)
+	}
+	return nil
 }
 
 // removeVMDirs removes a VM's directory, and one a replace cut short put by.
