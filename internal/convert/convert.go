@@ -688,8 +688,8 @@ func (c *converter) container(p pod, kc kubeContainer, name string, vols map[str
 		}
 	}
 	if kc.WorkingDir != "" {
-		if config.ValidBindPath(kc.WorkingDir) {
-			ct.Workdir = kc.WorkingDir
+		if wd := cleanAbs(kc.WorkingDir); config.ValidBindPath(wd) {
+			ct.Workdir = wd
 		} else {
 			c.warn(who, "workingDir %q: not converted: spawnah takes a full path, of ASCII with no space or any of %s", kc.WorkingDir, refused)
 		}
@@ -1050,6 +1050,16 @@ func (c *converter) portWarnings(who, name string, ports []port) {
 	}
 }
 
+// cleanAbs is a full path as Kubernetes and podman take it, with a "/" at
+// its end or "//" in it: as spawnah takes it, without. Any other is as it is,
+// to be refused.
+func cleanAbs(p string) string {
+	if !strings.HasPrefix(p, "/") {
+		return p
+	}
+	return path.Clean(p)
+}
+
 // binds turns a container's volume mounts into binds of the host's paths.
 func (c *converter) binds(p pod, who string, kc kubeContainer, vols map[string]volume, users map[string][]string) []string {
 	var binds, targets []string
@@ -1071,7 +1081,7 @@ func (c *converter) binds(p pod, who string, kc kubeContainer, vols map[string]v
 			case "DirectoryOrCreate", "FileOrCreate":
 				c.warn(who, "%s: %s is not made by spawnah: make it on the host", at, v.HostPath.Path)
 			}
-			host = v.HostPath.Path
+			host = cleanAbs(v.HostPath.Path)
 		case v.PersistentVolumeClaim != nil:
 			cl := v.PersistentVolumeClaim.ClaimName
 			c.used["PersistentVolumeClaim/"+cl] = true
@@ -1128,7 +1138,7 @@ func (c *converter) binds(p pod, who string, kc kubeContainer, vols map[string]v
 			host = path.Join(host, sub)
 			c.warn(who, "%s: subPath %s: is the bind of %s, which must be there", at, m.SubPath, host)
 		}
-		target := m.MountPath
+		target := cleanAbs(m.MountPath)
 		switch {
 		case !config.ValidBindPath(host) || !config.ValidBindPath(target):
 			c.warn(who, "%s: not converted: a bind takes full paths, of ASCII with no space or any of %s", at, refused)
