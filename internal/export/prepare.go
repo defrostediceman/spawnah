@@ -64,7 +64,7 @@ func (x *exporter) prepareVM(r resource.Resource, dir string) []string {
 		if in := v.Install; in != nil {
 			opts = image.Options{Filesystem: in.Filesystem, Bootloader: in.Bootloader, Composefs: in.Composefs, KernelArgs: in.KernelArgs}
 		}
-		p.run(append([]string{"/usr/bin/podman"}, image.InstallArgs(v.Image, work, podman, opts)...)...)
+		p.run(append([]string{"/usr/bin/podman"}, image.InstallArgs(v.Image, "", work, podman, opts)...)...)
 		p.finish(made, 0)
 		x.warn(r, "image", "the host needs podman, to build the disk at the first start")
 	}
