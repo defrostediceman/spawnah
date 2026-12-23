@@ -823,3 +823,25 @@ func TestRenamedOnce(t *testing.T) {
 		t.Errorf("warnings:\n%s", strings.Join(warnings, "\n"))
 	}
 }
+
+// A path with a "/" at its end, which Kubernetes and podman take, is taken
+// without it, not refused.
+func TestTrailingSlashPaths(t *testing.T) {
+	c, warnings := convert(t, `kind: Pod
+metadata: {name: web}
+spec:
+  containers:
+  - name: app
+    image: docker.io/library/nginx:1
+    workingDir: /app/
+    volumeMounts:
+    - {name: html, mountPath: /usr/share/nginx/html/}
+  volumes:
+  - name: html
+    hostPath: {path: /srv/www/, type: Directory}
+`, Options{})
+	ct := c.Containers["app"]
+	if !slices.Equal(ct.Binds, []string{"/srv/www:/usr/share/nginx/html"}) || ct.Workdir != "/app" {
+		t.Errorf("binds %q, workdir %q; warnings %q", ct.Binds, ct.Workdir, warnings)
+	}
+}
