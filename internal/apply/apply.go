@@ -321,9 +321,31 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 		}
 	}
 	f := unit.Render(r, a.Unit)
+	// The unit it replaces is put back if the new one is not taken up: what
+	// runs is still the old, and the next plan must say so and not find the
+	// new one there, done.
+	var was []byte
+	if act.Existing != nil {
+		var err error
+		if was, err = os.ReadFile(f.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
 	if err := writeFile(f.Path, f.Content, 0o644); err != nil {
 		return err
 	}
+	err := a.takeUp(ctx, r, act)
+	if err != nil && was != nil {
+		if werr := writeFile(f.Path, string(was), 0o644); werr != nil {
+			return errors.Join(err, fmt.Errorf("putting back the unit it replaces: %w", werr))
+		}
+		_ = a.Systemd.DaemonReload(context.WithoutCancel(ctx))
+	}
+	return err
+}
+
+// takeUp has systemd take up a unit just written, and starts or restarts it.
+func (a *Applier) takeUp(ctx context.Context, r resource.Resource, act plan.Action) error {
 	if err := a.Systemd.DaemonReload(ctx); err != nil {
 		return err
 	}
