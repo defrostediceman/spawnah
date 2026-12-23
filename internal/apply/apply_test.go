@@ -12,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/host"
@@ -460,6 +461,46 @@ func TestPutBackBeforeAFailedReplaceStartsTheVM(t *testing.T) {
 	}
 	if last := f.sd.calls[len(f.sd.calls)-1]; last != "start spawnah-lab-vm-web.service" {
 		t.Errorf("not started again: %q", f.sd.calls)
+	}
+}
+
+// spawnah puts back what a cut-short replace put by only once vm-run, which
+// holds it while it puts it back itself, is done: the two never at once.
+func TestPutBackWaitsForVMRun(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	kept := filepath.Join(f.root, replacedDir("lab", "web"))
+	if err := os.MkdirAll(kept, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := os.Open(kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := config.Parse(strings.Replace(spec, `memory = "4G"`, `memory = "4G"`+"\ncpus = 3", 1), t.TempDir())
+	actions := plan.Diff(resource.FromConfig(c), f.existing())
+	done := make(chan error, 1)
+	go func() { done <- f.a.Apply(context.Background(), actions) }()
+	select {
+	case err := <-done:
+		t.Fatalf("did not wait for the lock: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	// As vm-run would: put back, then let go.
+	if err := os.RemoveAll(filepath.Dir(f.vmFile("disk.raw"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(kept, filepath.Dir(f.vmFile("disk.raw"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
 
