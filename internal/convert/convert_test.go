@@ -143,7 +143,7 @@ func TestContainer(t *testing.T) {
 			warn: []string{"args: $(APP_TOKEN) is left as it is written, as it is the value of Secret s", "args: $(OTHER) is left as it is written, as podman leaves it"}},
 		{name: "$(VAR) of an envFrom secret not in the input", in: podYAML("args: [\"$(TOKEN)\"]\nenvFrom:\n- secretRef: {name: s}"),
 			want: config.Container{Command: []string{"$(TOKEN)"}},
-			warn: []string{"args: $(TOKEN) is left as it is written: the container has no such env variable, unless it is one of Secret s's"}},
+			warn: []string{"args: $(TOKEN) is left as it is written: the container has no such env variable, unless it is one of those of Secret s, not in the input"}},
 		{name: "configMapKeyRef", in: podYAML("env:\n- name: LEVEL\n  valueFrom:\n    configMapKeyRef:\n      name: cfg\n      key: level",
 			"---\nkind: ConfigMap\napiVersion: v1\nmetadata:\n  name: cfg\ndata:\n  level: info\n"),
 			want: config.Container{Env: map[string]string{"LEVEL": "info"}}},
@@ -901,6 +901,7 @@ spec:
     command: [/bin/sh, -c, "echo $(DB_HOST) $(MODE) $(EXTRA)"]
     envFrom:
     - configMapRef: {name: cm}
+    - secretRef: {name: hidden}
     - configMapRef: {name: gone}
     env:
     - name: DB_HOST
@@ -913,7 +914,7 @@ spec:
 	if strings.Contains(strings.Join(ct.Command, " "), "placeholder") {
 		t.Errorf("command: %q", ct.Command)
 	}
-	if !hasWarning(warnings, "envFrom ConfigMap gone: any of the variables before it") || !hasWarning(warnings, "one of ConfigMap gone's") {
+	if !hasWarning(warnings, "envFrom ConfigMap gone: any of the variables before it") || !hasWarning(warnings, "one of those of Secret hidden or ConfigMap gone") {
 		t.Errorf("warnings: %q", warnings)
 	}
 }
