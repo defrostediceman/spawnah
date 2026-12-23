@@ -765,3 +765,34 @@ func TestAPIMethodsMatchIDL(t *testing.T) {
 		t.Errorf("IDL %v\nserved %v", idl, served)
 	}
 }
+
+// A namespace made under a policy since narrowed is still read and worked as
+// it was made; Reset, which makes a VM again, is held to the policy as it is.
+func TestAPINarrowedPolicy(t *testing.T) {
+	f := apiFixture(t)
+	f.env.root = true
+	f.applied("lb0", "lab-a", apiSpec)
+	narrowed := strings.Replace(testPolicy, `images = ["quay.io/fedora/", "quay.io/a/"]`, `images = ["quay.io/a/"]`, 1)
+	if err := os.WriteFile(filepath.Join(f.env.policyDir, "lab.toml"), []byte(narrowed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := f.call(1000, "List", map[string]any{"namespace": "lab-a"})
+	if res, _ := param(r, "resources").([]any); errorOf(r) != "" || param(r, "complete") != true || len(res) != 3 {
+		t.Errorf("list: %v", r)
+	}
+	sd := f.env.systemd.(*fakeState)
+	sd.calls = nil
+	if r := f.call(1000, "Stop", map[string]any{"namespace": "lab-a", "names": []string{"r1"}}); errorOf(r) != "" ||
+		!slices.Contains(sd.calls, "stop spawnah-lb0-vm-r1.service") {
+		t.Errorf("stop: %v %v", r, sd.calls)
+	}
+	r = f.call(1000, "Reset", map[string]any{"namespace": "lab-a", "name": "r1", "allow_data_loss": true})
+	if msg, _ := param(r, "message").(string); errorOf(r) != "InvalidSpec" || param(r, "id") != "vm.r1" ||
+		!strings.Contains(msg, "not among the images this client may use") {
+		t.Errorf("reset of an image no longer allowed: %v", r)
+	}
+	// A new spec is held to the policy as it is.
+	if r := f.call(1000, "Plan", map[string]any{"namespace": "lab-a", "spec": json.RawMessage(apiSpec)}); errorOf(r) != "InvalidSpec" {
+		t.Errorf("plan: %v", r)
+	}
+}

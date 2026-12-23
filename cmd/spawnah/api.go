@@ -322,8 +322,46 @@ func apiRevision(existing []host.Existing) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-// config is the spec as the project's, once vetted.
+// config is the spec as the project's, once vetted and held to the policy.
 func (s *apiServer) config(raw json.RawMessage, project string) (*config.Config, map[string]any, error) {
+	cfg, spec, err := parseSpec(raw, project)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, name := range vmNames(cfg) {
+		if err := s.allowed(cfg, name); err != nil {
+			return nil, nil, err
+		}
+	}
+	return cfg, spec, nil
+}
+
+// recorded is the spec a namespace was last applied with, as the project's.
+// It is not held to the policy again, so what was made under a policy root
+// has since narrowed can still be read, started and stopped.
+func recorded(rec *apiRecord, project string) *config.Config {
+	cfg, _, err := parseSpec(rec.Spec, project)
+	if err != nil {
+		return &config.Config{Project: project}
+	}
+	return cfg
+}
+
+// allowed says whether the policy lets the VM be made as the spec says.
+func (s *apiServer) allowed(cfg *config.Config, name string) error {
+	v := cfg.VMs[name]
+	if v.Image != "" && !s.pol.AllowsImage(v.Image) {
+		return invalidSpec("vm."+name, fmt.Sprintf("vm.%s.image: %s is not among the images this client may use", name, v.Image),
+			"the host's policy for this client allows images from: "+strings.Join(s.pol.Images, ", "))
+	}
+	if v.DiskImport != "" {
+		return s.checkImport(name, v.DiskImport)
+	}
+	return nil
+}
+
+// parseSpec is the spec as the project's, once vetted.
+func parseSpec(raw json.RawMessage, project string) (*config.Config, map[string]any, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var spec map[string]any
@@ -341,18 +379,6 @@ func (s *apiServer) config(raw json.RawMessage, project string) (*config.Config,
 	cfg, err := config.Parse(data, "/nonexistent")
 	if err != nil {
 		return nil, nil, specInvalid(err)
-	}
-	for _, name := range vmNames(cfg) {
-		v := cfg.VMs[name]
-		if v.Image != "" && !s.pol.AllowsImage(v.Image) {
-			return nil, nil, invalidSpec("vm."+name, fmt.Sprintf("vm.%s.image: %s is not among the images this client may use", name, v.Image),
-				"the host's policy for this client allows images from: "+strings.Join(s.pol.Images, ", "))
-		}
-		if v.DiskImport != "" {
-			if err := s.checkImport(name, v.DiskImport); err != nil {
-				return nil, nil, err
-			}
-		}
 	}
 	return cfg, spec, nil
 }
@@ -532,10 +558,7 @@ func (s *apiServer) resources(ctx context.Context, ns string) (out []apiResource
 	}
 	var spec map[string]map[string]json.RawMessage
 	_ = json.Unmarshal(rec.Spec, &spec)
-	cfg := &config.Config{Project: project}
-	if c, _, err := s.config(rec.Spec, project); err == nil {
-		cfg = c
-	}
+	cfg := recorded(rec, project)
 	complete = len(plan.DiffReplacing(resource.FromConfig(cfg), existing, nil)) == 0
 	rows := s.e.statusRows(ctx, cfg)
 	out = []apiResource{}

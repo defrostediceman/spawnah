@@ -54,6 +54,9 @@ networks = 32
   client's.
 - The ceilings protect the host. A client keeps its own quotas for its own
   users.
+- A policy narrowed holds what is made from then on. What a namespace has
+  already is still listed, started and stopped; `Plan`, `Apply` and `Reset`
+  hold its VMs to the policy as it is.
 
 ## What is refused
 
