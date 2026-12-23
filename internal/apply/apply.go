@@ -205,7 +205,7 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 	// by: it is the VM's, whatever is done to it now. One that was running
 	// runs again, on it.
 	if act.Desired != nil && act.Desired.Kind == resource.KindVM && act.Existing != nil && act.Op != plan.Delete {
-		back, err := a.putBack(ctx, act.Desired.Project, act.Desired.Name)
+		back, err := a.putBack(ctx, act.Desired.Project, act.Desired.Name, true)
 		if err != nil {
 			return err
 		}
@@ -332,7 +332,7 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 					return
 				}
 			}
-			back, rerr := a.putBack(context.WithoutCancel(ctx), act.Desired.Project, act.Desired.Name)
+			back, rerr := a.putBack(context.WithoutCancel(ctx), act.Desired.Project, act.Desired.Name, false)
 			if rerr != nil {
 				err = errors.Join(err, rerr)
 				return
@@ -480,13 +480,30 @@ func replacedDir(project, name string) string {
 // going, and its disk and TPM state are about to be swapped from under it.
 // What is put by under that name was put by before any new unit was
 // written: the replace renames it at that point.
-func (a *Applier) putBack(ctx context.Context, project, name string) (bool, error) {
+//
+// locked takes the lock on it that vm-run takes, so that the two never put
+// it back at once; the replace that holds the lock puts it back unlocked.
+func (a *Applier) putBack(ctx context.Context, project, name string, locked bool) (bool, error) {
 	kept := a.path(replacedDir(project, name))
-	if _, err := os.Stat(kept); errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
 	fail := func(err error) error {
 		return fmt.Errorf("putting back the VM's old disk, kept in %s: %w", kept, err)
+	}
+	if locked {
+		lock, err := os.Open(kept)
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fail(err)
+		}
+		defer lock.Close()
+		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil { //nolint:gosec // a descriptor fits an int
+			return false, fail(err)
+		}
+	}
+	// Put back by vm-run since it was looked for, or not there at all.
+	if _, err := os.Stat(kept); errors.Is(err, os.ErrNotExist) {
+		return false, nil
 	}
 	if err := a.Systemd.Stop(ctx, resource.UnitName(project, resource.KindVM, name)); err != nil {
 		return false, fail(err)
