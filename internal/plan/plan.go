@@ -178,9 +178,35 @@ func DiffReplacing(desired []resource.Resource, existing []host.Existing, replac
 		}
 	}
 
-	out := append(vmDeletes, nets...)
+	// A departing network whose subnet a network being made or changed takes,
+	// as one renamed in the spec, goes first: a bridge cannot have a subnet
+	// another still has, and the new network would fail at its start for ever.
+	// The rest go last, once the VMs are off them.
+	var early, late []Action
+	for _, a := range netDeletes {
+		if subnetTaken(a.Existing, nets) {
+			early = append(early, a)
+		} else {
+			late = append(late, a)
+		}
+	}
+	out := append(vmDeletes, early...)
+	out = append(out, nets...)
 	out = append(out, vms...)
-	return append(out, netDeletes...)
+	return append(out, late...)
+}
+
+// subnetTaken reports whether a network that exists has a subnet that one of
+// the networks the actions make or change would have.
+func subnetTaken(e *host.Existing, nets []Action) bool {
+	var was resource.Network
+	if json.Unmarshal([]byte(e.Spec), &was) != nil || !was.Subnet.IsValid() {
+		return false
+	}
+	return slices.ContainsFunc(nets, func(a Action) bool {
+		n := a.Desired.Network
+		return n != nil && n.Subnet.IsValid() && n.Subnet.Overlaps(was.Subnet)
+	})
 }
 
 // DestroyAll returns the actions that remove everything that exists.
