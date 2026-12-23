@@ -905,3 +905,36 @@ spec:
 		t.Errorf("warnings: %q", warnings)
 	}
 }
+
+// A ConfigMap that is not in the input, by envFrom or by key, replaces the
+// value before it as one in the input would: the earlier value is not kept.
+func TestEnvMissingConfigMapReplaces(t *testing.T) {
+	c, warnings := convert(t, `kind: ConfigMap
+metadata: {name: cm}
+data: {DB_HOST: placeholder, MODE: dev}
+---
+kind: Pod
+metadata: {name: web}
+spec:
+  containers:
+  - name: app
+    image: docker.io/library/busybox:1
+    command: [/bin/sh, -c, "echo $(DB_HOST) $(MODE) $(EXTRA)"]
+    envFrom:
+    - configMapRef: {name: cm}
+    - configMapRef: {name: gone}
+    env:
+    - name: DB_HOST
+      valueFrom: {configMapKeyRef: {name: other, key: host}}
+`, Options{})
+	ct := c.Containers["app"]
+	if _, ok := ct.Env["DB_HOST"]; ok {
+		t.Errorf("DB_HOST kept the value before it: %q", ct.Env)
+	}
+	if strings.Contains(strings.Join(ct.Command, " "), "placeholder") {
+		t.Errorf("command: %q", ct.Command)
+	}
+	if !hasWarning(warnings, "envFrom ConfigMap gone: any of the variables before it") || !hasWarning(warnings, "one of ConfigMap gone's") {
+		t.Errorf("warnings: %q", warnings)
+	}
+}
