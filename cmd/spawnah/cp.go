@@ -353,6 +353,9 @@ func cpCopy(src cpSide, sa cpArg, dst cpSide, da cpArg) error {
 		return cpInto(src, sDir, sName, sfi, dst, dp, base, path.Join(dp, base))
 	case err == nil && sfi.IsDir():
 		return fmt.Errorf("cannot copy directory /%s onto file /%s", sp, dp)
+	case err == nil && da.dir:
+		// DST/ names a directory: a file there is not written over.
+		return fmt.Errorf("/%s: not a directory", dp)
 	case err == nil:
 	case errors.Is(err, fs.ErrNotExist):
 		if da.dir {

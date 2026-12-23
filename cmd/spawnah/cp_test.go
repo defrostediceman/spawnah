@@ -206,6 +206,7 @@ func TestCp(t *testing.T) {
 		t.Errorf("fifo: code %d\n%s", code, out)
 	}
 
+	write(filepath.Join(ctRoot, "tmp/keep"), "keep")
 	for _, c := range []struct {
 		from, to, want string
 	}{
@@ -215,11 +216,16 @@ func TestCp(t *testing.T) {
 		{"web:/nope", hostDir, "/nope: no such file"},
 		{filepath.Join(hostDir, "notes.txt"), "web:/nodir/x", "/nodir: no such directory"},
 		{filepath.Join(hostDir, "notes.txt"), "web:/tmp/new/", "/tmp/new: no such directory"},
+		// A file is no directory: cp writes nothing over it.
+		{filepath.Join(hostDir, "notes.txt"), "web:/tmp/keep/", "/tmp/keep: not a directory"},
 		{filepath.Join(hostDir, "conf"), "web:/etc/hostname", "cannot copy directory"},
 	} {
 		if code, out := cp(c.from, c.to); code != exitError || !strings.Contains(out, c.want) {
 			t.Errorf("%s %s: code %d\n%s", c.from, c.to, code, out)
 		}
+	}
+	if got := read(filepath.Join(ctRoot, "tmp/keep")); got != "keep" {
+		t.Errorf("a file written over as a directory: %q", got)
 	}
 	// A user namespace nspawn did not make, such as one the init made
 	// itself with no map, or a nested one: never the host's root.
