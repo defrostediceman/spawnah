@@ -890,18 +890,36 @@ func (a *Applier) ClearTrouble(project, name string) error {
 
 // CleanProject removes a project's data directory.
 func (a *Applier) CleanProject(project string) error {
-	// Data disks are kept outside the project's directory. A project's name has
-	// no "-", so the pattern matches no other project's.
-	volumes, err := filepath.Glob(a.path(resource.DataPath(project, "*")))
+	volumes, err := a.DataVolumes(project)
 	if err != nil {
 		return err
 	}
 	for _, v := range volumes {
-		if err := os.Remove(v); err != nil {
+		if err := os.Remove(a.path(v)); err != nil {
 			return err
 		}
 	}
 	return os.RemoveAll(a.path(resource.ProjectDir(project)))
+}
+
+// DataVolumes returns the files behind the project's data disks, those of VMs
+// that are gone included, as host paths.
+func (a *Applier) DataVolumes(project string) ([]string, error) {
+	// Data disks are kept outside the project's directory. A project's name has
+	// no "-", so the pattern matches no other project's.
+	found, err := filepath.Glob(a.path(resource.DataPath(project, "*")))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(found))
+	for _, f := range found {
+		rel, err := filepath.Rel(a.path("/"), f)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, "/"+rel)
+	}
+	return out, nil
 }
 
 func writeFile(path, content string, mode os.FileMode) error {
