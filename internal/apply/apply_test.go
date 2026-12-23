@@ -342,6 +342,68 @@ func TestCutShortReplaceIsPutBack(t *testing.T) {
 	}
 }
 
+// What a replace put by is put back only while the unit is the one it
+// started from: once the new VM is in place, the old disk is only space, and
+// never put back over what the guest has written since. A VM that was
+// running when it is put back is stopped first and runs again after.
+func TestReplacedIsPutBackOnlyUnderTheOldUnit(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	path := filepath.Join(f.unitDir, "spawnah-lab-vm-web.service")
+	kept := filepath.Join(f.root, replacedDir("lab", "web"))
+	plant := func(unitCopy string) {
+		t.Helper()
+		if err := os.MkdirAll(kept, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(kept, "disk.raw"), []byte("OLD"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(kept, replacedUnit), []byte(unitCopy), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(f.vmFile("disk.raw"), []byte("new guest data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Left by a replace that finished: the unit is no longer the old one.
+	plant("the unit before the replace")
+	cpus := strings.Replace(spec, `memory = "4G"`, `memory = "4G"`+"\ncpus = 3", 1)
+	f.converge(cpus)
+	if got := read(t, f.vmFile("disk.raw")); got != "new guest data" {
+		t.Errorf("put back over the new VM: disk = %q", got)
+	}
+	for _, d := range []string{kept, kept + ".gone"} {
+		if _, err := os.Stat(d); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("left: %s: %v", d, err)
+		}
+	}
+
+	// Cut short under the old unit, while running: stopped, put back,
+	// started again.
+	plant(read(t, path))
+	existing := f.existing()
+	for i := range existing {
+		existing[i].Disabled = true
+	}
+	c, _ := config.Parse(cpus, t.TempDir())
+	f.sd.calls = nil
+	if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), existing)); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, f.vmFile("disk.raw")); got != "OLD" {
+		t.Errorf("not put back: disk = %q", got)
+	}
+	calls := strings.Join(f.sd.calls, "\n")
+	stop, start := strings.Index(calls, "stop spawnah-lab-vm-web"), strings.Index(calls, "start spawnah-lab-vm-web")
+	if stop < 0 || start < stop {
+		t.Errorf("not stopped before and started after: %q", f.sd.calls)
+	}
+	if _, err := os.Stat(filepath.Join(f.vmFile(replacedUnit))); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the unit's copy was left in the VM's directory: %v", err)
+	}
+}
+
 // What a replace cut short put by goes when the VM is made or deleted.
 func TestLeftoverReplacedDirIsRemoved(t *testing.T) {
 	f := newFixture(t)

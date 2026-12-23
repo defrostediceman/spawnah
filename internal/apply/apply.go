@@ -6,6 +6,7 @@
 package apply
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -199,10 +200,17 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 		}
 	}
 	// A replace cut short, by a crash or a kill, left the VM's old disk put
-	// by: it is the VM's, whatever is done to it now.
+	// by: it is the VM's, whatever is done to it now. One that was running
+	// runs again, on it.
 	if act.Desired != nil && act.Desired.Kind == resource.KindVM && act.Existing != nil && act.Op != plan.Delete {
-		if err := a.putBack(ctx, act.Desired.Project, act.Desired.Name); err != nil {
+		back, err := a.putBack(ctx, act.Desired.Project, act.Desired.Name)
+		if err != nil {
 			return err
+		}
+		if back && act.Existing.Active {
+			if err := a.start(ctx, act.Desired.UnitName(), false); err != nil {
+				return err
+			}
 		}
 	}
 	switch act.Op {
@@ -278,27 +286,27 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 		// installation mean nothing to the new one. All of it is put by
 		// until the new VM is in place, and back if it cannot be: a replace
 		// that fails loses nothing.
-		dir := a.path(resource.VMDir(act.Desired.Project, act.Desired.Name))
 		kept := a.path(replacedDir(act.Desired.Project, act.Desired.Name))
-		if err := os.Rename(dir, kept); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := a.putBy(act.Desired.Project, act.Desired.Name); err != nil {
 			return err
 		}
 		defer func() {
 			if err == nil {
 				// The new VM is in place: what is left is only space.
-				if rerr := os.RemoveAll(kept); rerr != nil {
-					a.Logf("%s: removing the old disk, kept in %s: %v", act.ID(), kept, rerr)
-				}
+				a.dropReplaced(act.Desired.Project, act.Desired.Name)
 				return
 			}
 			if _, serr := os.Stat(kept); serr != nil {
 				return
 			}
-			if rerr := a.putBack(context.WithoutCancel(ctx), act.Desired.Project, act.Desired.Name); rerr != nil {
+			back, rerr := a.putBack(context.WithoutCancel(ctx), act.Desired.Project, act.Desired.Name)
+			if rerr != nil {
 				err = errors.Join(err, rerr)
 				return
 			}
-			err = fmt.Errorf("%w (its old disk, TPM state and firmware variables were put back)", err)
+			if back {
+				err = fmt.Errorf("%w (its old disk, TPM state and firmware variables were put back)", err)
+			}
 		}()
 	case plan.Create:
 		// Leftovers of a create, delete or replace that failed part-way: no
@@ -379,30 +387,94 @@ func replacedDir(project, name string) string {
 // putBack puts a VM's directory that a replace put by back in place of what
 // the replace made, the VM stopped first: a start it was given may still be
 // going, and its disk and TPM state are about to be swapped from under it.
-func (a *Applier) putBack(ctx context.Context, project, name string) error {
+//
+// It is put back only while the unit is the one the replace started from:
+// once the new unit is written the new disk is whole, and the old is only
+// space. A copy of that unit is put by with it; with none, the replace was
+// cut short before it could write one, and before any new unit.
+func (a *Applier) putBack(ctx context.Context, project, name string) (bool, error) {
 	kept := a.path(replacedDir(project, name))
 	if _, err := os.Stat(kept); errors.Is(err, os.ErrNotExist) {
-		return nil
+		return false, nil
 	}
 	fail := func(err error) error {
 		return fmt.Errorf("putting back the VM's old disk, kept in %s: %w", kept, err)
 	}
+	was, err := os.ReadFile(filepath.Join(kept, replacedUnit))
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return false, fail(err)
+	default:
+		now, err := os.ReadFile(unit.Path(project, resource.KindVM, name, a.Unit))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return false, fail(err)
+		}
+		if !bytes.Equal(was, now) {
+			a.dropReplaced(project, name)
+			return false, nil
+		}
+	}
 	if err := a.Systemd.Stop(ctx, resource.UnitName(project, resource.KindVM, name)); err != nil {
-		return fail(err)
+		return false, fail(err)
 	}
 	dir := a.path(resource.VMDir(project, name))
 	if err := os.RemoveAll(dir); err != nil {
-		return fail(err)
+		return false, fail(err)
+	}
+	if err := os.Remove(filepath.Join(kept, replacedUnit)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, fail(err)
 	}
 	if err := os.Rename(kept, dir); err != nil {
-		return fail(err)
+		return false, fail(err)
 	}
-	return nil
+	return true, nil
 }
 
-// removeVMDirs removes a VM's directory, and one a replace cut short put by.
+// replacedUnit is the copy of the unit a replace started from, put by with
+// the VM's directory.
+const replacedUnit = ".unit-replaced"
+
+// putBy puts a VM's directory by for a replace, with a copy of its unit.
+func (a *Applier) putBy(project, name string) error {
+	dir := a.path(resource.VMDir(project, name))
+	kept := a.path(replacedDir(project, name))
+	if err := os.Rename(dir, kept); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	was, err := os.ReadFile(unit.Path(project, resource.KindVM, name, a.Unit))
+	if err != nil {
+		return err
+	}
+	return writeFile(filepath.Join(kept, replacedUnit), string(was), 0o600)
+}
+
+// dropReplaced removes what a replace put by, once it is only space: renamed
+// first, so a removal cut short leaves nothing that would be put back.
+func (a *Applier) dropReplaced(project, name string) {
+	kept := a.path(replacedDir(project, name))
+	gone := kept + ".gone"
+	err := os.RemoveAll(gone)
+	if err == nil {
+		if err = os.Rename(kept, gone); errors.Is(err, os.ErrNotExist) {
+			return
+		}
+	}
+	if err == nil {
+		err = os.RemoveAll(gone)
+	}
+	if err != nil {
+		a.Logf("vm.%s: removing the old disk, kept in %s: %v", name, kept, err)
+	}
+}
+
+// removeVMDirs removes a VM's directory, and what a replace put by.
 func (a *Applier) removeVMDirs(project, name string) error {
-	return errors.Join(os.RemoveAll(a.path(resource.VMDir(project, name))), os.RemoveAll(a.path(replacedDir(project, name))))
+	kept := a.path(replacedDir(project, name))
+	return errors.Join(os.RemoveAll(a.path(resource.VMDir(project, name))), os.RemoveAll(kept), os.RemoveAll(kept+".gone"))
 }
 
 func (a *Applier) treeThere(name string) bool {
