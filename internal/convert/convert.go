@@ -761,6 +761,10 @@ func (c *converter) env(who string, kc kubeContainer) (map[string]string, map[st
 			c.used["ConfigMap/"+ef.ConfigMapRef.Name] = true
 			if !ok {
 				c.warn(who, "envFrom ConfigMap %s: not in the input; its variables are not converted", ef.ConfigMapRef.Name)
+				if len(env) > 0 {
+					c.warn(who, "envFrom ConfigMap %s: any of the variables before it that it sets would take its value, not the one converted", ef.ConfigMapRef.Name)
+				}
+				unknown["*"] = "ConfigMap " + ef.ConfigMapRef.Name
 				continue
 			}
 			for _, k := range sortedKeys(cm) {
@@ -779,7 +783,7 @@ func (c *converter) env(who string, kc kubeContainer) (map[string]string, map[st
 				if len(env) > 0 {
 					c.warn(who, "envFrom Secret %s: not in the input; any of the variables before it that it sets would take its value, not the one converted", name)
 				}
-				unknown["*"] = name
+				unknown["*"] = "Secret " + name
 			}
 		}
 	}
@@ -794,7 +798,6 @@ func (c *converter) env(who string, kc kubeContainer) (map[string]string, map[st
 						e.Name, strings.Join(missing, "), $("))
 				}
 			}
-			delete(unknown, e.Name)
 			set(e.Name, e.Value, "")
 			c.literals = c.literals || e.Value != ""
 			continue
@@ -809,8 +812,12 @@ func (c *converter) env(who string, kc kubeContainer) (map[string]string, map[st
 			switch {
 			case !ok:
 				c.warn(who, "env %s: ConfigMap %s is not in the input; not converted", e.Name, r.Name)
+				delete(env, e.Name)
+				unknown[e.Name] = "the value of ConfigMap " + r.Name + ", which is not in the input"
 			case !has:
 				c.warn(who, "env %s: ConfigMap %s has no key %s; not converted", e.Name, r.Name, r.Key)
+				delete(env, e.Name)
+				unknown[e.Name] = "a key ConfigMap " + r.Name + " does not have"
 			default:
 				set(e.Name, value, " (ConfigMap "+r.Name+")")
 			}
@@ -855,7 +862,7 @@ func (c *converter) unexpanded(who, at string, missing []string, unknown map[str
 		case ok:
 			c.warn(who, "%s: $(%s) is left as it is written, as it is %s: write the value in by hand", at, name, why)
 		case unknown["*"] != "":
-			c.warn(who, "%s: $(%s) is left as it is written: the container has no such env variable, unless it is one of Secret %s's, which is not in the input and not converted",
+			c.warn(who, "%s: $(%s) is left as it is written: the container has no such env variable, unless it is one of %s's, which is not in the input and not converted",
 				at, name, unknown["*"])
 		default:
 			c.warn(who, "%s: $(%s) is left as it is written, as podman leaves it, as the container has no such env variable", at, name)
