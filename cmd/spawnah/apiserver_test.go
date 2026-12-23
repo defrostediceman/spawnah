@@ -832,3 +832,61 @@ func TestAPINarrowedPolicy(t *testing.T) {
 		t.Errorf("plan: %v", r)
 	}
 }
+
+// A resource's spec is the one it was last made from: an Apply that is
+// refused leaves it as it was, though the record holds the spec sent.
+func TestAPISpecMadeFrom(t *testing.T) {
+	f := apiFixture(t)
+	f.env.root = true
+	f.env.lockDir = filepath.Join(f.dir, "locks")
+	vm := func(cpus int, data string) string {
+		return fmt.Sprintf(`{"vm": {"r1": {"image": "quay.io/fedora/fedora-bootc:45", "cpus": %d, "data": %q}}}`, cpus, data)
+	}
+	f.applied("lb0", "lab-a", vm(2, "1G"))
+	disk := filepath.Join(f.env.dataRoot, resource.DataPath("lb0", "r1"))
+	if err := os.MkdirAll(filepath.Dir(disk), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(disk, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(disk, 1<<30); err != nil {
+		t.Fatal(err)
+	}
+	cpus := func() any {
+		t.Helper()
+		g := f.call(1000, "Get", map[string]any{"namespace": "lab-a", "id": "vm.r1"})
+		res, _ := param(g, "resource").(map[string]any)
+		spec, _ := res["spec"].(map[string]any)
+		return spec["cpus"]
+	}
+	// A record from before made specs were kept reads as it did.
+	if got := cpus(); got != float64(2) {
+		t.Fatalf("old record: cpus %v", got)
+	}
+	l := f.call(1000, "List", map[string]any{"namespace": "lab-a"})
+	r := f.call(1000, "Apply", map[string]any{"namespace": "lab-a", "spec": json.RawMessage(vm(4, "512M")),
+		"expected_revision": param(l, "revision"), "allow_data_loss": true})
+	if errs, _ := param(r, "errors").([]any); errorOf(r) != "" || param(r, "complete") != false || len(errs) != 1 ||
+		!strings.Contains(fmt.Sprint(errs[0]), "never shrunk") {
+		t.Fatalf("apply: %v", r)
+	}
+	if got := cpus(); got != float64(2) {
+		t.Errorf("after a refused apply: cpus %v", got)
+	}
+	if l := f.call(1000, "List", map[string]any{"namespace": "lab-a"}); param(l, "complete") != false {
+		t.Errorf("list: %v", l)
+	}
+	// What an Apply makes, and what needed nothing done, is made from its
+	// spec.
+	l = f.call(1000, "List", map[string]any{"namespace": "lab-a"})
+	both := `{"network": {"seg": {"mode": "switch"}}, ` + strings.TrimPrefix(vm(2, "1G"), "{")
+	r = f.call(1000, "Apply", map[string]any{"namespace": "lab-a", "spec": json.RawMessage(both), "expected_revision": param(l, "revision")})
+	if errorOf(r) != "" || param(r, "complete") != true {
+		t.Fatalf("apply: %v", r)
+	}
+	g := f.call(1000, "Get", map[string]any{"namespace": "lab-a", "id": "network.seg"})
+	if res, _ := param(g, "resource").(map[string]any); fmt.Sprint(res["spec"]) != "map[mode:switch]" || cpus() != float64(2) {
+		t.Errorf("network made: %v", g)
+	}
+}

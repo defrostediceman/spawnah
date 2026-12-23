@@ -12,6 +12,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"math"
 	"math/bits"
 	"net"
@@ -44,7 +45,8 @@ const (
 	apiSocket    = "/run/spawnah/" + apiInterface
 	apiUnit      = "spawnah-api"
 	// apiRecordFile, beside a project's data, says which client's namespace
-	// the project is, and holds the spec last applied to it.
+	// the project is, and holds the spec last applied to it and the spec each
+	// resource was last made from.
 	apiRecordFile = "api.json"
 )
 
@@ -59,6 +61,34 @@ type apiRecord struct {
 	Client    string          `json:"client"`
 	Namespace string          `json:"namespace"`
 	Spec      json.RawMessage `json:"spec"`
+	// Made is the spec each resource was last made from, by id: Spec is
+	// written before an Apply runs, and kept if it fails.
+	Made map[string]json.RawMessage `json:"made"`
+}
+
+// madeFrom is the spec each resource was last made from, by id. A record
+// written before that was kept has only the spec last applied.
+func (r *apiRecord) madeFrom() map[string]json.RawMessage {
+	if r == nil {
+		return map[string]json.RawMessage{}
+	}
+	if r.Made != nil {
+		return maps.Clone(r.Made)
+	}
+	return specByID(r.Spec)
+}
+
+// specByID is a spec's resources, by id.
+func specByID(raw json.RawMessage) map[string]json.RawMessage {
+	var spec map[string]map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &spec)
+	out := map[string]json.RawMessage{}
+	for kind, named := range spec {
+		for name, own := range named {
+			out[kind+"."+name] = own
+		}
+	}
+	return out
 }
 
 type apiAction struct {
@@ -561,8 +591,7 @@ func (s *apiServer) resources(ctx context.Context, ns string) (out []apiResource
 	if err != nil {
 		return nil, "", false, err
 	}
-	var spec map[string]map[string]json.RawMessage
-	_ = json.Unmarshal(rec.Spec, &spec)
+	made := rec.madeFrom()
 	cfg := recorded(rec, project)
 	complete = len(plan.DiffReplacing(resource.FromConfig(cfg), existing, nil)) == 0
 	rows := s.e.statusRows(ctx, cfg)
@@ -578,7 +607,7 @@ func (s *apiServer) resources(ctx context.Context, ns string) (out []apiResource
 		if r.Cards == nil {
 			r.Cards = []inspectCard{}
 		}
-		if own, ok := spec[r.Kind][r.Name]; ok {
+		if own, ok := made[r.ID]; ok {
 			r.Spec = own
 		}
 		out = append(out, r)
