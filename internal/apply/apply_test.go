@@ -1251,6 +1251,18 @@ func TestRenamedNetworkKeepingItsSubnet(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f.unitDir, "spawnah-lab-net-dmz.service")); err != nil {
 		t.Errorf("the new network: %v", err)
 	}
+	if unit, err := os.ReadFile(filepath.Join(f.unitDir, "spawnah-lab-vm-web.service")); err != nil || !strings.Contains(string(unit), "spawnah-lab-net-lan.service") {
+		t.Errorf("the VM that failed to move is not on its old unit: %v\n%s", err, unit)
+	}
+	failed := slices.Index(f.sd.calls, "restart spawnah-lab-vm-web.service")
+	if failed < 0 {
+		t.Fatalf("no restart of the VM: %q", f.sd.calls)
+	}
+	for _, call := range f.sd.calls[failed+1:] {
+		if strings.Contains(call, "start spawnah-lab-vm-web") {
+			t.Errorf("the VM that failed to move is started again, on a network that is gone: %s", call)
+		}
+	}
 	f.sd.failOn = ""
 	if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing())); err != nil {
 		t.Fatalf("the next up: %v", err)
