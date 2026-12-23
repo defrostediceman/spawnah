@@ -1501,3 +1501,30 @@ mode = "switch"
 		t.Errorf("update of a clashing network: %v", err)
 	}
 }
+
+// An update systemd did not take up leaves the old unit, which is what still
+// runs: the next plan has the update to do again, not "no changes".
+func TestFailedUpdateIsPlannedAgain(t *testing.T) {
+	for _, step := range []string{"reload", "enable spawnah-lab-vm-web", "restart spawnah-lab-vm-web"} {
+		f := newFixture(t)
+		f.converge(spec)
+		path := filepath.Join(f.unitDir, "spawnah-lab-vm-web.service")
+		before := read(t, path)
+		c, err := config.Parse(strings.Replace(spec, `memory = "4G"`, `memory = "8G"`, 1), t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.sd.failOn = step
+		if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing())); err == nil {
+			t.Fatalf("%s: no error", step)
+		}
+		if got := read(t, path); got != before {
+			t.Errorf("%s: the new unit was left in place:\n%s", step, got)
+		}
+		f.sd.failOn = ""
+		again := plan.Diff(resource.FromConfig(c), f.existing())
+		if !slices.ContainsFunc(again, func(a plan.Action) bool { return a.ID() == "vm.web" && a.Op == plan.Update }) {
+			t.Errorf("%s: not planned again: %+v", step, again)
+		}
+	}
+}
