@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/defrostediceman/spawnah/internal/console"
+	"github.com/defrostediceman/spawnah/internal/host"
 )
 
 func TestExec(t *testing.T) {
@@ -228,5 +230,49 @@ func TestExecPsNames(t *testing.T) {
 		if code := run(f.env, []string{"exec", "-f", f.specPath, arg}); code != exitError || !strings.Contains(f.out.String(), "no VM or container") {
 			t.Errorf("%s: code %d\n%s", arg, code, f.out.String())
 		}
+	}
+}
+
+// A guest whose name starts with another kind's word is found once, and only
+// as what it is.
+func TestDiscoverKindWordInName(t *testing.T) {
+	f := newFixture(t)
+	f.writeSpec(`
+project = "lab"
+
+[network.vm-lan]
+subnet = "10.50.0.0/24"
+
+[vm.ct-a]
+image = "quay.io/fedora/fedora-bootc:45"
+networks = ["vm-lan"]
+`)
+	f.install()
+	all, err := host.DiscoverAll(f.env.unitDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 2 {
+		t.Errorf("DiscoverAll found %d resources, not 2: %+v", len(all), all)
+	}
+	guests, err := host.DiscoverGuests(f.env.unitDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(guests) != 1 {
+		t.Errorf("DiscoverGuests found %d, not 1 (the VM)", len(guests))
+	}
+	f.out.Reset()
+	e := f.env
+	e.json = true
+	if err := cmdHostStatus(context.Background(), e, false); err != nil {
+		t.Fatal(err)
+	}
+	var st struct{ Resources []statusRow }
+	if err := json.Unmarshal(f.out.Bytes(), &st); err != nil || len(st.Resources) != 2 {
+		t.Errorf("host status has %d rows, not 2: %v %s", len(st.Resources), err, f.out)
+	}
+	if _, name, err := installedTarget(f.env, "ct-a"); err != nil || name != "ct-a" {
+		t.Errorf("exec's target: %q %v", name, err)
 	}
 }

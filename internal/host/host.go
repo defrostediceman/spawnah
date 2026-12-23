@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -116,13 +117,23 @@ func discoverKinds(unitDir string, kinds ...resource.Kind) ([]Existing, error) {
 		}
 		paths = append(paths, found...)
 	}
+	// A name may hold another kind's word, as VM ct-a's unit, which the
+	// pattern for containers matches too: each unit is read once, and kept
+	// only as what it is.
 	var out []Existing
+	seen := map[string]bool{}
 	for _, p := range paths {
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
 		e, err := readUnit(p)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, e)
+		if slices.Contains(kinds, e.Kind) {
+			out = append(out, e)
+		}
 	}
 	return out, nil
 }
