@@ -1515,8 +1515,13 @@ func TestFailedUpdateIsPlannedAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.sd.failOn = step
-		if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing())); err == nil {
+		err = f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
+		if err == nil {
 			t.Fatalf("%s: no error", step)
+		}
+		// A reload that fails fails again for the old unit: that is said.
+		if put := strings.Contains(err.Error(), "putting back the unit it replaces"); put != (step == "reload") {
+			t.Errorf("%s: err = %v", step, err)
 		}
 		if got := read(t, path); got != before {
 			t.Errorf("%s: the new unit was left in place:\n%s", step, got)
