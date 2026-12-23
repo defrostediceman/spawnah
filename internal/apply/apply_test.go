@@ -42,6 +42,8 @@ type fakeSystemd struct {
 	failOn string
 	// onCall, if set, is called with each call as it is made.
 	onCall func(string)
+	// failIf, if set, fails the calls it says.
+	failIf func(string) bool
 }
 
 func (s *fakeSystemd) do(call string) error {
@@ -49,7 +51,7 @@ func (s *fakeSystemd) do(call string) error {
 	if s.onCall != nil {
 		s.onCall(call)
 	}
-	if s.failOn != "" && strings.HasPrefix(call, s.failOn) {
+	if s.failOn != "" && strings.HasPrefix(call, s.failOn) || s.failIf != nil && s.failIf(call) {
 		return errors.New("systemd said no")
 	}
 	return nil
@@ -404,6 +406,60 @@ func TestFailedReplaceWithNoOldUnitKeepsTheDiskAside(t *testing.T) {
 	}
 	if got := read(t, filepath.Join(gone, "disk.raw")); got != "guest wrote this" {
 		t.Errorf("kept = %q", got)
+	}
+}
+
+// A replace whose new unit systemd took up and kept, its old unit written
+// back but not reloaded, keeps the old disk aside: systemd would run the
+// new unit on it.
+func TestFailedReplaceSystemdKeptKeepsTheDiskAside(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	if err := os.WriteFile(f.vmFile("disk.raw"), []byte("guest wrote this"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restarted := false
+	f.sd.failIf = func(call string) bool {
+		if strings.HasPrefix(call, "restart spawnah-lab-vm-web") {
+			restarted = true
+			return true
+		}
+		return call == "reload" && restarted
+	}
+	c, _ := config.Parse(strings.Replace(spec, `memory = "4G"`, `disk = "40G"`, 1), t.TempDir())
+	err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
+	gone := filepath.Join(f.root, replacedDir("lab", "web")) + ".gone"
+	if err == nil || !strings.Contains(err.Error(), "kept in "+gone) {
+		t.Fatalf("err = %v", err)
+	}
+	if got := read(t, filepath.Join(gone, "disk.raw")); got != "guest wrote this" {
+		t.Errorf("kept = %q", got)
+	}
+}
+
+// A running VM whose cut-short replace is put back runs again, even when the
+// replace that follows cannot have its image.
+func TestPutBackBeforeAFailedReplaceStartsTheVM(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	kept := filepath.Join(f.root, replacedDir("lab", "web"))
+	if err := os.MkdirAll(kept, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(kept, "disk.raw"), []byte("OLD"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.a.Base = func(context.Context, *resource.VM, bool) (string, error) { return "", errors.New("no such image") }
+	c, _ := config.Parse(strings.Replace(spec, `memory = "4G"`, `disk = "40G"`, 1), t.TempDir())
+	f.sd.calls = nil
+	if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing())); err == nil {
+		t.Fatal("no error")
+	}
+	if got := read(t, f.vmFile("disk.raw")); got != "OLD" {
+		t.Errorf("disk = %q", got)
+	}
+	if last := f.sd.calls[len(f.sd.calls)-1]; last != "start spawnah-lab-vm-web.service" {
+		t.Errorf("not started again: %q", f.sd.calls)
 	}
 }
 
