@@ -91,13 +91,14 @@ func (s *apiServer) locked(ns string, f func(project string, rec *apiRecord) (an
 	return f(project, rec)
 }
 
-// writeRecord notes the namespace's project and the spec applied to it.
-func (s *apiServer) writeRecord(project, ns string, spec json.RawMessage) error {
+// writeRecord notes the namespace's project, the spec applied to it and the
+// spec each resource was made from.
+func (s *apiServer) writeRecord(project, ns string, spec json.RawMessage, made map[string]json.RawMessage) error {
 	dir := filepath.Join(s.e.dataRoot, resource.ProjectDir(project))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	data, err := json.Marshal(apiRecord{Client: s.pol.Name, Namespace: ns, Spec: spec})
+	data, err := json.Marshal(apiRecord{Client: s.pol.Name, Namespace: ns, Spec: spec, Made: made})
 	if err != nil {
 		return err
 	}
@@ -154,24 +155,55 @@ func (s *apiServer) apply(ctx context.Context, c *varlink.Call) (any, error) {
 			}
 		}
 		// Nothing to make for a namespace not yet made: nothing to note.
-		if rec != nil || len(actions) > 0 {
-			if err := s.writeRecord(project, p.Namespace, p.Spec); err != nil {
+		noted := rec != nil || len(actions) > 0
+		made := rec.madeFrom()
+		if noted {
+			if err := s.writeRecord(project, p.Namespace, p.Spec, made); err != nil {
 				return nil, err
 			}
 		}
 		failed := s.run(ctx, cfg, actions)
+		after := existing
 		if len(actions) > 0 {
-			after, err := discover(ctx, s.e, project)
-			if err != nil {
+			if after, err = discover(ctx, s.e, project); err != nil {
 				return nil, err
 			}
 			revision = apiRevision(after)
+		}
+		if noted {
+			if err := s.noteMade(project, p.Namespace, cfg, p.Spec, made, after, failed); err != nil {
+				return nil, err
+			}
 		}
 		return map[string]any{
 			"actions": toAPIActions(actions), "errors": toResourceErrors(failed),
 			"revision": revision, "complete": len(failed) == 0,
 		}, nil
 	})
+}
+
+// noteMade notes what each resource was made from after an Apply: what is
+// on the host as the spec says, and did not fail, was made from it; the rest
+// from what it was before, if it is there.
+func (s *apiServer) noteMade(project, ns string, cfg *config.Config, spec json.RawMessage, made map[string]json.RawMessage, after []host.Existing, failed []failure) error {
+	left := map[string]bool{}
+	for _, a := range plan.DiffReplacing(resource.FromConfig(cfg), after, nil) {
+		left[a.ID()] = true
+	}
+	for _, f := range failed {
+		left[f.id] = true
+	}
+	sent := specByID(spec)
+	kept := map[string]json.RawMessage{}
+	for _, x := range after {
+		id := x.ID()
+		if own, ok := sent[id]; ok && !left[id] {
+			kept[id] = own
+		} else if own, ok := made[id]; ok {
+			kept[id] = own
+		}
+	}
+	return s.writeRecord(project, ns, spec, kept)
 }
 
 func destructive(actions []plan.Action) []string {
@@ -271,6 +303,13 @@ func (s *apiServer) reset(ctx context.Context, c *varlink.Call) (any, error) {
 		}
 		if failed := s.run(ctx, cfg, actions); len(failed) > 0 {
 			return nil, failed[0].err
+		}
+		made := rec.madeFrom()
+		if own, ok := specByID(rec.Spec)[id]; ok {
+			made[id] = own
+		}
+		if err := s.writeRecord(project, p.Namespace, rec.Spec, made); err != nil {
+			return nil, err
 		}
 		return map[string]any{}, nil
 	})
