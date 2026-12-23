@@ -1841,3 +1841,76 @@ func TestDestroyAsksAboutLeftDataDisks(t *testing.T) {
 		t.Errorf("answered yes: code %d, left there %v\n%s", code, there(left), out)
 	}
 }
+
+// A VM whose refresh fails holds up neither the others nor the removal of the
+// cached disks they moved off, under refresh and up alike.
+func TestRefreshOneVMFailsTheRestAreDone(t *testing.T) {
+	for _, cmd := range []string{"refresh", "up"} {
+		t.Run(cmd, func(t *testing.T) { testOneVMFailsTheRestAreDone(t, cmd) })
+	}
+}
+
+func testOneVMFailsTheRestAreDone(t *testing.T, cmd string) {
+	f := newFixture(t)
+	f.env.root = true
+	f.env.cacheDir = filepath.Join(f.dir, "images")
+	f.writeSpec("project = \"lab\"\n[vm.a]\nimage = \"quay.io/example/a:1\"\nephemeral = true\n" +
+		"[vm.b]\nimage = \"quay.io/example/b:1\"\nephemeral = true\n")
+	oldDigest, now := "sha256:"+strings.Repeat("0", 64), "sha256:"+strings.Repeat("a", 64)
+	f.env.digest = func(context.Context, string, string) (string, error) { return now, nil }
+	if err := os.MkdirAll(f.env.cacheDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c, err := config.Load(f.specPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	olds := map[string]string{"a": strings.Repeat("a", 32), "b": strings.Repeat("b", 32)}
+	for _, r := range resource.FromConfig(c) {
+		r.ImageDigest, r.Base = oldDigest, olds[r.Name]
+		if err := os.WriteFile(filepath.Join(f.env.cacheDir, r.Base+".raw"), []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(f.env.dataRoot, resource.VMDir("lab", r.Name)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		file := unit.Render(r, unit.Options{Bin: "/usr/local/bin/spawnah", UnitDir: f.env.unitDir})
+		if err := os.WriteFile(file.Path, []byte(file.Content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.env.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		switch {
+		case args[0] == "pull" && args[len(args)-1] == "quay.io/example/b:1":
+			return nil, errors.New("registry said no")
+		case args[0] == "pull":
+			return nil, nil
+		case args[0] == "image":
+			return []byte(now + "\n"), nil
+		case args[0] == "run":
+			return nil, nil
+		}
+		return nil, errors.New("unexpected " + name)
+	}
+	f.out.Reset()
+	code := run(f.env, []string{cmd, "-y", "-f", f.specPath})
+	out := f.out.String()
+	if code != exitError {
+		t.Fatalf("code %d\n%s", code, out)
+	}
+	if strings.Contains(out, "vm.a: vm.b:") {
+		t.Errorf("vm.b's failure is reported as vm.a's:\n%s", out)
+	}
+	if n := strings.Count(out, "registry said no"); n != 1 {
+		t.Errorf("vm.b's failure is said %d times, want once:\n%s", n, out)
+	}
+	if !strings.Contains(out, "vm.b: ") {
+		t.Errorf("vm.b's failure is not named as vm.b's:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(f.env.cacheDir, olds["a"]+".raw")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("vm.a was refreshed, but the cached disk it moved off is kept: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(f.env.cacheDir, olds["b"]+".raw")); err != nil {
+		t.Errorf("vm.b's refresh failed, but the cached disk it is still on is gone: %v\n%s", err, out)
+	}
+}
