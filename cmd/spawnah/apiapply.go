@@ -190,12 +190,8 @@ func (s *apiServer) made(ctx context.Context, project string, rec *apiRecord) (*
 	if rec == nil {
 		return nil, nil, nil
 	}
-	cfg, _, err := s.config(rec.Spec, project)
-	if err != nil {
-		cfg = &config.Config{Project: project}
-	}
 	existing, err := discover(ctx, s.e, project)
-	return cfg, existing, err
+	return recorded(rec, project), existing, err
 }
 
 func notFound(id string) *varlink.Error { return apiError("NotFound", map[string]string{"id": id}) }
@@ -261,6 +257,11 @@ func (s *apiServer) reset(ctx context.Context, c *varlink.Call) (any, error) {
 		}
 		if !p.AllowDataLoss {
 			return nil, apiError("DataLossRefused", map[string]any{"ids": []string{id}})
+		}
+		// Reset makes the VM again: what it is made from is held to the
+		// policy as it is now, not as it was when the VM was first made.
+		if err := s.allowed(cfg, p.Name); err != nil {
+			return nil, err
 		}
 		desired, _ := s.e.resolved(ctx, cfg, resource.KindVM)
 		// The VM is made as the spec says, which an Apply that failed may
