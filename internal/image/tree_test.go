@@ -19,6 +19,8 @@ type fakeUnpack struct {
 	digest  string
 	calls   []string
 	failTar bool
+	// during runs once, as the first tar unpacks.
+	during func()
 }
 
 func (p *fakeUnpack) run(_ context.Context, name string, args ...string) ([]byte, error) {
@@ -36,6 +38,10 @@ func (p *fakeUnpack) run(_ context.Context, name string, args ...string) ([]byte
 	case name == "tar":
 		if p.failTar {
 			return nil, errors.New("tar: out of space")
+		}
+		if f := p.during; f != nil {
+			p.during = nil
+			f()
 		}
 		dir := args[slices.Index(args, "--directory")+1]
 		return nil, os.WriteFile(filepath.Join(dir, "hello"), []byte("hi"), 0o644)
@@ -104,6 +110,40 @@ func TestTreeUnpacksOnceAndCaches(t *testing.T) {
 	}
 	if trees, _ := Trees(cache); len(trees) != 1 || trees[0].Name != other.Name {
 		t.Errorf("after removing one: %+v", trees)
+	}
+}
+
+// Two `up`s unpack one image at once: the tree the first to finish put in
+// place, which a container may already run from, is kept.
+func TestTreeUnpackedTwiceAtOnceKeepsTheFirst(t *testing.T) {
+	p := &fakeUnpack{digest: "sha256:" + strings.Repeat("a", 64)}
+	cache := t.TempDir()
+	b := &Builder{Run: p.run, CacheDir: cache, Logf: t.Logf}
+	var first Tree
+	p.during = func() {
+		var err error
+		if first, err = b.Tree(context.Background(), "x:1", false); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(first.Root(cache), "in-use"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	second, err := b.Tree(context.Background(), "x:1", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Name != first.Name || second.Digest != first.Digest {
+		t.Errorf("second = %+v, first = %+v", second, first)
+	}
+	if _, err := os.Stat(filepath.Join(first.Root(cache), "in-use")); err != nil {
+		t.Errorf("the tree in use was replaced: %v", err)
+	}
+	entries, _ := os.ReadDir(filepath.Join(cache, TreeDir))
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".unpack-") {
+			t.Errorf("left behind: %s", e.Name())
+		}
 	}
 }
 

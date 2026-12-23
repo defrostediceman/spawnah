@@ -100,24 +100,39 @@ func (b *Builder) Tree(ctx context.Context, image string, mustPull bool) (Tree, 
 	if err := syncDir(work); err != nil {
 		return Tree{}, err
 	}
+	if found, ok, err := place(work, dir); err != nil || ok {
+		found.Name = t.Name
+		return found, err
+	}
+	return t, nil
+}
+
+// place moves an unpacked tree into dir, unless another `up` unpacking the
+// same image got there first: then its tree, which a container may already
+// run from, is kept and returned. One at a time, so what is in the way is
+// never a tree that was put there since it was looked at.
+func place(work, dir string) (Tree, bool, error) {
+	lock, err := os.OpenFile(filepath.Join(filepath.Dir(dir), ".lock"), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // in the cache
+	if err != nil {
+		return Tree{}, false, err
+	}
+	defer lock.Close()
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX); err != nil { //nolint:gosec // a descriptor fits an int
+		return Tree{}, false, err
+	}
+	if found, ok := readTree(dir); ok {
+		return found, true, nil
+	}
 	// What is in the way is no tree: one whose note cannot be read, or whose
 	// removal was cut short.
 	if _, err := os.Lstat(dir); err == nil {
 		if err := os.RemoveAll(dir); err != nil {
-			return Tree{}, err
+			return Tree{}, false, err
 		}
 	}
 	// The tree's own directory is root's alone, as MkdirTemp made it and as
 	// the cache is; its files keep the modes the image gives them.
-	if err := os.Rename(work, dir); err != nil {
-		// Another `up` unpacking the same image got there first.
-		if found, ok := readTree(dir); ok {
-			found.Name = t.Name
-			return found, nil
-		}
-		return Tree{}, err
-	}
-	return t, nil
+	return Tree{}, false, os.Rename(work, dir)
 }
 
 func readTree(dir string) (Tree, bool) {
