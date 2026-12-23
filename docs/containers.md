@@ -29,7 +29,7 @@ memory   = "256M"
 | `container.NAME.user` | the image's, or root | Who it runs as, inside the container. nspawn looks any user but root up with the image's own `getent`, which many small images lack: `up` refuses one with none, and `user = "root"` overrides an image's user |
 | `container.NAME.binds` | none | Any number of `HOST:CONTAINER` or `HOST:CONTAINER:ro`, each a file or a directory. A relative `HOST` is from the spec's directory. `CONTAINER` need not be in the image |
 | `container.NAME.credentials` | none | Credential name to host file, read at each start, for the program to read from `$CREDENTIALS_DIRECTORY`. A file ending in `.cred` is decrypted with `systemd-creds` first |
-| `container.NAME.capabilities` | none | Added to nspawn's own set, such as `CAP_NET_RAW` |
+| `container.NAME.capabilities` | none | Added to nspawn's own set, by the names of capabilities(7), such as `CAP_NET_RAW` |
 | `container.NAME.memory` | no limit | At least 16M |
 | `container.NAME.cpus` | no limit | CPU time, such as `0.5` |
 | `container.NAME.restart` | `always` | `always`, `on-failure` or `never`. Restarts come after 1 second at first and slow down to one every 5 minutes for as long as it keeps stopping |
