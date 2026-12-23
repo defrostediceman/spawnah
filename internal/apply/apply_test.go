@@ -257,6 +257,69 @@ func TestReplaceRebuildsDisk(t *testing.T) {
 	if _, err := os.Stat(f.vmFile("tpm/state")); !errors.Is(err, os.ErrNotExist) {
 		t.Error("replace kept the old TPM state")
 	}
+	if _, err := os.Stat(filepath.Join(f.root, replacedDir("lab", "web"))); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the old disk was left put by: %v", err)
+	}
+}
+
+// A replace that fails once the VM is stopped puts its old disk, TPM state
+// and firmware variables back: nothing is lost until the new VM is in place.
+func TestFailedReplaceKeepsTheOldDisk(t *testing.T) {
+	for _, how := range []string{"copy", "restart spawnah-lab-vm-web"} {
+		f := newFixture(t)
+		f.converge(spec)
+		for name, content := range map[string]string{"disk.raw": "guest wrote this", "tpm/state": "sealed"} {
+			if err := os.MkdirAll(filepath.Dir(f.vmFile(name)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(f.vmFile(name), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if how == "copy" {
+			// The second time is the copy, once the VM is stopped.
+			base, calls := f.a.Base, 0
+			f.a.Base = func(ctx context.Context, vm *resource.VM, mustPull bool) (string, error) {
+				if calls++; calls == 2 {
+					return "", errors.New("no space left on device")
+				}
+				return base(ctx, vm, mustPull)
+			}
+		} else {
+			f.sd.failOn = how
+		}
+		c, _ := config.Parse(strings.Replace(spec, `memory = "4G"`, `disk = "40G"`, 1), t.TempDir())
+		err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
+		if err == nil || !strings.Contains(err.Error(), "were put back") {
+			t.Fatalf("%s: err = %v", how, err)
+		}
+		if read(t, f.vmFile("disk.raw")) != "guest wrote this" || read(t, f.vmFile("tpm/state")) != "sealed" {
+			t.Errorf("%s: the old disk or TPM state was lost", how)
+		}
+		if _, err := os.Stat(filepath.Join(f.root, replacedDir("lab", "web"))); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: left put by: %v", how, err)
+		}
+	}
+}
+
+// What a replace cut short put by goes when the VM is made or deleted.
+func TestLeftoverReplacedDirIsRemoved(t *testing.T) {
+	f := newFixture(t)
+	kept := filepath.Join(f.root, replacedDir("lab", "web"))
+	if err := os.MkdirAll(kept, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.converge(spec)
+	if _, err := os.Stat(kept); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("left after a create: %v", err)
+	}
+	if err := os.MkdirAll(kept, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.converge("project = \"lab\"\n")
+	if _, err := os.Stat(kept); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("left after a delete: %v", err)
+	}
 }
 
 func TestDeleteAndClean(t *testing.T) {

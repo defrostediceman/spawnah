@@ -190,7 +190,7 @@ func WritesVMUnit(act plan.Action) bool {
 	return act.Op != plan.Start || act.Existing == nil || !act.Existing.Active
 }
 
-func (a *Applier) one(ctx context.Context, act plan.Action) error {
+func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 	// Refused before anything changes, so the rest go on and no unit is
 	// written that would fail at start.
 	if a.VMSpawn != nil && WritesVMUnit(act) {
@@ -268,15 +268,36 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 			return err
 		}
 		// The TPM state goes with the disk: keys sealed for the old
-		// installation mean nothing to the new one.
-		if err := os.RemoveAll(a.path(resource.VMDir(act.Desired.Project, act.Desired.Name))); err != nil {
+		// installation mean nothing to the new one. All of it is put by
+		// until the new VM is in place, and back if it cannot be: a replace
+		// that fails loses nothing.
+		dir := a.path(resource.VMDir(act.Desired.Project, act.Desired.Name))
+		kept := a.path(replacedDir(act.Desired.Project, act.Desired.Name))
+		if err := os.RemoveAll(kept); err != nil {
 			return err
 		}
+		if err := os.Rename(dir, kept); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		defer func() {
+			if err == nil {
+				err = os.RemoveAll(kept)
+				return
+			}
+			if _, serr := os.Stat(kept); serr != nil {
+				return
+			}
+			if rerr := errors.Join(os.RemoveAll(dir), os.Rename(kept, dir)); rerr != nil {
+				err = errors.Join(err, fmt.Errorf("putting back the VM's old disk, kept in %s: %w", kept, rerr))
+				return
+			}
+			err = fmt.Errorf("%w (its old disk, TPM state and firmware variables were put back)", err)
+		}()
 	case plan.Create:
-		// Leftovers of a create or delete that failed part-way: no unit owned
-		// them.
+		// Leftovers of a create, delete or replace that failed part-way: no
+		// unit owned them.
 		if act.Desired.Kind == resource.KindVM {
-			if err := os.RemoveAll(a.path(resource.VMDir(act.Desired.Project, act.Desired.Name))); err != nil {
+			if err := a.removeVMDirs(act.Desired.Project, act.Desired.Name); err != nil {
 				return err
 			}
 		}
@@ -340,6 +361,17 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 		return hint.Wrap(a.Systemd.Restart(ctx, r.UnitName()), "see why with: journalctl -e -u %s", r.UnitName())
 	}
 	return a.start(ctx, r.UnitName(), true)
+}
+
+// replacedDir is where a VM's directory is put by while it is replaced. A
+// VM's name has no ".", so it is no other VM's.
+func replacedDir(project, name string) string {
+	return resource.VMDir(project, name) + ".replaced"
+}
+
+// removeVMDirs removes a VM's directory, and one a replace cut short put by.
+func (a *Applier) removeVMDirs(project, name string) error {
+	return errors.Join(os.RemoveAll(a.path(resource.VMDir(project, name))), os.RemoveAll(a.path(replacedDir(project, name))))
 }
 
 func (a *Applier) treeThere(name string) bool {
@@ -815,7 +847,7 @@ func (a *Applier) remove(ctx context.Context, e host.Existing) error {
 		// A container owns nothing but its unit: its root and its binds
 		// are the host's.
 	case resource.KindVM:
-		if err := os.RemoveAll(a.path(resource.VMDir(e.Project, e.Name))); err != nil {
+		if err := a.removeVMDirs(e.Project, e.Name); err != nil {
 			return err
 		}
 		if err := a.removeData(e.Project, e.Name); err != nil {
