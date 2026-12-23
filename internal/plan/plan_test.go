@@ -5,6 +5,7 @@ package plan
 
 import (
 	"bytes"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -339,5 +340,30 @@ func TestDiffContainerImageOnly(t *testing.T) {
 		case tc.update && (len(got) != 1 || got[0].Op != Update || got[0].ImageOnly != tc.only):
 			t.Errorf("%s: got %s, want an update, image only %v", tc.name, summarise(got), tc.only)
 		}
+	}
+}
+
+// A network renamed in the spec keeps its subnet. Its new bridge cannot have
+// that subnet while the old one has it, so the old network goes before the
+// new one is made; one whose subnet nothing takes still goes last.
+func TestDiffRenamedNetworkGoesFirst(t *testing.T) {
+	spec := func(name, subnet string) *resource.Network {
+		p := netip.MustParsePrefix(subnet)
+		return &resource.Network{Bridge: resource.BridgeName("lab", name), Mode: "nat", Subnet: p, Gateway: p.Addr().Next()}
+	}
+	want := net("wan", "h")
+	want.Network = spec("wan", "10.50.0.0/24")
+	renamed := net("lan", "h")
+	renamed.Network = spec("lan", "10.50.0.0/24")
+	other := net("dmz", "h")
+	other.Network = spec("dmz", "10.60.0.0/24")
+	var existing []host.Existing
+	for _, r := range []resource.Resource{renamed, other} {
+		e := have(r)
+		e.Spec = r.SpecJSON()
+		existing = append(existing, e)
+	}
+	if got := summarise(Diff([]resource.Resource{want}, existing)); got != "-network.lan +network.wan -network.dmz" {
+		t.Errorf("got %s", got)
 	}
 }

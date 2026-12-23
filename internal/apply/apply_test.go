@@ -1205,7 +1205,8 @@ func TestApplyGoesOnPastAVMThatFails(t *testing.T) {
 func TestFailedVMKeepsItsOldNetwork(t *testing.T) {
 	f := newFixture(t)
 	f.converge(spec)
-	moved := strings.NewReplacer("[network.lan]", "[network.dmz]", `networks = ["lan"]`, `networks = ["dmz"]`).Replace(spec)
+	// On a subnet of its own: one the old network still has goes first.
+	moved := strings.NewReplacer("[network.lan]", "[network.dmz]", `networks = ["lan"]`, `networks = ["dmz"]`, "10.50.0.0/24", "10.51.0.0/24").Replace(spec)
 	c, err := config.Parse(moved, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
