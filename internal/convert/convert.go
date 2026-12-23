@@ -1051,10 +1051,11 @@ func (c *converter) portWarnings(who, name string, ports []port) {
 }
 
 // cleanAbs is a full path as Kubernetes and podman take it, with a "/" at
-// its end or "//" in it: as spawnah takes it, without. Any other is as it is,
-// to be refused.
+// its end or "//" in it: as spawnah takes it, without. Any other, one with
+// "." or ".." in it too, which Kubernetes refuses and a symlink would make
+// mean something else, is as it is, to be refused.
 func cleanAbs(p string) string {
-	if !strings.HasPrefix(p, "/") {
+	if !strings.HasPrefix(p, "/") || slices.ContainsFunc(strings.Split(p, "/"), func(e string) bool { return e == "." || e == ".." }) {
 		return p
 	}
 	return path.Clean(p)
