@@ -514,9 +514,9 @@ func (a *Applier) putBack(ctx context.Context, project, name string, locked bool
 	return true, nil
 }
 
-// ErrReplacing is RestoreReplaced's answer while a replace of the VM is
-// going on.
-var ErrReplacing = errors.New("a replace of the VM is going on")
+// ErrReplacing is RestoreReplaced's answer while a replace of the VM, or
+// spawnah putting back its old disk, is going on.
+var ErrReplacing = errors.New("a replace of the VM, or the putting back of its old disk, is going on")
 
 // RestoreReplaced puts a VM's directory that a replace cut short put by back
 // in place of what it made, under root; the VM must not be running. A VM's
