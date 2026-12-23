@@ -321,9 +321,9 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 		}
 	}
 	f := unit.Render(r, a.Unit)
-	// The unit it replaces is put back if the new one is not taken up: what
-	// runs is still the old, and the next plan must say so and not find the
-	// new one there, done.
+	// The unit it replaces is put back if the new one is not taken up, so
+	// the next plan finds the change still to make and not done. What runs,
+	// if anything, is still the old: a restart that failed has stopped it.
 	var was []byte
 	if act.Existing != nil {
 		var err error
@@ -339,7 +339,9 @@ func (a *Applier) one(ctx context.Context, act plan.Action) error {
 		if werr := writeFile(f.Path, string(was), 0o644); werr != nil {
 			return errors.Join(err, fmt.Errorf("putting back the unit it replaces: %w", werr))
 		}
-		_ = a.Systemd.DaemonReload(context.WithoutCancel(ctx))
+		if rerr := a.Systemd.DaemonReload(context.WithoutCancel(ctx)); rerr != nil {
+			return errors.Join(err, fmt.Errorf("putting back the unit it replaces: %w", rerr))
+		}
 	}
 	return err
 }
