@@ -258,6 +258,187 @@ func TestReplaceRebuildsDisk(t *testing.T) {
 	if _, err := os.Stat(f.vmFile("tpm/state")); !errors.Is(err, os.ErrNotExist) {
 		t.Error("replace kept the old TPM state")
 	}
+	if _, err := os.Stat(filepath.Join(f.root, replacedDir("lab", "web"))); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the old disk was left put by: %v", err)
+	}
+}
+
+// A replace that fails once the VM is stopped puts its old disk, TPM state
+// and firmware variables back: nothing is lost until the new VM is in place.
+func TestFailedReplaceKeepsTheOldDisk(t *testing.T) {
+	for _, how := range []string{"copy", "restart spawnah-lab-vm-web"} {
+		f := newFixture(t)
+		f.converge(spec)
+		for name, content := range map[string]string{"disk.raw": "guest wrote this", "tpm/state": "sealed"} {
+			if err := os.MkdirAll(filepath.Dir(f.vmFile(name)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(f.vmFile(name), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if how == "copy" {
+			// The second time is the copy, once the VM is stopped.
+			base, calls := f.a.Base, 0
+			f.a.Base = func(ctx context.Context, vm *resource.VM, mustPull bool) (string, error) {
+				if calls++; calls == 2 {
+					return "", errors.New("no space left on device")
+				}
+				return base(ctx, vm, mustPull)
+			}
+		} else {
+			f.sd.failOn = how
+		}
+		c, _ := config.Parse(strings.Replace(spec, `memory = "4G"`, `disk = "40G"`, 1), t.TempDir())
+		err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
+		if err == nil || !strings.Contains(err.Error(), "were put back") {
+			t.Fatalf("%s: err = %v", how, err)
+		}
+		if read(t, f.vmFile("disk.raw")) != "guest wrote this" || read(t, f.vmFile("tpm/state")) != "sealed" {
+			t.Errorf("%s: the old disk or TPM state was lost", how)
+		}
+		if _, err := os.Stat(filepath.Join(f.root, replacedDir("lab", "web"))); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: left put by: %v", how, err)
+		}
+	}
+}
+
+// A replace cut short by a crash, once the VM's directory was put by, loses
+// nothing at the next run: neither a replace again that fails, nor a start.
+func TestCutShortReplaceIsPutBack(t *testing.T) {
+	for _, next := range []string{"replace", "start"} {
+		f := newFixture(t)
+		f.converge(spec)
+		if err := os.WriteFile(f.vmFile("disk.raw"), []byte("guest wrote this"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Where the crash left it: put by, and a half-made disk in its place.
+		kept := filepath.Join(f.root, replacedDir("lab", "web"))
+		if err := os.Rename(filepath.Dir(f.vmFile("disk.raw")), kept); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(f.vmFile("disk.raw")), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f.vmFile("disk.raw"), []byte("half"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		existing := f.existing()
+		for i := range existing {
+			existing[i].Active = false
+		}
+		text := spec
+		if next == "replace" {
+			text = strings.Replace(spec, `memory = "4G"`, `disk = "40G"`, 1)
+			f.a.Base = func(context.Context, *resource.VM, bool) (string, error) { return "", errors.New("no such image") }
+		}
+		c, _ := config.Parse(text, t.TempDir())
+		_ = f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), existing))
+		if got := read(t, f.vmFile("disk.raw")); got != "guest wrote this" {
+			t.Errorf("%s: disk = %q", next, got)
+		}
+		if _, err := os.Stat(kept); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: left put by: %v", next, err)
+		}
+	}
+}
+
+// What a replace put by is put back only if the replace never reached its
+// new unit: past that point, as after a --replace that wrote a unit like the
+// old one, the old disk is only space and never put back over what the
+// guest has written since. A VM that was running when it is put back is
+// stopped first and runs again after.
+func TestReplacedIsPutBackOnlyBeforeTheNewUnit(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	kept := filepath.Join(f.root, replacedDir("lab", "web"))
+	plant := func(dir string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "disk.raw"), []byte("OLD"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(f.vmFile("disk.raw"), []byte("new guest data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Left past the point of no return, the unit the same as before.
+	plant(kept + ".gone")
+	cpus := strings.Replace(spec, `memory = "4G"`, `memory = "4G"`+"\ncpus = 3", 1)
+	f.converge(cpus)
+	if got := read(t, f.vmFile("disk.raw")); got != "new guest data" {
+		t.Errorf("put back over the new VM: disk = %q", got)
+	}
+	if _, err := os.Stat(kept + ".gone"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("left: %v", err)
+	}
+
+	// Cut short before the new unit, while running: stopped, put back,
+	// started again.
+	plant(kept)
+	existing := f.existing()
+	for i := range existing {
+		existing[i].Disabled = true
+	}
+	c, _ := config.Parse(cpus, t.TempDir())
+	f.sd.calls = nil
+	if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), existing)); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, f.vmFile("disk.raw")); got != "OLD" {
+		t.Errorf("not put back: disk = %q", got)
+	}
+	calls := strings.Join(f.sd.calls, "\n")
+	stop, start := strings.Index(calls, "stop spawnah-lab-vm-web"), strings.Index(calls, "start spawnah-lab-vm-web")
+	if stop < 0 || start < stop {
+		t.Errorf("not stopped before and started after: %q", f.sd.calls)
+	}
+}
+
+// A replace given up at its new unit, past the point of no return, still
+// puts the old disk back.
+func TestReplaceFailedAtTheUnitPutsBack(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	if err := os.WriteFile(f.vmFile("disk.raw"), []byte("guest wrote this"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.sd.failOn = "reload"
+	c, _ := config.Parse(strings.Replace(spec, `memory = "4G"`, `disk = "40G"`, 1), t.TempDir())
+	err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
+	if err == nil || !strings.Contains(err.Error(), "were put back") {
+		t.Fatalf("err = %v", err)
+	}
+	if got := read(t, f.vmFile("disk.raw")); got != "guest wrote this" {
+		t.Errorf("disk = %q", got)
+	}
+	for _, d := range []string{replacedDir("lab", "web"), replacedDir("lab", "web") + ".gone"} {
+		if _, err := os.Stat(filepath.Join(f.root, d)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("left: %s: %v", d, err)
+		}
+	}
+}
+
+// What a replace cut short put by goes when the VM is made or deleted.
+func TestLeftoverReplacedDirIsRemoved(t *testing.T) {
+	f := newFixture(t)
+	kept := filepath.Join(f.root, replacedDir("lab", "web"))
+	if err := os.MkdirAll(kept, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.converge(spec)
+	if _, err := os.Stat(kept); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("left after a create: %v", err)
+	}
+	if err := os.MkdirAll(kept, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.converge("project = \"lab\"\n")
+	if _, err := os.Stat(kept); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("left after a delete: %v", err)
+	}
 }
 
 func TestDeleteAndClean(t *testing.T) {
