@@ -429,9 +429,27 @@ func TestAPIApply(t *testing.T) {
 		t.Errorf("right left behind: %v", err)
 	}
 
+	// A data disk whose VM is gone is lost too, and named as that VM.
+	gone := filepath.Join(f.env.dataRoot, resource.DataPath("lb0", "old"))
+	if err := os.MkdirAll(filepath.Dir(gone), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(gone, []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	r = f.call(1000, "Destroy", map[string]any{"namespace": "lab-a"})
+	if ids, _ := param(r, "ids").([]any); errorOf(r) != "DataLossRefused" || len(ids) != 1 || ids[0] != "vm.old" {
+		t.Errorf("destroy with a data disk left: %v", r)
+	}
+	if _, err := os.Stat(gone); err != nil {
+		t.Fatalf("removed when refused: %v", err)
+	}
+	r = f.call(1000, "Destroy", map[string]any{"namespace": "lab-a", "allow_data_loss": true})
 	if errorOf(r) != "" || param(r, "complete") != true {
 		t.Errorf("destroy: %v", r)
+	}
+	if _, err := os.Stat(gone); !os.IsNotExist(err) {
+		t.Errorf("data disk left: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(f.env.dataRoot, resource.ProjectDir("lb0"))); !os.IsNotExist(err) {
 		t.Errorf("project left: %v", err)

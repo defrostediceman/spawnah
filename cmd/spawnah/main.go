@@ -1266,14 +1266,27 @@ func cmdDestroy(ctx context.Context, e env, cfg *config.Config, yes bool) (int, 
 	}
 	// With -l only the VMs picked out go, and no network: others may be on it.
 	actions := plan.DestroyAll(e.pickedVMs(cfg, existing))
-	plan.Render(e.stdout, actions)
-	if len(actions) > 0 {
-		if !confirm(e, actions, yes) {
+	a := e.applier(cfg)
+	// Data disks whose VMs are gone go with the project, and are said and
+	// asked about as a VM's are.
+	var left []string
+	if len(e.selector) == 0 {
+		if left, err = leftDataDisks(a, cfg.Project, actions); err != nil {
+			return exitError, err
+		}
+	}
+	if len(actions) > 0 || len(left) == 0 {
+		plan.Render(e.stdout, actions)
+	}
+	for _, v := range left {
+		fmt.Fprintf(e.stdout, "  - %s  delete (a data disk its VM left, DATA ON IT IS LOST)\n", v)
+	}
+	if len(actions) > 0 || len(left) > 0 {
+		if !confirm(e, actions, yes, left...) {
 			return exitError, errNotConfirmed
 		}
 		fmt.Fprintln(e.stdout)
 	}
-	a := e.applier(cfg)
 	if err := a.Apply(ctx, actions); err != nil {
 		return exitError, err
 	}
@@ -1286,10 +1299,34 @@ func cmdDestroy(ctx context.Context, e env, cfg *config.Config, yes bool) (int, 
 	return exitOK, a.CleanProject(cfg.Project)
 }
 
+// leftDataDisks returns the project's data disks that no VM the actions
+// delete takes with it: those of VMs that are gone.
+func leftDataDisks(a *apply.Applier, project string, actions []plan.Action) ([]string, error) {
+	volumes, err := a.DataVolumes(project)
+	if err != nil {
+		return nil, err
+	}
+	going := map[string]bool{}
+	for _, act := range actions {
+		if act.Op == plan.Delete && act.Kind() == resource.KindVM {
+			going[resource.DataPath(project, act.Existing.Name)] = true
+		}
+	}
+	var left []string
+	for _, v := range volumes {
+		if !going[v] {
+			left = append(left, v)
+		}
+	}
+	return left, nil
+}
+
 var errNotConfirmed = hint.New("nothing was changed: this plan destroys data and was not confirmed",
 	"answer \"yes\" at the question, or pass -y to skip it")
 
-func confirm(e env, actions []plan.Action, yes bool) bool {
+// confirm asks before a plan that loses data goes ahead. volumes are data
+// disks lost besides the plan's.
+func confirm(e env, actions []plan.Action, yes bool, volumes ...string) bool {
 	var losing []string
 	diskless := 0
 	for _, a := range actions {
@@ -1300,21 +1337,32 @@ func confirm(e env, actions []plan.Action, yes bool) bool {
 			}
 		}
 	}
-	if len(losing) == 0 {
+	if len(losing) == 0 && len(volumes) == 0 {
 		return true
 	}
 	// How many, and which, is said either way: a spec that lost most of its
 	// VMs to a bad edit makes a plan that looks like any other.
-	what := fmt.Sprintf("the disks of %d VMs", len(losing))
-	switch {
-	case diskless == len(losing) && len(losing) == 1:
-		what = "the TPM state and firmware variables of 1 VM"
-	case diskless == len(losing):
-		what = fmt.Sprintf("the TPM state and firmware variables of %d VMs", len(losing))
-	case len(losing) == 1:
-		what = "the disk of 1 VM"
+	var parts []string
+	if len(losing) > 0 {
+		what := fmt.Sprintf("the disks of %d VMs", len(losing))
+		switch {
+		case diskless == len(losing) && len(losing) == 1:
+			what = "the TPM state and firmware variables of 1 VM"
+		case diskless == len(losing):
+			what = fmt.Sprintf("the TPM state and firmware variables of %d VMs", len(losing))
+		case len(losing) == 1:
+			what = "the disk of 1 VM"
+		}
+		parts = append(parts, what+" ("+strings.Join(losing, ", ")+")")
 	}
-	what += " (" + strings.Join(losing, ", ") + ")"
+	switch len(volumes) {
+	case 0:
+	case 1:
+		parts = append(parts, "1 data disk left by a VM that is gone ("+volumes[0]+")")
+	default:
+		parts = append(parts, fmt.Sprintf("%d data disks left by VMs that are gone (%s)", len(volumes), strings.Join(volumes, ", ")))
+	}
+	what := strings.Join(parts, " and ")
 	if yes {
 		fmt.Fprintf(e.stdout, "\nThis destroys %s, and -y was given.\n", what)
 		return true

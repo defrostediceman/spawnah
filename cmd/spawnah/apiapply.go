@@ -293,12 +293,23 @@ func (s *apiServer) destroy(ctx context.Context, c *varlink.Call) (any, error) {
 			return map[string]any{"errors": []resourceError{}, "complete": true}, nil
 		}
 		actions := plan.DestroyAll(existing)
-		if losing := destructive(actions); len(losing) > 0 && !p.AllowDataLoss {
+		a := s.e.applier(cfg)
+		left, err := leftDataDisks(a, project, actions)
+		if err != nil {
+			return nil, err
+		}
+		losing := destructive(actions)
+		// A data disk whose VM is gone is named as that VM.
+		prefix := resource.DataVolume(project, "")
+		for _, v := range left {
+			losing = append(losing, "vm."+strings.TrimSuffix(strings.TrimPrefix(filepath.Base(v), prefix), ".volume"))
+		}
+		if len(losing) > 0 && !p.AllowDataLoss {
 			return nil, apiError("DataLossRefused", map[string]any{"ids": losing})
 		}
 		failed := s.run(ctx, cfg, actions)
 		if len(failed) == 0 {
-			if err := s.e.applier(cfg).CleanProject(project); err != nil {
+			if err := a.CleanProject(project); err != nil {
 				return nil, err
 			}
 		}

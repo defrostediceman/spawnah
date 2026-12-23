@@ -38,6 +38,8 @@ without a name needs root. `export` is described in [Export](export.md), and
 `destroy` ask before anything that loses data (replacing or deleting a VM's
 disk) unless given `-y`, and change nothing if the question goes unanswered.
 Asked or not, they say how many VMs lose their disks and which.
+`destroy` also removes the data disks of VMs that are gone, and names them
+and asks about them the same way.
 `up` refuses a spec that defines no resources while the project has some on
 the host: removing everything is what `destroy` is for. A VM that cannot be
 made or started does not keep `up` from the VMs after it: they are done, the

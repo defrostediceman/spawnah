@@ -1794,3 +1794,49 @@ func TestRefreshesContainers(t *testing.T) {
 		}
 	}
 }
+
+// A data disk whose VM is gone goes with the project, and is said and asked
+// about first: a destroy that finds no VM is no "No changes".
+func TestDestroyAsksAboutLeftDataDisks(t *testing.T) {
+	f := newFixture(t)
+	f.env.root = true
+	runIt := func(args ...string) (int, string) {
+		t.Helper()
+		f.out.Reset()
+		return run(f.env, append(args, "-f", f.specPath)), f.out.String()
+	}
+	left := resource.DataPath("lab", "old")
+	own := resource.DataPath("lab", "web")
+	for _, v := range []string{left, own} {
+		p := filepath.Join(f.env.dataRoot, v)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	there := func(v string) bool {
+		_, err := os.Stat(filepath.Join(f.env.dataRoot, v))
+		return err == nil
+	}
+	code, out := runIt("destroy")
+	if code != exitError || strings.Contains(out, "No changes") || !strings.Contains(out, "- "+left+"  delete (a data disk its VM left, DATA ON IT IS LOST)") ||
+		!strings.Contains(out, "This destroys 2 data disks left by VMs that are gone") || !strings.Contains(out, "nothing was changed") {
+		t.Errorf("no VMs, no answer: code %d\n%s", code, out)
+	}
+	if !there(left) || !there(own) {
+		t.Fatal("a data disk was removed without an answer")
+	}
+
+	// One whose VM is destroyed with it is said once, as the VM's.
+	f.install()
+	code, out = runIt("destroy")
+	if code != exitError || strings.Count(out, own) != 0 || !strings.Contains(out, "This destroys the disk of 1 VM (vm.web) and 1 data disk left by a VM that is gone ("+left+")") {
+		t.Errorf("with the VM: code %d\n%s", code, out)
+	}
+	f.env.stdin = strings.NewReader("yes\n")
+	if code, out := runIt("destroy"); code != exitOK || there(left) {
+		t.Errorf("answered yes: code %d, left there %v\n%s", code, there(left), out)
+	}
+}
