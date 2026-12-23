@@ -210,8 +210,10 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 			return err
 		}
 		a.dropReplaced(act.Desired.Project, act.Desired.Name)
-		if back && act.Existing.Active {
-			if err := a.start(ctx, act.Desired.UnitName(), false); err != nil {
+		// Started as it was, not enabled: one kept from boot stays so. A
+		// replace stops it again at once.
+		if back && act.Existing.Active && act.Op != plan.Replace {
+			if err := a.startAgain(ctx, act.Desired.UnitName()); err != nil {
 				return err
 			}
 		}
@@ -293,6 +295,14 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 		if err := os.Rename(a.path(resource.VMDir(act.Desired.Project, act.Desired.Name)), kept); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+		// Held while the replace runs: a start from outside spawnah, which
+		// would put it back, sees the replace is going on and waits for it.
+		if lock, err := os.Open(kept); err == nil {
+			defer lock.Close()
+			if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil { //nolint:gosec // a descriptor fits an int
+				return err
+			}
+		}
 		defer func() {
 			if err == nil {
 				// The new VM is in place: what is left is only space.
@@ -300,6 +310,10 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 				return
 			}
 			if newUnitLeft {
+				// Not put under a unit that is not its own; kept, and said.
+				if _, serr := os.Stat(kept + ".gone"); serr == nil {
+					err = fmt.Errorf("%w (its old disk, TPM state and firmware variables are kept in %s.gone, removed at the VM's next change)", err, kept)
+				}
 				return
 			}
 			// Given up at the new unit, which is not there now: the old
@@ -323,7 +337,7 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 			err = fmt.Errorf("%w (its old disk, TPM state and firmware variables were put back)", err)
 			// As it was: running, if it was.
 			if act.Existing.Active {
-				if serr := a.start(context.WithoutCancel(ctx), act.Desired.UnitName(), false); serr != nil {
+				if serr := a.startAgain(context.WithoutCancel(ctx), act.Desired.UnitName()); serr != nil {
 					err = errors.Join(err, serr)
 				}
 			}
@@ -403,24 +417,37 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 	if err := writeFile(f.Path, f.Content, 0o644); err != nil {
 		return err
 	}
-	err = a.takeUp(ctx, r, act)
+	// Whether systemd has the new unit: not if its reload failed.
+	reloaded := false
+	err = a.takeUp(ctx, r, act, &reloaded)
+	if err != nil && act.Existing != nil && was == nil {
+		newUnitLeft = true
+	}
 	if err != nil && was != nil {
 		if werr := writeFile(f.Path, string(was), 0o644); werr != nil {
 			newUnitLeft = true
 			return errors.Join(err, fmt.Errorf("putting back the unit it replaces: %w", werr))
 		}
 		if rerr := a.Systemd.DaemonReload(context.WithoutCancel(ctx)); rerr != nil {
+			// systemd still has the new one, if it took it up.
+			newUnitLeft = reloaded
 			return errors.Join(err, fmt.Errorf("putting back the unit it replaces: %w", rerr))
 		}
 	}
 	return err
 }
 
+// startAgain starts a unit that was running, leaving it enabled or not.
+func (a *Applier) startAgain(ctx context.Context, name string) error {
+	return hint.Wrap(a.Systemd.Start(ctx, name), "see why with: journalctl -e -u %s", name)
+}
+
 // takeUp has systemd take up a unit just written, and starts or restarts it.
-func (a *Applier) takeUp(ctx context.Context, r resource.Resource, act plan.Action) error {
+func (a *Applier) takeUp(ctx context.Context, r resource.Resource, act plan.Action, reloaded *bool) error {
 	if err := a.Systemd.DaemonReload(ctx); err != nil {
 		return err
 	}
+	*reloaded = true
 	if err := a.fresh(r); err != nil {
 		return err
 	}
@@ -458,26 +485,48 @@ func (a *Applier) putBack(ctx context.Context, project, name string) (bool, erro
 	if err := a.Systemd.Stop(ctx, resource.UnitName(project, resource.KindVM, name)); err != nil {
 		return false, fail(err)
 	}
-	if _, err := RestoreReplaced(a.Root, project, name); err != nil {
+	if err := restore(a.Root, project, name); err != nil {
 		return false, fail(err)
 	}
 	return true, nil
 }
+
+// ErrReplacing is RestoreReplaced's answer while a replace of the VM is
+// going on.
+var ErrReplacing = errors.New("a replace of the VM is going on")
 
 // RestoreReplaced puts a VM's directory that a replace cut short put by back
 // in place of what it made, under root; the VM must not be running. A VM's
 // unit does it before each start, so no VM runs on a disk with its old one
 // put by beside it, to be put back over it at some later change.
 func RestoreReplaced(root, project, name string) (bool, error) {
-	dir := filepath.Join(root, resource.VMDir(project, name))
-	kept := filepath.Join(root, replacedDir(project, name))
-	if _, err := os.Stat(kept); errors.Is(err, os.ErrNotExist) {
+	lock, err := os.Open(filepath.Join(root, replacedDir(project, name)))
+	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	if err != nil {
 		return false, err
 	}
-	return true, os.Rename(kept, dir)
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil { //nolint:gosec // a descriptor fits an int
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return false, ErrReplacing
+		}
+		return false, err
+	}
+	// Put back by the replace itself while the lock was waited for.
+	if _, err := os.Stat(filepath.Join(root, replacedDir(project, name))); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return true, restore(root, project, name)
+}
+
+func restore(root, project, name string) error {
+	dir := filepath.Join(root, resource.VMDir(project, name))
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	return os.Rename(filepath.Join(root, replacedDir(project, name)), dir)
 }
 
 // dropReplaced removes what a replace left past its point of no return: only
