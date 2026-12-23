@@ -93,7 +93,6 @@ func (ct *Container) HostLink() (kind, parent string) {
 
 var (
 	userRe = regexp.MustCompile(`^([a-z_][a-z0-9_-]{0,31}|[0-9]{1,10})$`)
-	capRe  = regexp.MustCompile(`^CAP_[A-Z_]{2,40}$`)
 )
 
 // Starts reports whether the container is started at boot and by `up`.
@@ -212,8 +211,8 @@ func (ct *Container) validate(nets map[string]Network, b base) []error {
 		ct.Credentials[name] = p
 	}
 	for _, c := range ct.Capabilities {
-		if !capRe.MatchString(c) {
-			errs = append(errs, fmt.Errorf("capabilities: %q: a name such as CAP_NET_RAW", c))
+		if !ValidCapability(c) {
+			errs = append(errs, fmt.Errorf("capabilities: %q: not a capability's name, such as CAP_NET_RAW (see capabilities(7))", c))
 		}
 	}
 	if ct.Memory != 0 && ct.Memory < 16*MiB {
@@ -351,9 +350,22 @@ func ValidLabel(key, value string) bool {
 // ValidUser reports whether u may be a container's user: a name or a number.
 func ValidUser(u string) bool { return userRe.MatchString(u) }
 
-// ValidCapability reports whether c is written as a capability, such as
-// CAP_NET_RAW.
-func ValidCapability(c string) bool { return capRe.MatchString(c) }
+// ValidCapability reports whether c is the name of a capability, such as
+// CAP_NET_RAW: nspawn refuses a container's start for any other.
+func ValidCapability(c string) bool { return slices.Contains(capabilities, c) }
+
+// capabilities are those of capabilities(7), as Linux 7 has them.
+var capabilities = []string{
+	"CAP_CHOWN", "CAP_DAC_OVERRIDE", "CAP_DAC_READ_SEARCH", "CAP_FOWNER", "CAP_FSETID",
+	"CAP_KILL", "CAP_SETGID", "CAP_SETUID", "CAP_SETPCAP", "CAP_LINUX_IMMUTABLE",
+	"CAP_NET_BIND_SERVICE", "CAP_NET_BROADCAST", "CAP_NET_ADMIN", "CAP_NET_RAW",
+	"CAP_IPC_LOCK", "CAP_IPC_OWNER", "CAP_SYS_MODULE", "CAP_SYS_RAWIO", "CAP_SYS_CHROOT",
+	"CAP_SYS_PTRACE", "CAP_SYS_PACCT", "CAP_SYS_ADMIN", "CAP_SYS_BOOT", "CAP_SYS_NICE",
+	"CAP_SYS_RESOURCE", "CAP_SYS_TIME", "CAP_SYS_TTY_CONFIG", "CAP_MKNOD", "CAP_LEASE",
+	"CAP_AUDIT_WRITE", "CAP_AUDIT_CONTROL", "CAP_SETFCAP", "CAP_MAC_OVERRIDE", "CAP_MAC_ADMIN",
+	"CAP_SYSLOG", "CAP_WAKE_ALARM", "CAP_BLOCK_SUSPEND", "CAP_AUDIT_READ", "CAP_PERFMON",
+	"CAP_BPF", "CAP_CHECKPOINT_RESTORE",
+}
 
 // ValidBindPath reports whether p is a full path that a bind, or a
 // container's workdir, may name.

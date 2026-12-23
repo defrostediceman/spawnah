@@ -823,3 +823,24 @@ func TestRenamedOnce(t *testing.T) {
 		t.Errorf("warnings:\n%s", strings.Join(warnings, "\n"))
 	}
 }
+
+// ALL, which Kubernetes takes, is no capability nspawn takes by that name:
+// it is said, not written as CAP_ALL, which would fail the container's start.
+func TestCapabilityAll(t *testing.T) {
+	c, warnings := convert(t, `kind: Pod
+metadata: {name: web}
+spec:
+  containers:
+  - name: app
+    image: docker.io/library/busybox:1
+    securityContext:
+      capabilities:
+        add: [ALL, NET_ADMIN, NET_ADMN]
+`, Options{})
+	if got := c.Containers["app"].Capabilities; !slices.Equal(got, []string{"CAP_NET_ADMIN"}) {
+		t.Errorf("capabilities = %q", got)
+	}
+	if !hasWarning(warnings, "capabilities.add ALL: not converted") || !hasWarning(warnings, "capabilities.add NET_ADMN: not converted") {
+		t.Errorf("warnings: %q", warnings)
+	}
+}

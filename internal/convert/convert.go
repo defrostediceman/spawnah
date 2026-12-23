@@ -941,6 +941,10 @@ func (c *converter) capabilities(who string, sc security) []string {
 	}
 	var caps []string
 	for _, a := range sc.Capabilities.Add {
+		if strings.EqualFold(a, "ALL") {
+			c.warn(who, "capabilities.add ALL: not converted: a spawnah container is given capabilities by name; list the ones it needs")
+			continue
+		}
 		cp := strings.ToUpper(a)
 		if !strings.HasPrefix(cp, "CAP_") {
 			cp = "CAP_" + cp
