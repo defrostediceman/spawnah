@@ -844,3 +844,64 @@ spec:
 		t.Errorf("warnings: %q", warnings)
 	}
 }
+
+// Each envFrom source and env entry replaces what came before it, as in
+// Kubernetes: a later Secret's variables are not the earlier ConfigMap's, and
+// a value convert refuses leaves no earlier one in its place.
+func TestEnvLaterSourceWins(t *testing.T) {
+	c, _ := convert(t, `apiVersion: v1
+kind: ConfigMap
+metadata: {name: cm}
+data: {DB_HOST: placeholder, MODE: dev}
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: s}
+stringData: {DB_HOST: real}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: web}
+spec:
+  containers:
+  - name: app
+    image: docker.io/library/busybox:1
+    args: ["connect", "$(DB_HOST)"]
+    envFrom:
+    - configMapRef: {name: cm}
+    - secretRef: {name: s}
+    env:
+    - {name: MODE, value: "prod\tx"}
+`, Options{})
+	ct := c.Containers["app"]
+	if v, ok := ct.Env["DB_HOST"]; ok {
+		t.Errorf("DB_HOST = %q, the ConfigMap's, which the later Secret replaces", v)
+	}
+	if strings.Contains(strings.Join(ct.Command, " "), "placeholder") {
+		t.Errorf("command %q has the ConfigMap's value", ct.Command)
+	}
+	if v, ok := ct.Env["MODE"]; ok {
+		t.Errorf("MODE = %q, the envFrom value the refused env entry replaces", v)
+	}
+
+	// A Secret not in the input may set any of the variables before it.
+	_, warnings := convert(t, `apiVersion: v1
+kind: ConfigMap
+metadata: {name: cm}
+data: {MODE: dev}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: web}
+spec:
+  containers:
+  - name: app
+    image: docker.io/library/busybox:1
+    envFrom:
+    - configMapRef: {name: cm}
+    - secretRef: {name: gone}
+`, Options{})
+	if !hasWarning(warnings, "envFrom Secret gone: not in the input; any of the variables before it") {
+		t.Errorf("warnings: %q", warnings)
+	}
+}
