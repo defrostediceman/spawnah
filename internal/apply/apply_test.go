@@ -40,10 +40,15 @@ root_ssh_keys = ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTests test@exam
 type fakeSystemd struct {
 	calls  []string
 	failOn string
+	// onCall, if set, is called with each call as it is made.
+	onCall func(string)
 }
 
 func (s *fakeSystemd) do(call string) error {
 	s.calls = append(s.calls, call)
+	if s.onCall != nil {
+		s.onCall(call)
+	}
 	if s.failOn != "" && strings.HasPrefix(call, s.failOn) {
 		return errors.New("systemd said no")
 	}
@@ -309,7 +314,7 @@ func TestFailedReplaceKeepsTheOldDisk(t *testing.T) {
 		if last := calls[len(calls)-1]; last != "start spawnah-lab-vm-web.service" {
 			t.Errorf("%s: not started again: %q", how, calls)
 		}
-		if n := len(calls); n > 1 && calls[n-2] == "enable spawnah-lab-vm-web.service" && how != "copy" {
+		if n := len(calls); n > 1 && calls[n-2] == "enable spawnah-lab-vm-web.service" {
 			t.Errorf("%s: enabled to start again: %q", how, calls)
 		}
 	}
@@ -343,6 +348,62 @@ func TestPutBackLeavesAStoppedVMStopped(t *testing.T) {
 		if strings.HasPrefix(call, "start spawnah-lab-vm-web") || strings.HasPrefix(call, "restart spawnah-lab-vm-web") {
 			t.Errorf("started: %q", f.sd.calls)
 		}
+	}
+}
+
+// A start from outside spawnah while a replace runs finds what it put by
+// locked and leaves it; past the point of no return there is nothing for it.
+func TestReplaceHoldsWhatItPutsBy(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	base, calls := f.a.Base, 0
+	var during, after error
+	var duringBack, afterBack bool
+	f.a.Base = func(ctx context.Context, vm *resource.VM, mustPull bool) (string, error) {
+		// The second time is the copy, once the VM's directory is put by.
+		if calls++; calls == 2 {
+			duringBack, during = RestoreReplaced(f.root, "lab", "web")
+		}
+		return base(ctx, vm, mustPull)
+	}
+	f.sd.onCall = func(call string) {
+		if strings.HasPrefix(call, "restart spawnah-lab-vm-web") {
+			afterBack, after = RestoreReplaced(f.root, "lab", "web")
+		}
+	}
+	f.converge(strings.Replace(spec, `memory = "4G"`, `disk = "40G"`, 1))
+	if duringBack || !errors.Is(during, ErrReplacing) {
+		t.Errorf("during the replace: %v, %v", duringBack, during)
+	}
+	if afterBack || after != nil {
+		t.Errorf("at the new unit's start: %v, %v", afterBack, after)
+	}
+	if read(t, f.vmFile("disk.raw")) != "base disk" {
+		t.Error("not replaced")
+	}
+}
+
+// A replace whose new unit is not taken up, with no old unit to put back,
+// keeps the old disk and says where: never put under a unit not its own.
+func TestFailedReplaceWithNoOldUnitKeepsTheDiskAside(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	if err := os.WriteFile(f.vmFile("disk.raw"), []byte("guest wrote this"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	existing := f.existing()
+	if err := os.Remove(filepath.Join(f.unitDir, "spawnah-lab-vm-web.service")); err != nil {
+		t.Fatal(err)
+	}
+	f.sd.failOn = "restart spawnah-lab-vm-web"
+	c, _ := config.Parse(strings.Replace(spec, `memory = "4G"`, `disk = "40G"`, 1), t.TempDir())
+	err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), existing))
+	gone := filepath.Join(f.root, replacedDir("lab", "web")) + ".gone"
+	if err == nil || !strings.Contains(err.Error(), "kept in "+gone) {
+		t.Fatalf("err = %v", err)
+	}
+	if got := read(t, filepath.Join(gone, "disk.raw")); got != "guest wrote this" {
+		t.Errorf("kept = %q", got)
 	}
 }
 
