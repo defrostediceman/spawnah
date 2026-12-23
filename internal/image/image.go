@@ -87,7 +87,7 @@ func PullArgs(image, authFile string, mustPull bool) []string {
 // Base pulls image and returns the path of its base disk at size bytes,
 // building the disk if it is not cached.
 func (b *Builder) Base(ctx context.Context, image string, size uint64, opts Options, mustPull bool) (string, error) {
-	digest, _, err := b.pull(ctx, image, mustPull, "{{.Digest}}")
+	digest, id, err := b.pull(ctx, image, mustPull, "{{.Digest}} {{.Id}}")
 	if err != nil {
 		return "", err
 	}
@@ -121,7 +121,9 @@ func (b *Builder) Base(ctx context.Context, image string, size uint64, opts Opti
 		return "", err
 	}
 	b.Logf("building a %d MiB disk from %s (this takes a few minutes)", size>>20, image)
-	if _, err := b.Run(ctx, "podman", InstallArgs(image, work, "", opts)...); err != nil {
+	// The image is installed by its ID, so the disk holds the digest it is
+	// filed under even if the name moves meanwhile.
+	if _, err := b.Run(ctx, "podman", InstallArgs(image, id, work, "", opts)...); err != nil {
 		return "", fmt.Errorf("bootc install of %s: %w", image, err)
 	}
 	// What the disk was built from goes beside it first, so a listing can
@@ -317,8 +319,11 @@ func cacheKey(digest string, size uint64, opts Options) string {
 }
 
 // InstallArgs is the podman command that installs the image on the disk.raw
-// there is in work. The container has a name if one is given.
-func InstallArgs(image, work, name string, opts Options) []string {
+// there is in work. The container has a name if one is given. With an id,
+// podman runs that and the installed system still follows image for its
+// updates; bootc is not asked to fetch image, so an offline install, a
+// localhost/ image and a private one install as they do without the id.
+func InstallArgs(image, id, work, name string, opts Options) []string {
 	args := []string{"run", "--rm"}
 	if name != "" {
 		args = append(args, "--name", name)
@@ -329,10 +334,15 @@ func InstallArgs(image, work, name string, opts Options) []string {
 		"-v", "/dev:/dev",
 		"-v", "/var/lib/containers:/var/lib/containers",
 		"-v", work+":/output",
-		image,
-		"bootc", "install", "to-disk", "--via-loopback", "--generic-image",
-		"--filesystem", opts.filesystem(), "--wipe",
 	)
+	if id != "" {
+		args = append(args, id,
+			"bootc", "install", "to-disk", "--target-imgref", image, "--skip-fetch-check")
+	} else {
+		args = append(args, image, "bootc", "install", "to-disk")
+	}
+	args = append(args, "--via-loopback", "--generic-image",
+		"--filesystem", opts.filesystem(), "--wipe")
 	if opts.Bootloader != "" {
 		args = append(args, "--bootloader", opts.Bootloader)
 	}

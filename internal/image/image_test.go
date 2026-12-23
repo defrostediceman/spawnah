@@ -13,7 +13,10 @@ import (
 	"testing"
 )
 
-const testDigest = "sha256:af8c13aa0d365ceb9bc82f0245da840e21efc9c95e9e809c572cf4bdc1d48cb4"
+const (
+	testDigest = "sha256:af8c13aa0d365ceb9bc82f0245da840e21efc9c95e9e809c572cf4bdc1d48cb4"
+	testID     = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+)
 
 type fakePodman struct {
 	calls   []string
@@ -26,6 +29,9 @@ func (p *fakePodman) run(_ context.Context, name string, args ...string) ([]byte
 	case "pull":
 		return []byte("imageid\n"), nil
 	case "image":
+		if strings.Contains(p.calls[len(p.calls)-1], "{{.Id}}") {
+			return []byte(testDigest + " " + testID + "\n"), nil
+		}
 		return []byte(testDigest + "\n"), nil
 	case "run":
 		if p.failRun {
@@ -61,7 +67,8 @@ func TestBaseBuildsOnceAndCaches(t *testing.T) {
 	if err != nil || info.Size() != size {
 		t.Fatalf("base disk: %v, %v", info, err)
 	}
-	if len(p.calls) != 3 || !strings.Contains(p.calls[2], "bootc install to-disk --via-loopback --generic-image --filesystem xfs --wipe /output/disk.raw") {
+	if len(p.calls) != 3 || !strings.Contains(p.calls[2], "/output "+testID+" bootc install to-disk --target-imgref quay.io/example/os:1 --skip-fetch-check "+
+		"--via-loopback --generic-image --filesystem xfs --wipe /output/disk.raw") {
 		t.Errorf("calls = %q", p.calls)
 	}
 
@@ -76,6 +83,68 @@ func TestBaseBuildsOnceAndCaches(t *testing.T) {
 	other, err := b.Base(context.Background(), "quay.io/example/os:1", 2*size, Options{}, false)
 	if err != nil || other == base {
 		t.Errorf("a different size reused the disk: %s, %v", other, err)
+	}
+}
+
+// TestBaseInstallsTheImageItInspected moves the tag between the inspect and
+// the install: the disk must hold what it is filed under, and follow the tag.
+func TestBaseInstallsTheImageItInspected(t *testing.T) {
+	const (
+		ref = "quay.io/example/os:1"
+		d1  = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+		d2  = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+		id1 = "id1111"
+		id2 = "id2222"
+	)
+	tag := struct{ digest, id string }{d1, id1}
+	var install []string
+	run := func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		switch args[0] {
+		case "pull":
+			return nil, nil
+		case "image":
+			out := tag.digest
+			if strings.Contains(strings.Join(args, " "), "{{.Id}}") {
+				out += " " + tag.id
+			}
+			tag.digest, tag.id = d2, id2
+			return []byte(out + "\n"), nil
+		case "run":
+			install = args
+			var img, work string
+			for i, a := range args {
+				if a == "-v" && strings.HasSuffix(args[i+1], ":/output") {
+					work = strings.TrimSuffix(args[i+1], ":/output")
+				}
+				if a == "bootc" {
+					img = args[i-1]
+				}
+			}
+			got := map[string]string{ref: tag.digest, id1: d1, id2: d2}[img]
+			f, err := os.OpenFile(filepath.Join(work, "disk.raw"), os.O_WRONLY, 0)
+			if err != nil {
+				return nil, err
+			}
+			defer f.Close()
+			_, err = f.WriteAt([]byte(got), 0)
+			return nil, err
+		}
+		return nil, errors.New("unexpected command")
+	}
+	b := &Builder{Run: run, CacheDir: filepath.Join(t.TempDir(), "images"), Logf: t.Logf}
+	base, err := b.Base(context.Background(), ref, 1<<20, Options{}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(bytes.TrimRight(data[:len(d1)], "\x00")); got != BuiltFrom(base) {
+		t.Errorf("the cached disk recorded as built from %s holds %s", BuiltFrom(base), got)
+	}
+	if !strings.Contains(strings.Join(install, " "), " bootc install to-disk --target-imgref "+ref+" ") {
+		t.Errorf("install = %q; want it to follow %s", install, ref)
 	}
 }
 
@@ -176,7 +245,8 @@ func TestInstallOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "bootc install to-disk --via-loopback --generic-image --filesystem ext4 --wipe " +
+	want := "bootc install to-disk --target-imgref quay.io/example/os:1 --skip-fetch-check " +
+		"--via-loopback --generic-image --filesystem ext4 --wipe " +
 		"--bootloader systemd --composefs-backend --karg=console=ttyS0 --karg=-quiet /output/disk.raw"
 	if !strings.HasSuffix(p.calls[len(p.calls)-1], want) {
 		t.Errorf("install = %q", p.calls[len(p.calls)-1])
