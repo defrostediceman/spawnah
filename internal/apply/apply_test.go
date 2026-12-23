@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/defrostediceman/spawnah/internal/config"
@@ -302,9 +303,14 @@ func TestFailedReplaceKeepsTheOldDisk(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(f.root, replacedDir("lab", "web"))); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s: left put by: %v", how, err)
 		}
-		// It was running, and runs again on its old disk.
-		if last := f.sd.calls[len(f.sd.calls)-1]; last != "start spawnah-lab-vm-web.service" {
-			t.Errorf("%s: not started again: %q", how, f.sd.calls)
+		// It was running, and runs again on its old disk, started and not
+		// enabled: whether it starts at boot is as it was.
+		calls := f.sd.calls
+		if last := calls[len(calls)-1]; last != "start spawnah-lab-vm-web.service" {
+			t.Errorf("%s: not started again: %q", how, calls)
+		}
+		if n := len(calls); n > 1 && calls[n-2] == "enable spawnah-lab-vm-web.service" && how != "copy" {
+			t.Errorf("%s: enabled to start again: %q", how, calls)
 		}
 	}
 }
@@ -364,6 +370,25 @@ func TestRestoreReplaced(t *testing.T) {
 	}
 	if _, err := os.Stat(kept); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("left put by: %v", err)
+	}
+
+	// While a replace holds what it put by, it is not put back from under it.
+	if err := os.MkdirAll(kept, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := os.Open(kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	if back, err := RestoreReplaced(root, "lab", "web"); back || !errors.Is(err, ErrReplacing) {
+		t.Errorf("during a replace: %v, %v", back, err)
+	}
+	if got := read(t, filepath.Join(dir, "disk.raw")); got != "OLD" {
+		t.Errorf("disk during a replace = %q", got)
 	}
 }
 
