@@ -1886,7 +1886,7 @@ func testOneVMFailsTheRestAreDone(t *testing.T, cmd string) {
 		case args[0] == "pull":
 			return nil, nil
 		case args[0] == "image":
-			return []byte(now + "\n"), nil
+			return []byte(now + " id-" + now[7:19] + "\n"), nil
 		case args[0] == "run":
 			return nil, nil
 		}
