@@ -206,6 +206,24 @@ func (s *apiServer) noteMade(project, ns string, cfg *config.Config, spec json.R
 	return s.writeRecord(project, ns, spec, kept)
 }
 
+// forgetGone drops from the record what a Destroy that did not finish took
+// away, so a resource made again by that id is not said to be made from the
+// spec of the one before it.
+func (s *apiServer) forgetGone(ctx context.Context, project, ns string, rec *apiRecord) error {
+	after, err := discover(ctx, s.e, project)
+	if err != nil {
+		return err
+	}
+	old := rec.madeFrom()
+	kept := map[string]json.RawMessage{}
+	for _, x := range after {
+		if own, ok := old[x.ID()]; ok {
+			kept[x.ID()] = own
+		}
+	}
+	return s.writeRecord(project, ns, rec.Spec, kept)
+}
+
 func destructive(actions []plan.Action) []string {
 	var out []string
 	for _, a := range actions {
@@ -369,6 +387,8 @@ func (s *apiServer) destroy(ctx context.Context, c *varlink.Call) (any, error) {
 			if err := a.CleanProject(project, left); err != nil {
 				return nil, err
 			}
+		} else if err := s.forgetGone(ctx, project, p.Namespace, rec); err != nil {
+			return nil, err
 		}
 		return map[string]any{"errors": toResourceErrors(failed), "complete": len(failed) == 0}, nil
 	})
