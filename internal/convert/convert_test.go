@@ -845,3 +845,22 @@ spec:
 		t.Errorf("binds %q, workdir %q; warnings %q", ct.Binds, ct.Workdir, warnings)
 	}
 }
+
+// A path with ".." in it is refused as it was, not resolved.
+func TestDotDotPathRefused(t *testing.T) {
+	c, warnings := convert(t, `kind: Pod
+metadata: {name: web}
+spec:
+  containers:
+  - name: app
+    image: docker.io/library/nginx:1
+    volumeMounts:
+    - {name: html, mountPath: /usr/share/nginx/html}
+  volumes:
+  - name: html
+    hostPath: {path: /srv/www/../../etc, type: Directory}
+`, Options{})
+	if b := c.Containers["app"].Binds; len(b) != 0 || !hasWarning(warnings, "not converted: a bind takes full paths") {
+		t.Errorf("binds %q; warnings %q", b, warnings)
+	}
+}
