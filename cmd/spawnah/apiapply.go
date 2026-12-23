@@ -263,6 +263,23 @@ func (s *apiServer) reset(ctx context.Context, c *varlink.Call) (any, error) {
 			return nil, apiError("DataLossRefused", map[string]any{"ids": []string{id}})
 		}
 		desired, _ := s.e.resolved(ctx, cfg, resource.KindVM)
+		// The VM is made as the spec says, which an Apply that failed may
+		// have left asking for more than it has: it is held to the ceilings,
+		// beside the rest of the namespace as it is.
+		held := []resource.Resource{}
+		for _, x := range existing {
+			if x.ID() != id {
+				held = append(held, asMade(x))
+			}
+		}
+		for _, r := range desired {
+			if r.ID() == id {
+				held = append(held, r)
+			}
+		}
+		if err := s.ceilings(ctx, project, held); err != nil {
+			return nil, err
+		}
 		var actions []plan.Action
 		for _, a := range plan.DiffReplacing(desired, existing, []string{p.Name}) {
 			if a.ID() == id {
