@@ -1001,7 +1001,7 @@ spec:
 	if hasWarning(warnings, "Secret empty") {
 		t.Errorf("a Secret with no keys is warned of: %q", warnings)
 	}
-	if !hasWarning(warnings, "Secret gone, not in the input, so which variables it sets is not known") {
+	if !hasWarning(warnings, "Secret gone, not in the input, so its variables are not known: not converted") {
 		t.Errorf("warnings: %q", warnings)
 	}
 }
