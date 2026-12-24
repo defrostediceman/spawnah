@@ -314,7 +314,9 @@ func (r *reader) until(ctx context.Context, mark []byte, deadline time.Time, eac
 			}
 			return pending[i+len(mark):], nil
 		}
-		if cut := len(pending) - len(mark); cut > 0 {
+		// Only what could begin the marker waits for more; a CR, for the LF
+		// that may follow it.
+		if cut := len(pending) - markStart(pending, mark); cut > 0 {
 			if pending[cut-1] == '\r' {
 				cut--
 			}
@@ -349,6 +351,16 @@ func (r *reader) until(ctx context.Context, mark []byte, deadline time.Time, eac
 			return nil, err
 		}
 	}
+}
+
+// markStart is the length of the longest end of b that mark starts with.
+func markStart(b, mark []byte) int {
+	for n := min(len(b), len(mark)-1); n > 0; n-- {
+		if bytes.HasSuffix(b, mark[:n]) {
+			return n
+		}
+	}
+	return 0
 }
 
 func (r *reader) line(have []byte, maxLen int, deadline func() time.Time) (string, error) {
