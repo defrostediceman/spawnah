@@ -91,10 +91,13 @@ For image-based hosts, such as bootc or Fedora Atomic, each release also has
 a system extension of each RPM, `spawnah_VERSION_x86-64.raw` and
 `spawnah_VERSION_arm64.raw`, in `SHA256SUMS` and signed as the rest. It holds
 the RPM's files, with the SELinux labels Fedora gives them, in an erofs file
-system with a dm-verity hash tree and no signature, and merges on any
-distribution with systemd 252 or later and erofs in its kernel, under that name
-or any other, by systemd-sysext's default image policy. It does
-not bring what spawnah needs, such as systemd-vmspawn, QEMU and podman, which
+system beside its dm-verity hash tree, unsigned. It merges under that name or
+any other on a distribution with systemd 252 or later and erofs in its
+kernel. systemd 258 and later check the tree, which catches a damaged image
+but, unsigned, not a changed one; earlier versions mount it without. A host
+whose `ImagePolicy=` takes only signed images refuses it. A host whose kernel
+lacks erofs refuses it too, and `systemd-sysext refresh` then merges none of
+its extensions, not only this one. It does not bring what spawnah needs, such as systemd-vmspawn, QEMU and podman, which
 the host has. `systemd-sysext` merges it into `/usr` at boot from
 `/var/lib/extensions`, after it is checked against the release's tag:
 

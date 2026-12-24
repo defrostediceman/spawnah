@@ -120,7 +120,7 @@ sysext-check dir=dist:
         shopt -s failglob
         cd /dist
         id=/usr/lib/extension-release.d/extension-release.spawnah
-        case $(uname -m) in x86_64) native=x86-64 ;; aarch64) native=arm64 ;; esac
+        case $(uname -m) in x86_64) native=x86-64 ;; aarch64) native=arm64 ;; *) native=none ;; esac
         mnt=$(mktemp -d)
         trap "fusermount3 -u $mnt 2>/dev/null || true" EXIT
         for pair in x86_64:x86-64 aarch64:arm64; do
