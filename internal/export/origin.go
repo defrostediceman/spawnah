@@ -19,7 +19,9 @@ import (
 
 const sumPrefix = "# Checksum: sha256:"
 
-var headerRe = regexp.MustCompile(`^# Exported by spawnah from (network|vm|container) ([a-z0-9-]+) of project ([a-z0-9]+)\.\n`)
+// headerRe matches the header export writes, and the one with the tool's name
+// that older exports wrote, which hosts still have.
+var headerRe = regexp.MustCompile(`^# Exported (?:by spawnah )?from (network|vm|container) ([a-z0-9-]+) of project ([a-z0-9]+)\.\n`)
 
 // seal adds, after the header, a sum of the rest, so that a file changed by
 // hand since can be told from the one spawnah wrote.

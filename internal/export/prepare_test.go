@@ -587,3 +587,48 @@ func TestOrigin(t *testing.T) {
 		t.Error("took a file of the host's for an exported one")
 	}
 }
+
+// oldHeader is content as an export that wrote the tool's name in its header
+// sealed it.
+func oldHeader(t *testing.T, content string) string {
+	t.Helper()
+	first, rest, _ := strings.Cut(content, "\n")
+	_, rest, _ = strings.Cut(rest, "\n") // the checksum
+	old, ok := strings.CutPrefix(first, "# Exported from ")
+	if !ok {
+		t.Fatalf("not a header: %q", first)
+	}
+	return seal("# Exported by spawnah from " + old + "\n" + rest)
+}
+
+func TestOriginHeaders(t *testing.T) {
+	files := renderWith(t, Options{}, "[network.lan]\nsubnet = \"10.50.0.0/24\"\n[vm.web]\nimage = \"localhost/a:1\"\ndata = \"1G\"\nnetworks = [\"lan\"]\n[container.db]\nimage = \"localhost/b:1\"\n")
+	for path, content := range files {
+		// Names such as a volume's are spawnah's to find again; text is not.
+		for line := range strings.Lines(content) {
+			if (strings.HasPrefix(line, "#") || strings.HasPrefix(line, "Description=")) && strings.Contains(line, "spawnah") {
+				t.Errorf("%s names the tool: %q", path, line)
+			}
+		}
+		want, _ := ReadOrigin(content)
+		old := oldHeader(t, content)
+		if !strings.HasPrefix(old, "# Exported by spawnah from ") {
+			t.Fatalf("%s: %q", path, old)
+		}
+		if o, ok := ReadOrigin(old); !ok || o != want {
+			t.Errorf("%s: the old header: %+v, %v; want %+v", path, o, ok, want)
+		}
+		if o, ok := ReadOrigin(old + "# mine\n"); !ok || !o.Edited {
+			t.Errorf("%s: an edit under the old header was not seen", path)
+		}
+	}
+	for _, s := range []string{
+		"# Exported by somebody from vm web of project lab.\n[Unit]\n",
+		"# Exported from vm web of project lab\n[Unit]\n",
+		"[Unit]\n# Exported from vm web of project lab.\n",
+	} {
+		if o, ok := ReadOrigin(s); ok {
+			t.Errorf("took %q for an exported file: %+v", s, o)
+		}
+	}
+}

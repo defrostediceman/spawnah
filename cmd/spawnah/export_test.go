@@ -5,6 +5,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"maps"
 	"os"
 	"path/filepath"
@@ -244,7 +246,7 @@ func TestExportReplace(t *testing.T) {
 	}
 	// The settings its last start made go too.
 	made := "run/systemd/nspawn/lab-db.nspawn"
-	write(made, "# Exported by spawnah from container db of project lab.\n# Made from it at each start.\n[Exec]\n")
+	write(made, "# Exported from container db of project lab.\n# Made from it at each start.\n[Exec]\n")
 	errs := ok()
 	for _, p := range []string{db, dropIn, "etc/systemd/system/prepare-nspawn-lab-db.service", made} {
 		if !strings.Contains(errs, "removed "+at(p)+"\n") {
@@ -382,6 +384,78 @@ func TestExportReplace(t *testing.T) {
 	}
 	f.writeSpec("project = \"lab\"\n")
 	refused("the spec defines nothing")
+}
+
+// TestExportOldHeader: files an older export wrote, with the tool's name in
+// their header, are export's still: written over when they differ, removed
+// when the spec no longer has them, and refused once edited.
+func TestExportOldHeader(t *testing.T) {
+	f := newFixture(t)
+	f.writeSpec(exportSpec)
+	dir := filepath.Join(f.dir, "host")
+	ok := func(args ...string) string {
+		t.Helper()
+		code, _, errs := exportRun(f, append([]string{"-o", dir, "--replace"}, args...)...)
+		if code != exitOK {
+			t.Fatalf("%v: code %d\n%s", args, code, errs)
+		}
+		return errs
+	}
+	ok()
+	exported := tree(t, dir)
+	// As the older export sealed them.
+	old := map[string]string{}
+	for path, content := range exported {
+		first, rest, _ := strings.Cut(content, "\n")
+		name, isFile := strings.CutPrefix(first, "# Exported from ")
+		if !isFile {
+			continue
+		}
+		_, rest, _ = strings.Cut(rest, "\n")
+		header := "# Exported by spawnah from " + name + "\n"
+		sum := sha256.Sum256([]byte(header + rest))
+		old[path] = header + "# Checksum: sha256:" + hex.EncodeToString(sum[:]) + "\n" + rest
+		if err := os.WriteFile(filepath.Join(dir, path), []byte(old[path]), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(old) == 0 {
+		t.Fatal("no exported file")
+	}
+
+	errs := ok()
+	if strings.Contains(errs, "left ") || strings.Contains(errs, "removed ") {
+		t.Errorf("the old files:\n%s", errs)
+	}
+	for path := range old {
+		if !strings.Contains(errs, "wrote "+filepath.Join(dir, path)+"\n") {
+			t.Errorf("%s was not written again:\n%s", path, errs)
+		}
+	}
+	if now := tree(t, dir); !maps.Equal(now, exported) {
+		t.Errorf("not as a new export writes them:\n%v\n%v", now, exported)
+	}
+
+	const db = "etc/systemd/nspawn/lab-db.nspawn.in"
+	for path, content := range old {
+		if err := os.WriteFile(filepath.Join(dir, path), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	noDB, _, _ := strings.Cut(exportSpec, "[container.db]")
+	f.writeSpec(noDB)
+	if errs := ok(); !strings.Contains(errs, "removed "+filepath.Join(dir, db)+"\n") {
+		t.Errorf("an old file the spec no longer has:\n%s", errs)
+	}
+
+	f.writeSpec(exportSpec)
+	const web = "etc/systemd/system/vmspawn-lab-web.service"
+	if err := os.WriteFile(filepath.Join(dir, web), []byte(old[web]+"Nice=5\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := exportRun(f, "-o", dir, "--replace"); code != exitError || !strings.Contains(errs, "vmspawn-lab-web.service was edited since") {
+		t.Errorf("an edited old file: code %d\n%s", code, errs)
+	}
 }
 
 // tree is what each file under dir holds, or the target of a link.

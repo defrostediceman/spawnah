@@ -110,6 +110,9 @@ spec:
   not an export at all, nothing is written and the file is named. Remove it
   first, or keep your changes in a drop-in of your own. Files written by
   spawnah 0.15.0 have no checksum and count as edited: remove them once.
+  Files of older exports, whose first line named the tool, count as
+  export's still: the next export writes each again, with the first line
+  it writes now, so expect a daemon-reload after it.
 - When the whole project is exported, with no names, `-l` or `-e`, the files
   of guests and networks the spec no longer has are removed. An edited one
   is left, and named. Disks, roots and data disks are never removed. A

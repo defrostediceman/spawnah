@@ -651,7 +651,7 @@ func (s *apiServer) get(ctx context.Context, c *varlink.Call) (any, error) {
 }
 
 const apiSocketUnit = `[Unit]
-Description=spawnah's local API
+Description=Local project API
 
 [Socket]
 ListenStream=` + apiSocket + `
@@ -667,7 +667,7 @@ WantedBy=sockets.target
 `
 
 const apiServiceUnit = `[Unit]
-Description=spawnah's local API, for one caller
+Description=Local project API, for one caller
 
 [Service]
 ExecStart=%s internal api

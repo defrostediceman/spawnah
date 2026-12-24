@@ -1,6 +1,5 @@
-# Converted from podman kube YAML by spawnah convert. Read the warnings it
-# printed: what has no equivalent in spawnah is not here, and some of what is
-# here behaves otherwise. "spawnah plan -f FILE" shows what it would make.
+# Converted from podman kube YAML. Read the warnings printed with it: what
+# has no equivalent is not here, and some of what is here behaves otherwise.
 
 project = "blog"
 

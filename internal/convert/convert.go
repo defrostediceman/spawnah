@@ -31,9 +31,8 @@ import (
 const VolumeDir = "/var/lib/spawnah-volumes"
 
 // Header starts every spec convert writes.
-const Header = `# Converted from podman kube YAML by spawnah convert. Read the warnings it
-# printed: what has no equivalent in spawnah is not here, and some of what is
-# here behaves otherwise. "spawnah plan -f FILE" shows what it would make.
+const Header = `# Converted from podman kube YAML. Read the warnings printed with it: what
+# has no equivalent is not here, and some of what is here behaves otherwise.
 `
 
 // Options are a conversion's choices.

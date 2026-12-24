@@ -99,3 +99,16 @@ func TestBindZone(t *testing.T) {
 		t.Errorf("unbind: %v %v", err, in)
 	}
 }
+
+// The zone's name is how firewalld and spawnah find it; its text names no tool.
+func TestZoneText(t *testing.T) {
+	zone := string(ZoneXML)
+	if strings.Contains(zone, "spawnah") {
+		t.Errorf("the zone names the tool:\n%s", zone)
+	}
+	for _, want := range []string{"<short>Guest bridges</short>", "<description>The bridges of nat and routed guest networks", `<zone target="ACCEPT">`} {
+		if !strings.Contains(zone, want) {
+			t.Errorf("no %q in\n%s", want, zone)
+		}
+	}
+}
