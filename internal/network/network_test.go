@@ -414,7 +414,7 @@ func request(t *testing.T, kind dhcpv4.MessageType, mac string, mods ...dhcpv4.M
 func TestDHCPExchange(t *testing.T) {
 	p, _ := testPool(t, "10.50.0.0/24")
 	s := newDHCPServer(p, true, true, t.Logf)
-	s.dns = []net.IP{net.IPv4(192, 0, 2, 53)}
+	s.resolvers = func() []net.IP { return []net.IP{net.IPv4(192, 0, 2, 53)} }
 	const mac = "52:54:00:00:00:01"
 
 	offer := s.reply(request(t, dhcpv4.MessageTypeDiscover, mac))
@@ -501,8 +501,51 @@ func TestDHCPNoDefaultRoute(t *testing.T) {
 	if offer == nil {
 		t.Fatal("no offer")
 	}
-	if len(s.dns) != 0 || len(offer.Router()) != 0 || len(offer.DNS()) != 0 || offer.YourIPAddr.IsUnspecified() {
+	if s.resolvers != nil || len(offer.Router()) != 0 || len(offer.DNS()) != 0 || offer.YourIPAddr.IsUnspecified() {
 		t.Errorf("router %v, dns %v, address %v", offer.Router(), offer.DNS(), offer.YourIPAddr)
+	}
+	if got := offer.IPAddressLeaseTime(0); got != LeaseTime {
+		t.Errorf("lease = %v", got)
+	}
+}
+
+// A network can start before the host knows its resolvers: a guest that got
+// none asks again soon, and has them, and later changes, when it renews.
+func TestDHCPReadsResolversPerReply(t *testing.T) {
+	p, _ := testPool(t, "10.62.0.0/24")
+	s := newDHCPServer(p, true, true, t.Logf)
+	var host []net.IP
+	s.resolvers = func() []net.IP { return host }
+	const mac = "52:54:00:00:00:01"
+
+	offer := s.reply(request(t, dhcpv4.MessageTypeDiscover, mac))
+	if offer == nil {
+		t.Fatal("no offer")
+	}
+	renew := request(t, dhcpv4.MessageTypeRequest, mac)
+	renew.ClientIPAddr = offer.YourIPAddr
+	for _, step := range []struct {
+		name  string
+		host  []net.IP
+		want  string
+		lease time.Duration
+	}{
+		{"the host is still booting", nil, "[]", noDNSLease},
+		{"the host has one", []net.IP{net.IPv4(192, 0, 2, 1)}, "[192.0.2.1]", LeaseTime},
+		{"another", []net.IP{net.IPv4(192, 0, 2, 2)}, "[192.0.2.2]", LeaseTime},
+		{"none for a while", nil, "[192.0.2.2]", LeaseTime},
+	} {
+		host = step.host
+		ack := s.reply(renew)
+		if ack == nil || ack.MessageType() != dhcpv4.MessageTypeAck {
+			t.Fatalf("%s: %v", step.name, ack)
+		}
+		if got := fmt.Sprint(ack.DNS()); got != step.want {
+			t.Errorf("%s: dns = %s, want %s", step.name, got, step.want)
+		}
+		if got := ack.IPAddressLeaseTime(0); got != step.lease {
+			t.Errorf("%s: lease = %v, want %v", step.name, got, step.lease)
+		}
 	}
 }
 
