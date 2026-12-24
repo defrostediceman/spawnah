@@ -40,6 +40,13 @@ spawnah serves DHCP on a packet socket, so a host firewall cannot block it.
   VMs that only the host can open connections to. A network that cannot
   install these rules does not start. Only VMs' own taps are kept apart:
   an interface someone attaches to the bridge by hand is not.
+- On a `nat` or `routed` network, DHCP passes on the host's DNS servers as
+  they are at each request, so a guest has a change of them when it next
+  renews, within half an hour. While the host has none, as when it is
+  booting, guests keep the last ones there were and ask again every few
+  minutes. If it has had none a quarter of an hour after the network's
+  start, they go back to every half hour.
+  Only IPv4 servers other than the host's own loopback ones count.
 - With `default_route = false` on a `nat` or `routed` network, DHCP gives
   an address but no router and no DNS servers, so a guest with another card
   keeps its default route, and its DNS, there. The network is still on-link, and the host
