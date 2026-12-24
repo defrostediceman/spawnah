@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -140,12 +141,10 @@ func TestRunOnConsoleInterrupted(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	start := time.Now()
 	var out syncBuffer
-	// the last of the output is held back, as it could be the end's marker
-	pad := strings.Repeat("-", 80)
 	wait := cancelOnce(t, &out, "started", cancel)
-	code, err := RunOnConsole(ctx, socket, "echo started; echo "+pad+"; sleep 30; echo not-here", &out, 5*time.Second)
+	code, err := RunOnConsole(ctx, socket, "echo started; sleep 30; echo not-here", &out, 5*time.Second)
 	wait()
-	if err != nil || code != 130 || strings.TrimSuffix(out.String(), "^C") != "started\n"+pad+"\n" || time.Since(start) > 8*time.Second {
+	if err != nil || code != 130 || strings.TrimSuffix(out.String(), "^C") != "started\n" || time.Since(start) > 8*time.Second {
 		t.Errorf("code %d, err %v, out %q, took %s", code, err, out.String(), time.Since(start))
 	}
 	if code, out, err := runNext(t, socket, "echo again"); err != nil || code != 0 || out != "again\n" {
@@ -247,6 +246,13 @@ func TestRunOnConsoleBusy(t *testing.T) {
 // first, then the prompt after a pause, then the marker, the output and the
 // end together, as a busy host's console often delivers them.
 func fakeConsole(t *testing.T, first string, pause time.Duration) string {
+	return fakeShell(t, first, pause, func(w io.Writer, id string) {
+		_, _ = w.Write([]byte("\r\nSPAWNAH-OUT-" + id + "\r\nhello\r\n\r\nSPAWNAH-END-" + id + " 7\r\n[root@vm ~]# "))
+	})
+}
+
+// fakeShell is fakeConsole with the command's reply written by run.
+func fakeShell(t *testing.T, first string, pause time.Duration, run func(w io.Writer, id string)) string {
 	t.Helper()
 	socket := filepath.Join(t.TempDir(), "console")
 	ln, err := net.Listen("unix", socket)
@@ -271,7 +277,7 @@ func fakeConsole(t *testing.T, first string, pause time.Duration) string {
 		}
 		_, _ = conn.Write([]byte("\r\nSPAWNAH-READY-" + m[1] + "\r\n"))
 		_, _ = typed.ReadString('\r')
-		_, _ = conn.Write([]byte("\r\nSPAWNAH-OUT-" + m[1] + "\r\nhello\r\n\r\nSPAWNAH-END-" + m[1] + " 7\r\n[root@vm ~]# "))
+		run(conn, m[1])
 	}()
 	return socket
 }
@@ -292,6 +298,36 @@ func TestRunOnConsoleTiming(t *testing.T) {
 				t.Errorf("code %d, err %v, out %q", code, err, out)
 			}
 		})
+	}
+}
+
+// What a running command printed is passed on as it comes, not held back until
+// more follows: only what could begin the end's marker, here "\r\nSPAWN", waits.
+func TestRunOnConsoleNotHeldBack(t *testing.T) {
+	release := make(chan struct{})
+	socket := fakeShell(t, "", 0, func(w io.Writer, id string) {
+		_, _ = w.Write([]byte("\r\nSPAWNAH-OUT-" + id + "\r\nstarted\r\nSPAWN"))
+		<-release
+		_, _ = w.Write([]byte("AH\r\n\r\nSPAWNAH-END-" + id + " 0\r\n[root@vm ~]# "))
+	})
+	var out syncBuffer
+	done := make(chan error, 1)
+	var code int
+	go func() {
+		var err error
+		code, err = RunOnConsole(context.Background(), socket, "echo started; sleep 1; echo SPAWNAH", &out, 5*time.Second)
+		done <- err
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for out.String() != "started" && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := out.String(); got != "started" {
+		t.Errorf("while running: %q", got)
+	}
+	close(release)
+	if err := <-done; err != nil || code != 0 || out.String() != "started\nSPAWNAH\n" {
+		t.Errorf("code %d, err %v, out %q", code, err, out.String())
 	}
 }
 
