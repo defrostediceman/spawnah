@@ -129,6 +129,11 @@ func Convert(data []byte, opts Options) (Result, error) {
 		ports:      map[string][]string{},
 	}
 	c.generated = bytes.HasPrefix(data, []byte(generatedBy)) || bytes.Contains(data, []byte("\n"+generatedBy))
+	for _, o := range objs {
+		for k := range o.Metadata.Annotations {
+			c.generated = c.generated || podmanAnnotation(k)
+		}
+	}
 	var pods []pod
 	for _, o := range objs {
 		p, err := c.object(o)
@@ -190,10 +195,11 @@ func Convert(data []byte, opts Options) (Result, error) {
 // generatedBy starts a line of what podman kube generate writes.
 const generatedBy = "# Created with podman-"
 
-// podmanAnnotation is whether an annotation is one podman kube generate
-// writes.
+// podmanAnnotation is whether an annotation is one only podman kube generate
+// writes. Its io.podman.annotations and bind-mount-options are podman kube
+// play's own options too, written by hand as often.
 func podmanAnnotation(k string) bool {
-	return strings.HasPrefix(k, "io.kubernetes.cri-o.SandboxID/") || strings.HasPrefix(k, "io.podman.annotations.") || strings.HasPrefix(k, "bind-mount-options")
+	return strings.HasPrefix(k, "io.kubernetes.cri-o.SandboxID/")
 }
 
 func decode(data []byte) ([]object, error) {
@@ -516,9 +522,6 @@ func (c *converter) pod(p pod, names map[string]string) {
 func (c *converter) metaExtra(who string, m meta) {
 	c.extra(who, "metadata.", m.Rest)
 	for _, k := range sortedKeys(m.Annotations) {
-		if podmanAnnotation(k) {
-			c.generated = true
-		}
 		// podman's record of the pod it made the container in.
 		if strings.HasPrefix(k, "io.kubernetes.cri-o.SandboxID/") {
 			continue
