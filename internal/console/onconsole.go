@@ -353,7 +353,8 @@ func (r *reader) until(ctx context.Context, mark []byte, deadline time.Time, eac
 	}
 }
 
-// markStart is the length of the longest end of b that mark starts with.
+// markStart is the length of the longest end of b that mark starts with,
+// short of the whole mark, which the caller finds itself.
 func markStart(b, mark []byte) int {
 	for n := min(len(b), len(mark)-1); n > 0; n-- {
 		if bytes.HasSuffix(b, mark[:n]) {
