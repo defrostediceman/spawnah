@@ -917,9 +917,15 @@ func expand(s string, env map[string]string) (string, []string) {
 func (c *converter) secretWarning(who, at, secret, key string) {
 	what := "key " + key
 	if key == "" {
-		what = "its keys"
-		if keys, ok := c.secrets[secret]; ok && len(keys) > 0 {
-			what += " " + strings.Join(keys, ", ")
+		keys, ok := c.secrets[secret]
+		switch {
+		case !ok:
+			what = "not in the input, so which variables it sets is not known, and none of them"
+		case len(keys) == 0:
+			// Nothing in it, so nothing is lost.
+			return
+		default:
+			what = "its keys " + strings.Join(keys, ", ")
 		}
 	}
 	c.warn(who, "%s: Secret %s, %s: not converted, as a secret is never written into the spec; give the container a credential for it, or set the value by hand", at, secret, what)

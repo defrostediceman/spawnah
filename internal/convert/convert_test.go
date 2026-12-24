@@ -981,3 +981,27 @@ spec:
 		t.Errorf("binds %q; warnings %q", b, warnings)
 	}
 }
+
+// An envFrom Secret with no keys loses nothing and is not warned of; one not
+// in the input is said to be, as which variables it sets is not known.
+func TestEnvFromSecretKeys(t *testing.T) {
+	_, warnings := convert(t, `kind: Secret
+metadata: {name: empty}
+---
+kind: Pod
+metadata: {name: web}
+spec:
+  containers:
+  - name: app
+    image: docker.io/library/busybox:1
+    envFrom:
+    - secretRef: {name: empty}
+    - secretRef: {name: gone}
+`, Options{})
+	if hasWarning(warnings, "Secret empty") {
+		t.Errorf("a Secret with no keys is warned of: %q", warnings)
+	}
+	if !hasWarning(warnings, "Secret gone, not in the input, so which variables it sets is not known") {
+		t.Errorf("warnings: %q", warnings)
+	}
+}
