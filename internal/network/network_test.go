@@ -533,14 +533,13 @@ func TestDHCPReadsResolversPerReply(t *testing.T) {
 		lease time.Duration
 	}{
 		{"the host is still booting", 0, nil, "[]", noDNSLease},
-		{"the host has one", time.Minute, one, "[192.0.2.1]", LeaseTime},
+		{"still", noDNSWait - time.Second, nil, "[]", noDNSLease},
+		{"it may never have any", time.Second, nil, "[]", LeaseTime},
+		{"it has one after all", 30 * time.Minute, one, "[192.0.2.1]", LeaseTime},
 		{"another", 30 * time.Minute, two, "[192.0.2.2]", LeaseTime},
 		{"none for a moment", 30 * time.Minute, nil, "[192.0.2.2]", noDNSLease},
-		{"the same again", 2 * time.Minute, two, "[192.0.2.2]", LeaseTime},
-		{"none, the wait starting over", 30 * time.Minute, nil, "[192.0.2.2]", noDNSLease},
-		{"none for longer", noDNSWait - time.Second, nil, "[192.0.2.2]", noDNSLease},
-		{"none for good", time.Second, nil, "[]", LeaseTime},
-		{"one after all", 30 * time.Minute, one, "[192.0.2.1]", LeaseTime},
+		{"none for long", 2 * noDNSWait, nil, "[192.0.2.2]", noDNSLease},
+		{"one again", time.Minute, one, "[192.0.2.1]", LeaseTime},
 	} {
 		host, *now = step.host, now.Add(step.after)
 		ack := s.reply(renew)
