@@ -611,6 +611,10 @@ func TestOriginHeaders(t *testing.T) {
 			}
 		}
 		want, _ := ReadOrigin(content)
+		if want.Old {
+			t.Errorf("%s: the new header read as the old one", path)
+		}
+		want.Old = true
 		old := oldHeader(t, content)
 		if !strings.HasPrefix(old, "# Exported by spawnah from ") {
 			t.Fatalf("%s: %q", path, old)
