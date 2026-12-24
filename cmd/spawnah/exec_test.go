@@ -289,3 +289,33 @@ networks = ["vm-lan"]
 		t.Errorf("exec's target: %q %v", name, err)
 	}
 }
+
+// Only a PATH that can find something counts as the program's: one cut short
+// by what was written over it, or empty, or none at all, does not.
+func TestHasPath(t *testing.T) {
+	f := newFixture(t)
+	f.env.proc = t.TempDir()
+	for environ, want := range map[string]bool{
+		"HOME=/root\x00PATH=/usr/bin:/bin\x00": true,
+		"PATH=/usr/local/bin\x00":              true,
+		" nginx -g daemon off;\x00\x00\x00":    false,
+		"HOME=/root\x00PATH=/usr/lo\x00":       true,
+		"HOME=/root\x00PATH=usr/bin\x00":       false,
+		"PATH=\x00":                            false,
+		"PATH=/usr/bin:\x00":                   false,
+		"PATH=/usr/bin:bi\x00":                 false,
+	} {
+		if err := os.MkdirAll(filepath.Join(f.env.proc, "7"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(f.env.proc, "7", "environ"), []byte(environ), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.env.hasPath("7"); got != want {
+			t.Errorf("%q: %v", environ, got)
+		}
+	}
+	if f.env.hasPath("8") {
+		t.Errorf("a process whose environment cannot be read has a PATH")
+	}
+}
