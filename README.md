@@ -90,8 +90,10 @@ and run nothing at install beyond `systemd-tmpfiles`. Elsewhere,
 For image-based hosts, such as bootc or Fedora Atomic, each release also has
 a system extension of each RPM, `spawnah_VERSION_x86-64.raw` and
 `spawnah_VERSION_arm64.raw`, in `SHA256SUMS` and signed as the rest. It holds
-the RPM's files, with the SELinux labels Fedora gives them, and merges on any
-distribution with systemd 252 or later, under that name or any other. It does
+the RPM's files, with the SELinux labels Fedora gives them, in an erofs file
+system with a dm-verity hash tree and no signature, and merges on any
+distribution with systemd 252 or later and erofs in its kernel, under that name
+or any other, by systemd-sysext's default image policy. It does
 not bring what spawnah needs, such as systemd-vmspawn, QEMU and podman, which
 the host has. `systemd-sysext` merges it into `/usr` at boot from
 `/var/lib/extensions`, after it is checked against the release's tag:
