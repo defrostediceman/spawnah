@@ -19,15 +19,27 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// While the host has no resolvers to pass on, guests get noDNSLease and ask
+// again after half of it. One that has had none by noDNSWait after the
+// network's start may never have any, as with IPv6 ones only.
+const (
+	noDNSLease = 5 * time.Minute
+	noDNSWait  = 15 * time.Minute
+)
+
 type dhcpServer struct {
 	pool *Pool
 	mask net.IPMask
-	// router and dns are advertised only on networks with a way out where
-	// the guests' default route is wanted.
-	router bool
-	dns    []net.IP
-	logf   func(format string, args ...any)
-	busy   chan struct{}
+	// router and the host's resolvers are advertised only on networks with a
+	// way out where the guests' default route is wanted: resolvers is nil on
+	// the others.
+	router    bool
+	resolvers func() []net.IP
+	// lastDNS is the last resolvers there were, for while the host has none.
+	lastDNS atomic.Pointer[[]net.IP]
+	started time.Time
+	logf    func(format string, args ...any)
+	busy    chan struct{}
 	// busyLog is the last Unix second an overload was logged. A guest must
 	// not be able to turn dropped requests into unbounded journal traffic.
 	busyLog atomic.Int64
@@ -38,16 +50,17 @@ type dhcpServer struct {
 
 func newDHCPServer(pool *Pool, out, route bool, logf func(string, ...any)) *dhcpServer {
 	s := &dhcpServer{
-		pool:   pool,
-		mask:   net.CIDRMask(pool.subnet.Bits(), 32),
-		router: out && route,
-		logf:   logf,
-		busy:   make(chan struct{}, 8),
+		pool:    pool,
+		mask:    net.CIDRMask(pool.subnet.Bits(), 32),
+		router:  out && route,
+		started: pool.now(),
+		logf:    logf,
+		busy:    make(chan struct{}, 8),
 	}
 	// The host's resolvers are off-link: only a card with the default route
 	// can reach them.
 	if out && route {
-		s.dns = hostResolvers()
+		s.resolvers = hostResolvers
 	}
 	return s
 }
@@ -186,16 +199,17 @@ func (s *dhcpServer) build(req *dhcpv4.DHCPv4, kind dhcpv4.MessageType, ip netip
 		dhcpv4.WithOption(dhcpv4.OptServerIdentifier(gateway)),
 	}
 	if kind != dhcpv4.MessageTypeNak {
+		dns, lease := s.dns()
 		mods = append(mods,
 			dhcpv4.WithYourIP(net.IP(ip.AsSlice())),
 			dhcpv4.WithNetmask(s.mask),
-			dhcpv4.WithLeaseTime(uint32(LeaseTime.Seconds())),
+			dhcpv4.WithLeaseTime(uint32(lease.Seconds())),
 		)
 		if s.router {
 			mods = append(mods, dhcpv4.WithRouter(gateway))
 		}
-		if len(s.dns) > 0 {
-			mods = append(mods, dhcpv4.WithDNS(s.dns...))
+		if len(dns) > 0 {
+			mods = append(mods, dhcpv4.WithDNS(dns...))
 		}
 	}
 	resp, err := dhcpv4.NewReplyFromRequest(req, mods...)
@@ -204,6 +218,26 @@ func (s *dhcpServer) build(req *dhcpv4.DHCPv4, kind dhcpv4.MessageType, ip netip
 		return nil
 	}
 	return resp
+}
+
+// dns is the resolvers to advertise and the lease to give with them. They are
+// read for each reply: a network can start before the host knows its own, and
+// they change when it moves.
+func (s *dhcpServer) dns() ([]net.IP, time.Duration) {
+	if s.resolvers == nil {
+		return nil, LeaseTime
+	}
+	if ips := s.resolvers(); len(ips) > 0 {
+		s.lastDNS.Store(&ips)
+		return ips, LeaseTime
+	}
+	if last := s.lastDNS.Load(); last != nil {
+		return *last, noDNSLease
+	}
+	if s.pool.now().Sub(s.started) < noDNSWait {
+		return nil, noDNSLease
+	}
+	return nil, LeaseTime
 }
 
 // hostResolvers prefers resolved's upstream list: its stub at 127.0.0.53 is
