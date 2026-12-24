@@ -62,9 +62,11 @@ rpm dir=dist:
     ls "$dir"/*.rpm
 
 # A systemd-sysext image of each RPM in dir, for image-based hosts such as bootc: the RPM's files,
-# for any distribution with systemd 252 or later, and the RPM's architecture, built by the shared
-# sysext recipe. Its needs, such as QEMU, are not in it: the host has them. Named as
-# systemd-sysupdate's pattern spawnah_@v_%a.raw reads it: spawnah_0.11.0_x86-64.raw.
+# for any distribution with systemd 252 or later, and the RPM's architecture, built from the RPM's
+# unpacked files by the shared ext recipe (mkosi's tools, no packages installed): a disk image of an
+# erofs file system & its dm-verity hash tree, unsigned, which systemd-sysext's default image policy
+# merges. Its needs, such as QEMU, are not in it: the host has them. Named as systemd-sysupdate's
+# pattern spawnah_@v_%a.raw reads it: spawnah_0.11.0_x86-64.raw.
 [group('ci')]
 [positional-arguments]
 sysext dir=dist:
@@ -77,65 +79,100 @@ sysext dir=dist:
     (( ${#rpms[@]} == 2 )) || { echo "sysext: want the two RPMs in $dir, not ${#rpms[@]}" >&2; exit 1; }
     rm -f "$dir"/spawnah[-_]*.raw
     actions=$({{ just_executable() }} --justfile {{ justfile() }} _actions)
+    # as the RPMs': reproducible from the last commit
+    epoch=$(git log -1 --format=%ct 2>/dev/null || echo 0)
+    work=$(mktemp -d)
+    # what the container unpacked belongs to its user
+    trap 'podman unshare rm -rf -- "$work"' EXIT
     for r in "${rpms[@]}"; do
         [[ "${r##*/}" =~ ^spawnah-(.+)-1\.(x86_64|aarch64)\.rpm$ ]] || { echo "sysext: $r is not a spawnah RPM" >&2; exit 1; }
         v=${BASH_REMATCH[1]} arch=x86-64
         [[ ${BASH_REMATCH[2]} == x86_64 ]] || arch=arm64
-        SYSEXT_NAME=spawnah SYSEXT_VERSION="$v" SYSEXT_ARCH="$arch" SYSEXT_RPMS="$r" GITHUB_OUTPUT= \
-            {{ just_executable() }} --justfile "$actions/just/shared.just" --working-directory "{{ root }}" sysext "$dir" \
-            2> >(grep -v "has scriptlets or triggers" >&2)
-        mv -- "$dir/spawnah-$v-$arch.raw" "$dir/spawnah_${v}_$arch.raw"
+        tree=$work/$arch
+        mkdir "$tree"
+        # the RPM's files as it installs them, owned by root; scriptlets are left out, as the host's
+        # systemd-tmpfiles makes what postinstall makes
+        podman run --rm --network=none -v "$r:/spawnah.rpm:ro,z" -v "$tree:/tree:z" {{ fedora_image }} \
+            bash -euo pipefail -c 'umask 022; rpm2archive -n < /spawnah.rpm | tar -x -p --numeric-owner -C /tree'
+        EXT_NAME=spawnah EXT_VERSION="$v" EXT_ARCH="$arch" EXT_TREE="$tree" EXT_FILE="spawnah_${v}_$arch.raw" \
+            SOURCE_DATE_EPOCH="$epoch" GITHUB_OUTPUT= \
+            {{ just_executable() }} --justfile "$actions/just/shared.just" --working-directory "{{ root }}" ext-build "$dir"
     done
     ls "$dir"/*.raw
 
-# Each sysext image holds exactly its RPM's files and an extension-release for any distribution and
-# the RPM's architecture, every path with an SELinux label, and this machine's spawnah runs from it
+# Each sysext image is a disk image of one erofs partition of the RPM's architecture & its dm-verity
+# hash tree, which checks against the root hash its partitions are named by, and holds exactly its
+# RPM's files, owned by root, and an extension-release for any distribution and the RPM's
+# architecture, marked strict=false; every path has an SELinux label, the root root_t (read where
+# this host's SELinux does not hide them, as on GitHub's runners); and this machine's spawnah runs
+# from it
 [group('ci')]
 sysext-check dir=dist:
     #!/usr/bin/env bash
     set -euo pipefail
     d=$(realpath -e "{{ dir }}")
-    podman run --rm -v "$d:/dist:ro,z" {{ fedora_image }} bash -euo pipefail -c '
+    # erofsfuse mounts each image's file system as the systemd-sysext of a host would
+    podman run --rm --security-opt label=disable --device /dev/fuse --cap-add SYS_ADMIN \
+        -v "$d:/dist:ro" {{ fedora_image }} bash -euo pipefail -c '
         fail() { echo "sysext-check: $1" >&2; exit 1; }
-        dnf -q install -y squashfs-tools cpio >/dev/null 2>&1 || fail "dnf could not install squashfs-tools and cpio"
+        dnf -q install -y --setopt=install_weak_deps=False erofs-fuse fuse3 attr cpio jq util-linux veritysetup diffutils >/dev/null 2>&1 \
+            || fail "dnf could not install the tools to read the images"
         shopt -s failglob
         cd /dist
         id=/usr/lib/extension-release.d/extension-release.spawnah
         case $(uname -m) in x86_64) native=x86-64 ;; aarch64) native=arm64 ;; esac
+        mnt=$(mktemp -d)
+        trap "fusermount3 -u $mnt 2>/dev/null || true" EXIT
         for pair in x86_64:x86-64 aarch64:arm64; do
             rarch=${pair%:*} arch=${pair#*:}
             rpm=(spawnah-*-1."$rarch".rpm)
             (( ${#rpm[@]} == 1 )) || fail "not one RPM for $arch"
             v=${rpm[0]#spawnah-} v=${v%-1."$rarch".rpm}
             raw=(spawnah_"$v"_"$arch".raw)
+            out=$(mktemp -d)
+            # two partitions, root-ARCH & its verity, whose UUIDs together are the root hash
+            parts=$(sfdisk --json "${raw[0]}" | jq -r ".partitiontable as \$t | \$t.partitions[] | \"\(.name) \(.uuid) \(.start * \$t.sectorsize) \(.size * \$t.sectorsize)\"")
+            [[ $(cut -d" " -f1 <<<"$parts") == "root-$arch"$'"'"'\n'"'"'"root-$arch-verity" ]] || fail "${raw[0]}: not a root-$arch partition & its verity, but: $(echo $parts)"
+            read -r _ duuid doff dsize <<<"$(sed -n 1p <<<"$parts")"
+            read -r _ huuid hoff hsize <<<"$(sed -n 2p <<<"$parts")"
+            hash=$(tr -d - <<<"$duuid$huuid" | tr A-F a-f)
+            dd if="${raw[0]}" of="$out/data" bs=512 skip=$((doff / 512)) count=$((dsize / 512)) status=none
+            dd if="${raw[0]}" of="$out/hash" bs=512 skip=$((hoff / 512)) count=$((hsize / 512)) status=none
+            veritysetup verify "$out/data" "$out/hash" "$hash" || fail "${raw[0]}: its data does not check against its verity root hash"
+            rm "$out/data" "$out/hash"
+            erofsfuse --offset="$doff" "${raw[0]}" "$mnt" >/dev/null 2>&1 || fail "${raw[0]}: its file system does not mount"
             want=$( (rpm -qp --nosignature --qf "[%{FILEMODES:perms} %{FILENAMES}\n]" "${rpm[0]}"; echo "- $id") \
                 | awk "\$1 !~ /^d/ {print \$2}" | LC_ALL=C sort)
-            out=$(mktemp -d)
-            unsquashfs -q -n -no-xattrs -d "$out/root" "${raw[0]}"
-            got=$(cd "$out/root" && find . ! -type d -printf "/%P\n" | LC_ALL=C sort)
+            got=$(cd "$mnt" && find . ! -type d -printf "/%P\n" | LC_ALL=C sort)
             [[ $got == "$want" ]] || fail "${raw[0]} does not hold the files of ${rpm[0]}: $(diff <(echo "$want") <(echo "$got") || true)"
-            release=$(<"$out/root$id")
+            release=$(<"$mnt$id")
             [[ $release == "ID=_any"$'"'"'\n'"'"'"ARCHITECTURE=$arch"$'"'"'\n'"'"'"SYSEXT_SCOPE=system" ]] || fail "${raw[0]}: $id says: $release"
-            [[ $(stat -c %u:%g:%a "$out/root/usr/bin/spawnah") == 0:0:755 ]] || fail "${raw[0]}: spawnah has the wrong owner or mode"
+            [[ $(getfattr -h --absolute-names --only-values -n user.extension-release.strict "$mnt$id") == false ]] \
+                || fail "${raw[0]}: $id is not marked strict=false, so it merges only as spawnah.raw"
+            [[ $(stat -c %u:%g:%a "$mnt/usr/bin/spawnah") == 0:0:755 ]] || fail "${raw[0]}: spawnah has the wrong owner or mode"
+            notroot=$(cd "$mnt" && find . \( ! -uid 0 -o ! -gid 0 \) -printf "/%P\n" | head -5)
+            [[ -z $notroot ]] || fail "${raw[0]}: not owned by root: $(echo $notroot)"
             mkdir "$out/rpm"
             rpm2cpio "${rpm[0]}" > "$out/payload.cpio"
             (cd "$out/rpm" && cpio -idm --quiet < "$out/payload.cpio")
             while IFS= read -r f; do
                 [[ $f == "$id" ]] && continue
-                [[ $(sha256sum < "$out/rpm$f") == "$(sha256sum < "$out/root$f")" ]] || fail "${raw[0]}: $f is not the one in ${rpm[0]}"
+                [[ $(stat -c %a "$out/rpm$f") == "$(stat -c %a "$mnt$f")" ]] || fail "${raw[0]}: $f has not the mode it has in ${rpm[0]}"
+                cmp -s "$out/rpm$f" "$mnt$f" || fail "${raw[0]}: $f is not the one in ${rpm[0]}"
             done <<<"$want"
-            # the definitions only: unsquashfs puts every file'"'"'s data after them
-            unsquashfs -q -no-progress -pf "$out/listing.pf" "${raw[0]}"
-            awk '"'"'/^[^ ]+ (x [^ ]+|[A-Z]( .*)?)$/ { print; next } { exit }'"'"' "$out/listing.pf" > "$out/defs"
-            grep -qx "${id#/} x user.extension-release.strict=false" "$out/defs" || fail "${raw[0]}: $id is not marked strict=false, so it merges only as spawnah.raw"
-            labels=$(grep -ac " x security\.selinux=system_u:object_r:[a-z_]*_t:s0$" "$out/defs")
-            # and the root, which mounts as unlabeled_t without one
-            paths=$(( $(cd "$out/root" && find usr | wc -l) + 1 ))
-            (( labels == paths )) || fail "${raw[0]}: $labels SELinux labels for $paths paths"
-            grep -aqx "usr/bin/spawnah x security.selinux=system_u:object_r:bin_t:s0" "$out/defs" || fail "${raw[0]}: /usr/bin/spawnah is not bin_t"
-            grep -aqx "/ x security.selinux=system_u:object_r:root_t:s0" "$out/defs" || fail "${raw[0]}: its root is not root_t"
-            [[ $arch == "$native" ]] || continue
-            "$out/root/usr/bin/spawnah" version
+            label() { getfattr -h --absolute-names --only-values -n security.selinux "$1" 2>/dev/null | tr -d "\0"; }
+            if [[ $(label "$mnt") == *:fusefs_t:* ]]; then
+                echo "sysext-check: this host'"'"'s SELinux hides ${raw[0]}'"'"'s labels: not read" >&2
+            else
+                # the root too, which mounts as unlabeled_t without one
+                unlabelled=$(cd "$mnt" && find . -print | while IFS= read -r p; do
+                    [[ $(label "$p") =~ ^system_u:object_r:[A-Za-z0-9_]+_t:s0$ ]] || echo "/${p#./}"; done | head -5)
+                [[ -z $unlabelled ]] || fail "${raw[0]}: no SELinux label on: $(echo $unlabelled)"
+                [[ $(label "$mnt/usr/bin/spawnah") == system_u:object_r:bin_t:s0 ]] || fail "${raw[0]}: /usr/bin/spawnah is not bin_t"
+                [[ $(label "$mnt") == system_u:object_r:root_t:s0 ]] || fail "${raw[0]}: its root is not root_t"
+            fi
+            if [[ $arch == "$native" ]]; then "$mnt/usr/bin/spawnah" version; fi
+            fusermount3 -u "$mnt"
         done
         [[ $(ls spawnah*.raw | wc -l) == 2 ]] || fail "not exactly the two images: $(ls spawnah*.raw)"
         echo "sysext-check: 2 images"'
