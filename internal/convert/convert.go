@@ -920,7 +920,7 @@ func (c *converter) secretWarning(who, at, secret, key string) {
 		keys, ok := c.secrets[secret]
 		switch {
 		case !ok:
-			what = "not in the input, so which variables it sets is not known, and none of them"
+			what = "not in the input, so its variables are not known"
 		case len(keys) == 0:
 			// Nothing in it, so nothing is lost.
 			return
