@@ -125,8 +125,8 @@ func containerService(r resource.Resource, o Options) string {
 	if ct.CPUQuota > 0 {
 		limits += fmt.Sprintf("CPUQuota=%d%%\n", ct.CPUQuota)
 	}
-	return header + fmt.Sprintf(`[Unit]
-Description=spawnah container %s/%s
+	return fmt.Sprintf(`[Unit]
+Description=container %s/%s
 %s
 [Service]
 Type=notify
