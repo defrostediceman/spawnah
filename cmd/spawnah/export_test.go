@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/defrostediceman/spawnah/internal/export"
 	"github.com/defrostediceman/spawnah/internal/resource"
 )
 
@@ -246,7 +247,7 @@ func TestExportReplace(t *testing.T) {
 	}
 	// The settings its last start made go too.
 	made := "run/systemd/nspawn/lab-db.nspawn"
-	write(made, "# Exported from container db of project lab.\n# Made from it at each start.\n[Exec]\n")
+	write(made, "# Exported from container db of project lab.\n# Made from /etc/systemd/nspawn/lab-db.nspawn.in, the image and the spec, at each start: a change here goes at the next.\n[Exec]\n")
 	errs := ok()
 	for _, p := range []string{db, dropIn, "etc/systemd/system/prepare-nspawn-lab-db.service", made} {
 		if !strings.Contains(errs, "removed "+at(p)+"\n") {
@@ -479,4 +480,36 @@ func tree(t *testing.T, dir string) map[string]string {
 		t.Fatal(err)
 	}
 	return out
+}
+
+// Settings in /run have no checksum: only those the start script made, which
+// name the file they were made from, are removed with it.
+func TestMadeAtStart(t *testing.T) {
+	const in = "etc/systemd/nspawn/lab-db.nspawn.in"
+	for content, want := range map[string]bool{
+		"# Exported from container db of project lab.\n# Made from /etc/systemd/nspawn/lab-db.nspawn.in, the image and the spec, at each start: a change here goes at the next.\n[Exec]\n": true,
+		"# Exported by spawnah from container db of project lab.\n# Made from /etc/systemd/nspawn/lab-db.nspawn.in, the image and the spec, at each start.\n":                              true,
+		"# Exported from container db of project lab.\n[Exec]\nBoot=yes\n":                                                                                                                 false,
+		"# Exported from container db of project lab.\n# Made from /etc/systemd/nspawn/other-db.nspawn.in, the image.\n":                                                                   false,
+		"# Exported from container db of project lab.\n# Made from me, by hand.\n# lab-db.nspawn.in, not this\n":                                                                           false,
+		"# Exported from container db of project lab.\n":                                                                                                                                   false,
+	} {
+		if got := madeAtStart(content, in); got != want {
+			t.Errorf("madeAtStart(%q) = %v", content, got)
+		}
+	}
+}
+
+// A file with the new header and no checksum was never written by export:
+// it is not said to be 0.15.0's.
+func TestNotOursNoChecksum(t *testing.T) {
+	for content, want := range map[string]string{
+		"# Exported by spawnah from vm web of project lab.\n[Service]\n": "0.15.0",
+		"# Exported from vm web of project lab.\n[Service]\n":            "not written by export",
+	} {
+		o, ok := export.ReadOrigin(content)
+		if got := notOurs(o, ok, "lab"); !strings.Contains(got, want) {
+			t.Errorf("%q: %q, want %q in it", content, got, want)
+		}
+	}
 }

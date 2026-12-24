@@ -304,7 +304,7 @@ func (e env) replaceExport(dir, project string, files []export.File, whole bool)
 			// The settings its last start made, which nspawn would still read.
 			made := filepath.Join(dir, export.RunSettingsDir, filepath.Base(in)+".nspawn")
 			if content, ok, _ := export.ReadFile(made); ok {
-				if o, ok := export.ReadOrigin(content); ok && o.Project == project && o.Kind == resource.KindContainer {
+				if o, ok := export.ReadOrigin(content); ok && o.Project == project && o.Kind == resource.KindContainer && madeAtStart(content, p) {
 					if err := os.Remove(made); err != nil && !errors.Is(err, os.ErrNotExist) {
 						return err
 					}
@@ -324,6 +324,15 @@ func (e env) replaceExport(dir, project string, files []export.File, whole bool)
 	return nil
 }
 
+// madeAtStart is whether settings in /run are what the start script made
+// from the file in: it has no checksum, but its second line names in.
+func madeAtStart(content, in string) bool {
+	_, rest, _ := strings.Cut(content, "\n")
+	second, _, _ := strings.Cut(rest, "\n")
+	from, ok := strings.CutPrefix(second, "# Made from ")
+	return ok && strings.HasSuffix(strings.SplitN(from, ",", 2)[0], "/"+filepath.Base(in))
+}
+
 // notOurs is why export may not write over or remove a file, or empty.
 func notOurs(o export.Origin, exported bool, project string) string {
 	switch {
@@ -331,8 +340,10 @@ func notOurs(o export.Origin, exported bool, project string) string {
 		return "was not written by spawnah export"
 	case o.Project != project:
 		return "is project " + o.Project + "'s"
-	case !o.Summed:
+	case !o.Summed && o.Old:
 		return "has no checksum, as spawnah 0.15.0 wrote none, so it may have been edited"
+	case !o.Summed:
+		return "has no checksum, which every export writes, so it was not written by export"
 	case o.Edited:
 		return "was edited since spawnah wrote it"
 	}

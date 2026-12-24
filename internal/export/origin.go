@@ -41,6 +41,8 @@ type Origin struct {
 	Kind          resource.Kind
 	// Summed is false for a file of spawnah 0.15.0's, which has no checksum.
 	Summed bool
+	// Old is whether the header is the one older exports wrote.
+	Old bool
 	// Edited is whether the file is not as spawnah wrote it.
 	Edited bool
 }
@@ -53,7 +55,7 @@ func ReadOrigin(content string) (o Origin, ok bool) {
 		return Origin{}, false
 	}
 	kinds := map[string]resource.Kind{"network": resource.KindNetwork, "vm": resource.KindVM, "container": resource.KindContainer}
-	o = Origin{Kind: kinds[m[1]], Name: m[2], Project: m[3]}
+	o = Origin{Kind: kinds[m[1]], Name: m[2], Project: m[3], Old: strings.HasPrefix(m[0], "# Exported by ")}
 	line, rest, _ := strings.Cut(content[len(m[0]):], "\n")
 	var want string
 	if want, o.Summed = strings.CutPrefix(line, sumPrefix); o.Summed {
