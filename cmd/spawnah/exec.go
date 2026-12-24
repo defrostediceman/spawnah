@@ -133,8 +133,17 @@ func cmdExec(ctx context.Context, e env, cfg *config.Config, name string, argv [
 		}
 	}
 	// nsenter gets only PATH: the container's environment (LD_PRELOAD, say)
-	// would run with it as host root. --env applies it once inside.
-	args := []string{"--target", pid, "--all", "--join-cgroup", "--wd", "--env"}
+	// would run with it as host root. --env applies it once inside, in
+	// place of nsenter's own, unless the program has written over it, as
+	// nginx and postgres do with their process titles: inside it would be
+	// no environment at all, without even a PATH to find sh by.
+	args := []string{"--target", pid, "--all", "--join-cgroup", "--wd"}
+	environ := []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
+	if e.hasPath(pid) {
+		args = append(args, "--env")
+	} else {
+		environ = []string{"PATH=" + containerPath}
+	}
 	switch user {
 	case "":
 		args = append(args, "--setuid=follow", "--setgid=follow")
@@ -151,8 +160,26 @@ func cmdExec(ctx context.Context, e env, cfg *config.Config, name string, argv [
 	if again, err := e.containerProgram(ctx, cfg.Project, name); err != nil || again != pid {
 		return exitError, hint.New(fmt.Sprintf("%s's program changed while exec was starting", machine), "run it again")
 	}
-	return e.interact(append(append([]string{"nsenter"}, args...), append([]string{"--"}, argv...)...),
-		[]string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"}, mode)
+	return e.interact(append(append([]string{"nsenter"}, args...), append([]string{"--"}, argv...)...), environ, mode)
+}
+
+// containerPath is a container's PATH when its program's is lost: nspawn's
+// and podman's default.
+const containerPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+// hasPath reports whether a process's environment, as /proc shows it now,
+// still has a PATH in it.
+func (e env) hasPath(pid string) bool {
+	environ, err := os.ReadFile(filepath.Join(e.proc, pid, "environ")) //nolint:gosec // a number
+	if err != nil {
+		return false
+	}
+	for _, v := range bytes.Split(environ, []byte{0}) {
+		if bytes.HasPrefix(v, []byte("PATH=")) {
+			return true
+		}
+	}
+	return false
 }
 
 // containerProgram is the process ID, on the host, of a running container's

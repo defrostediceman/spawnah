@@ -77,8 +77,10 @@ memory   = "256M"
   `sudo spawnah exec NAME COMMAND ARG...` a command, as `podman exec` does:
   in its namespaces and its cgroup, so its memory limit holds and a stop
   ends it, as the user its program runs as, in the program's directory and
-  with its environment. `-u root`, or `-u 1000` or `-u 1000:1000`, runs it as
-  another user. It ends with the command's exit status. A shell needs the
+  with its environment. A program that writes its title over its
+  environment, as nginx and postgres do, has none left to give: the command
+  then gets only nspawn's default `PATH`.
+  `-u root`, or `-u 1000` or `-u 1000:1000`, runs it as another user. It ends with the command's exit status. A shell needs the
   image to have `/bin/sh`; a distroless one has none, but any program it has
   runs. The command never gets your terminal: on one it gets a terminal of
   its own whose bytes spawnah copies, so nothing left running in the
