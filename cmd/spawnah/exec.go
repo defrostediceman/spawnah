@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -164,19 +165,22 @@ func cmdExec(ctx context.Context, e env, cfg *config.Config, name string, argv [
 }
 
 // containerPath is a container's PATH when its program's is lost: nspawn's
-// and podman's default.
+// default.
 const containerPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 // hasPath reports whether a process's environment, as /proc shows it now,
-// still has a PATH in it.
+// still has a PATH in it that can be used: one cut short by what was written
+// over it, or empty, finds nothing.
 func (e env) hasPath(pid string) bool {
 	environ, err := os.ReadFile(filepath.Join(e.proc, pid, "environ")) //nolint:gosec // a number
 	if err != nil {
 		return false
 	}
 	for _, v := range bytes.Split(environ, []byte{0}) {
-		if bytes.HasPrefix(v, []byte("PATH=")) {
-			return true
+		if p, ok := bytes.CutPrefix(v, []byte("PATH=")); ok {
+			return len(p) > 0 && !slices.ContainsFunc(bytes.Split(p, []byte(":")), func(d []byte) bool {
+				return !bytes.HasPrefix(d, []byte("/"))
+			})
 		}
 	}
 	return false
