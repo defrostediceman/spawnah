@@ -97,8 +97,8 @@ kernel. systemd 258 and later check the tree, which catches a damaged image
 but, unsigned, not a changed one; earlier versions mount it without. A host
 whose `ImagePolicy=` takes only signed images refuses it. A host whose kernel
 lacks erofs refuses it too, and `systemd-sysext refresh` then merges none of
-its extensions, not only this one. It does not bring what spawnah needs, such as systemd-vmspawn, QEMU and podman, which
-the host has. `systemd-sysext` merges it into `/usr` at boot from
+its extensions, not only this one. It does not bring what spawnah needs,
+such as systemd-vmspawn, QEMU and podman, which the host has. `systemd-sysext` merges it into `/usr` at boot from
 `/var/lib/extensions`, after it is checked against the release's tag:
 
 ```bash
