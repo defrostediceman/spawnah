@@ -1006,3 +1006,27 @@ func TestMountsFor(t *testing.T) {
 		t.Errorf("got %s, want %s", deps, want)
 	}
 }
+
+// A unit names what it runs, not the tool that wrote it: no comment above
+// it and no tool's name in its description, for whatever lists it.
+func TestUnitsCarryNoAttribution(t *testing.T) {
+	c, err := config.Parse(spec+"\n[container.ct]\nimage = \"docker.io/library/busybox:1\"\ncommand = [\"/bin/true\"]\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[resource.Kind]bool{}
+	for _, r := range resource.FromConfig(c) {
+		kinds[r.Kind] = true
+		f := render(r, opts(t))
+		if strings.HasPrefix(f.Content, "#") {
+			t.Errorf("%s starts with a comment:\n%s", r.ID(), f.Content)
+		}
+		want := "Description=" + map[resource.Kind]string{resource.KindNetwork: "network", resource.KindVM: "vm", resource.KindContainer: "container"}[r.Kind] + " " + r.Project + "/" + r.Name + "\n"
+		if !strings.Contains(f.Content, want) {
+			t.Errorf("%s: no %q in:\n%s", r.ID(), want, f.Content)
+		}
+	}
+	if len(kinds) != 3 {
+		t.Errorf("kinds rendered: %v", kinds)
+	}
+}
