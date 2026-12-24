@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -19,9 +20,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// noDNSLease is the lease given while the host has no resolvers to pass on,
-// as when it is still booting: the guest asks again after half of it.
-const noDNSLease = 5 * time.Minute
+// A host without resolvers to pass on may be booting, or changing networks:
+// for noDNSWait, guests get noDNSLease, and ask again after half of it. One
+// still without them then may never have any, as with IPv6 ones only.
+const (
+	noDNSLease = 5 * time.Minute
+	noDNSWait  = 15 * time.Minute
+)
 
 type dhcpServer struct {
 	pool *Pool
@@ -31,11 +36,13 @@ type dhcpServer struct {
 	// the others.
 	router    bool
 	resolvers func() []net.IP
-	// lastDNS is the last resolvers there were, for while the host has none,
-	// as when resolved restarts.
-	lastDNS atomic.Pointer[[]net.IP]
-	logf    func(format string, args ...any)
-	busy    chan struct{}
+	dnsMu     sync.Mutex
+	// lastDNS is the last resolvers there were, and noDNSSince when a guest
+	// first asked and there were none.
+	lastDNS    []net.IP
+	noDNSSince time.Time
+	logf       func(format string, args ...any)
+	busy       chan struct{}
 	// busyLog is the last Unix second an overload was logged. A guest must
 	// not be able to turn dropped requests into unbounded journal traffic.
 	busyLog atomic.Int64
@@ -194,10 +201,7 @@ func (s *dhcpServer) build(req *dhcpv4.DHCPv4, kind dhcpv4.MessageType, ip netip
 		dhcpv4.WithOption(dhcpv4.OptServerIdentifier(gateway)),
 	}
 	if kind != dhcpv4.MessageTypeNak {
-		dns, lease := s.dns(), LeaseTime
-		if s.resolvers != nil && len(dns) == 0 {
-			lease = noDNSLease
-		}
+		dns, lease := s.dns()
 		mods = append(mods,
 			dhcpv4.WithYourIP(net.IP(ip.AsSlice())),
 			dhcpv4.WithNetmask(s.mask),
@@ -218,20 +222,28 @@ func (s *dhcpServer) build(req *dhcpv4.DHCPv4, kind dhcpv4.MessageType, ip netip
 	return resp
 }
 
-// dns is the resolvers to advertise. They are read for each reply: a network
-// can start before the host knows its own, and they change when it moves.
-func (s *dhcpServer) dns() []net.IP {
+// dns is the resolvers to advertise and the lease to give with them. They are
+// read for each reply: a network can start before the host knows its own, and
+// they change when it moves.
+func (s *dhcpServer) dns() ([]net.IP, time.Duration) {
 	if s.resolvers == nil {
-		return nil
+		return nil, LeaseTime
 	}
+	s.dnsMu.Lock()
+	defer s.dnsMu.Unlock()
 	if ips := s.resolvers(); len(ips) > 0 {
-		s.lastDNS.Store(&ips)
-		return ips
+		s.lastDNS, s.noDNSSince = ips, time.Time{}
+		return ips, LeaseTime
 	}
-	if last := s.lastDNS.Load(); last != nil {
-		return *last
+	now := s.pool.now()
+	if s.noDNSSince.IsZero() {
+		s.noDNSSince = now
 	}
-	return nil
+	if now.Sub(s.noDNSSince) < noDNSWait {
+		return s.lastDNS, noDNSLease
+	}
+	s.lastDNS = nil
+	return nil, LeaseTime
 }
 
 // hostResolvers prefers resolved's upstream list: its stub at 127.0.0.53 is

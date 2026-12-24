@@ -512,9 +512,10 @@ func TestDHCPNoDefaultRoute(t *testing.T) {
 // A network can start before the host knows its resolvers: a guest that got
 // none asks again soon, and has them, and later changes, when it renews.
 func TestDHCPReadsResolversPerReply(t *testing.T) {
-	p, _ := testPool(t, "10.62.0.0/24")
+	p, now := testPool(t, "10.62.0.0/24")
 	s := newDHCPServer(p, true, true, t.Logf)
 	var host []net.IP
+	one, two := []net.IP{net.IPv4(192, 0, 2, 1)}, []net.IP{net.IPv4(192, 0, 2, 2)}
 	s.resolvers = func() []net.IP { return host }
 	const mac = "52:54:00:00:00:01"
 
@@ -526,16 +527,22 @@ func TestDHCPReadsResolversPerReply(t *testing.T) {
 	renew.ClientIPAddr = offer.YourIPAddr
 	for _, step := range []struct {
 		name  string
+		after time.Duration
 		host  []net.IP
 		want  string
 		lease time.Duration
 	}{
-		{"the host is still booting", nil, "[]", noDNSLease},
-		{"the host has one", []net.IP{net.IPv4(192, 0, 2, 1)}, "[192.0.2.1]", LeaseTime},
-		{"another", []net.IP{net.IPv4(192, 0, 2, 2)}, "[192.0.2.2]", LeaseTime},
-		{"none for a while", nil, "[192.0.2.2]", LeaseTime},
+		{"the host is still booting", 0, nil, "[]", noDNSLease},
+		{"the host has one", time.Minute, one, "[192.0.2.1]", LeaseTime},
+		{"another", 30 * time.Minute, two, "[192.0.2.2]", LeaseTime},
+		{"none for a moment", 30 * time.Minute, nil, "[192.0.2.2]", noDNSLease},
+		{"the same again", 2 * time.Minute, two, "[192.0.2.2]", LeaseTime},
+		{"none, the wait starting over", 30 * time.Minute, nil, "[192.0.2.2]", noDNSLease},
+		{"none for longer", noDNSWait - time.Second, nil, "[192.0.2.2]", noDNSLease},
+		{"none for good", time.Second, nil, "[]", LeaseTime},
+		{"one after all", 30 * time.Minute, one, "[192.0.2.1]", LeaseTime},
 	} {
-		host = step.host
+		host, *now = step.host, now.Add(step.after)
 		ack := s.reply(renew)
 		if ack == nil || ack.MessageType() != dhcpv4.MessageTypeAck {
 			t.Fatalf("%s: %v", step.name, ack)
