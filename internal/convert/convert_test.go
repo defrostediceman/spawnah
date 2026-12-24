@@ -612,12 +612,12 @@ func TestParseQuantity(t *testing.T) {
 }
 
 // Input from podman kube generate may hold secrets as plain env values, and
-// is told apart by its first lines or podman's annotations.
+// is told apart by its first lines or the sandbox IDs only it writes; kube
+// play's own annotations, written by hand as often, do not count.
 func TestGenerated(t *testing.T) {
 	const warning = "written by podman kube generate, which writes the value of each secret"
 	for name, in := range map[string]string{
 		"its comment":    "# Save the output of this file and use kubectl create -f to import\n#\n# Created with podman-6.2.1\n" + podYAML("env:\n- {name: A, value: x}"),
-		"an annotation":  strings.Replace(podYAML("env:\n- {name: A, value: x}"), "  name: p\n", "  name: p\n  annotations:\n    io.podman.annotations.autoremove/c: \"TRUE\"\n", 1),
 		"a sandbox's ID": strings.Replace(podYAML("env:\n- {name: A, value: x}"), "  name: p\n", "  name: p\n  annotations:\n    io.kubernetes.cri-o.SandboxID/c: abc\n", 1),
 	} {
 		_, warnings := convert(t, in, Options{})
@@ -633,6 +633,7 @@ func TestGenerated(t *testing.T) {
 	}
 	for name, in := range map[string]string{
 		"written by hand":      podYAML("env:\n- {name: A, value: x}"),
+		"kube play's options":  strings.Replace(podYAML("env:\n- {name: A, value: x}"), "  name: p\n", "  name: p\n  annotations:\n    io.podman.annotations.autoremove/c: \"TRUE\"\n    bind-mount-options: /srv:z\n", 1),
 		"no env value written": "# Created with podman-6.2.1\n" + podYAML(""),
 	} {
 		if _, warnings := convert(t, in, Options{}); hasWarning(warnings, warning) {
