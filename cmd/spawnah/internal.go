@@ -39,7 +39,12 @@ func cmdInternal(e env, args []string) int {
 	if !e.root {
 		return e.fail(hint.New("spawnah internal must be run as root", "the units run it as root; it is not a command to run by hand"))
 	}
-	if len(args) == 0 {
+	var name string
+	var rest []string
+	if len(args) > 0 {
+		name, rest = args[0], args[1:]
+	}
+	if name == "" {
 		fmt.Fprintln(e.stderr, "spawnah internal: missing command")
 		return exitError
 	}
@@ -58,20 +63,20 @@ func cmdInternal(e env, args []string) int {
 		"vm-poweroff":    internalVMPowerOff,
 		"vm-run":         internalVMRun,
 	}
-	cmd, ok := cmds[args[0]]
+	cmd, ok := cmds[name]
 	if !ok {
-		fmt.Fprintf(e.stderr, "spawnah internal: unknown command %q\n", args[0])
+		fmt.Fprintf(e.stderr, "spawnah internal: unknown command %q\n", name)
 		return exitError
 	}
-	fs := flag.NewFlagSet("internal "+args[0], flag.ContinueOnError)
+	fs := flag.NewFlagSet("internal "+name, flag.ContinueOnError)
 	fs.SetOutput(e.stderr)
-	err := cmd(e, fs, args[1:])
+	err := cmd(e, fs, rest)
 	var code exitCode
 	if errors.As(err, &code) {
 		return int(code)
 	}
 	if err != nil {
-		fmt.Fprintf(e.stderr, "spawnah internal %s: %v\n", args[0], err)
+		fmt.Fprintf(e.stderr, "spawnah internal %s: %v\n", name, err)
 		return exitError
 	}
 	return exitOK
