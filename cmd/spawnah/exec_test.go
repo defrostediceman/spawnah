@@ -43,6 +43,7 @@ func TestExec(t *testing.T) {
 	write("100/task/100/children", "102 ")
 	write("102/status", "Name:\tcaddy\nPPid:\t100\nUid:\t0\n")
 	write("102/cgroup", "0::/system.slice/spawnah-lab-ct-web.service/payload\n")
+	write("102/environ", "HOME=/root\x00PATH=/usr/bin:/bin\x00")
 	var gotArgs, gotEnv []string
 	var gotMode console.Mode
 	f.env.interact = func(args, environ []string, mode console.Mode) (int, error) {
@@ -69,6 +70,18 @@ func TestExec(t *testing.T) {
 	if strings.Join(gotEnv, " ") != "PATH=/usr/sbin:/usr/bin:/sbin:/bin" {
 		t.Errorf("env = %q", gotEnv)
 	}
+	// A program that has written its title over its environment, as nginx
+	// does, leaves none for --env to apply: nsenter keeps the PATH it is
+	// given, a container's default, and still never the container's.
+	write("102/environ", " nginx -g daemon off;\x00\x00\x00\x00")
+	exec("web", "sh")
+	if got := strings.Join(gotArgs, " "); got != "nsenter --target 102 --all --join-cgroup --wd --setuid=follow --setgid=follow -- sh" {
+		t.Errorf("args = %s", got)
+	}
+	if strings.Join(gotEnv, " ") != "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" {
+		t.Errorf("env = %q", gotEnv)
+	}
+	write("102/environ", "HOME=/root\x00PATH=/usr/bin:/bin\x00")
 	t.Setenv("TERM", "x; rm -rf /")
 	exec("web")
 	if got := strings.Join(gotArgs, " "); !strings.HasSuffix(got, "--setgid=follow -- /bin/sh") {
