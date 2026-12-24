@@ -348,3 +348,43 @@ func TestAtRootPrompt(t *testing.T) {
 		}
 	}
 }
+
+// Read a byte at a time, the output before the end marker is passed on
+// whole and in order, with none of the marker in it, wherever the reads split
+// it: a false start of the marker, a CR at a read's end, a lone CR.
+func TestUntilByteAtATime(t *testing.T) {
+	mark := []byte("\r\nSPAWNAH-END-0123456789abcdef0123456789abcdef ")
+	for _, body := range []string{
+		"", "hello\r\n", "50%\r", "x\r\r\n", "\r", "\r\n\r\nSPAWN",
+		"\r\nSPAWNAH-X\r\n", "\r\nSPAWNAH-END-0123\r\n", "\u20acuro\r\n",
+	} {
+		server, client := net.Pipe()
+		go func() {
+			for _, b := range []byte(body + string(mark) + "0\r\n") {
+				if _, err := server.Write([]byte{b}); err != nil {
+					return
+				}
+			}
+		}()
+		var got bytes.Buffer
+		tail, err := newReader(client).until(context.Background(), mark, time.Now().Add(10*time.Second), func(b []byte) error {
+			if bytes.Contains(b, []byte("SPAWNAH-END-0123456789")) {
+				t.Errorf("%q: the marker is passed on: %q", body, b)
+			}
+			got.Write(b)
+			return nil
+		})
+		server.Close()
+		client.Close()
+		if err != nil {
+			t.Errorf("%q: %v", body, err)
+			continue
+		}
+		if got.String() != body {
+			t.Errorf("%q: passed on %q", body, got.String())
+		}
+		if !bytes.HasPrefix(append(tail, '0'), []byte("0")) {
+			t.Errorf("%q: after the marker: %q", body, tail)
+		}
+	}
+}
