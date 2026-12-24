@@ -65,7 +65,7 @@ func newSettingsHost(t *testing.T) settingsHost {
 	h := newHost(t)
 	s := settingsHost{fakeHost: h, in: filepath.Join(h.dir, "lab-web.nspawn.in"), config: filepath.Join(h.dir, "machines/.lab-web.image-config"),
 		root: filepath.Join(h.dir, "machines/lab-web"), out: filepath.Join(h.dir, "run/lab-web.nspawn"), etc: filepath.Join(h.dir, "lab-web.nspawn")}
-	write(t, s.in, "# Exported by spawnah from container web of project lab.\n# Checksum: sha256:00\n[Exec]\nBoot=no\nProcessTwo=yes\n")
+	write(t, s.in, "# Exported from container web of project lab.\n# Checksum: sha256:00\n[Exec]\nBoot=no\nProcessTwo=yes\n")
 	if err := os.MkdirAll(s.root, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestSettingsScript(t *testing.T) {
 					t.Errorf("the settings' mode: %v, %v", info, err)
 				}
 				exported, made, ok := strings.Cut(got, "\n\n# Made at the start, from the image and the spec.\n[Exec]\n")
-				if !ok || exported != "# Exported by spawnah from container web of project lab.\n# Made from "+s.in+
+				if !ok || exported != "# Exported from container web of project lab.\n# Made from "+s.in+
 					", the image and the spec, at each start: a change here goes at the next.\n[Exec]\nBoot=no\nProcessTwo=yes" {
 					t.Fatalf("the settings:\n%s", got)
 				}

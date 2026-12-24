@@ -156,7 +156,7 @@ func (x *exporter) warn(r resource.Resource, setting, format string, args ...any
 
 func header(r resource.Resource) string {
 	kind := map[resource.Kind]string{resource.KindNetwork: "network", resource.KindVM: "vm", resource.KindContainer: "container"}[r.Kind]
-	return fmt.Sprintf("# Exported by spawnah from %s %s of project %s.\n", kind, r.Name, r.Project)
+	return fmt.Sprintf("# Exported from %s %s of project %s.\n", kind, r.Name, r.Project)
 }
 
 func guestNetworks(r resource.Resource) []string {

@@ -1005,3 +1005,16 @@ spec:
 		t.Errorf("warnings: %q", warnings)
 	}
 }
+
+// The header says the spec was converted, and to read the warnings, but
+// names no tool.
+func TestHeaderText(t *testing.T) {
+	if strings.Contains(Header, "spawnah") || !strings.HasPrefix(Header, "# Converted from podman kube YAML.") || !strings.Contains(Header, "warnings") {
+		t.Errorf("header:\n%s", Header)
+	}
+	for line := range strings.Lines(Header) {
+		if !strings.HasPrefix(line, "# ") || len(line) > 80 {
+			t.Errorf("not a short comment: %q", line)
+		}
+	}
+}

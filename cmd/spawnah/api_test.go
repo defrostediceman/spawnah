@@ -98,3 +98,20 @@ func TestAPIMatchesCLI(t *testing.T) {
 		t.Errorf("Op %v, plan's %v", got, ops)
 	}
 }
+
+// The API's units describe what they are, not the tool that wrote them.
+func TestAPIUnitDescriptions(t *testing.T) {
+	for unit, want := range map[string]string{
+		apiSocketUnit:  "Description=Local project API\n",
+		apiServiceUnit: "Description=Local project API, for one caller\n",
+	} {
+		if !strings.Contains(unit, want) {
+			t.Errorf("no %q in\n%s", want, unit)
+		}
+		for line := range strings.Lines(unit) {
+			if strings.HasPrefix(line, "Description=") && strings.Contains(line, "spawnah") {
+				t.Errorf("names the tool: %q", line)
+			}
+		}
+	}
+}
