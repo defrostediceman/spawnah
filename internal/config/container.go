@@ -27,6 +27,9 @@ type Container struct {
 	// Env is added to the image's environment, a name in both taking this
 	// value.
 	Env map[string]string `toml:"env"`
+	// EnvFiles maps a variable's name to a host file read at each start, whose
+	// content is its value.
+	EnvFiles map[string]string `toml:"env_files"`
 	// Workdir is the directory, inside the container, it starts in, in place
 	// of the image's.
 	Workdir string `toml:"workdir"`
@@ -167,6 +170,7 @@ func (ct *Container) validate(nets map[string]Network, b base) []error {
 			errs = append(errs, fmt.Errorf("env.%s: a name of letters, digits and \"_\", and a value with no control characters", name))
 		}
 	}
+	errs = append(errs, ct.resolveEnvFiles(b)...)
 	if ct.Workdir != "" && !plainPath(ct.Workdir) {
 		errs = append(errs, fmt.Errorf("workdir %q: a full path inside the container", ct.Workdir))
 	}
@@ -229,6 +233,49 @@ func (ct *Container) validate(nets map[string]Network, b base) []error {
 		errs = append(errs, fmt.Errorf("restart %q: want always, on-failure or never", ct.Restart))
 	}
 	return append(errs, labelErrors(ct.Labels)...)
+}
+
+func (ct *Container) resolveEnvFiles(b base) []error {
+	var errs []error
+	for _, name := range sortedKeys(ct.EnvFiles) {
+		fail := func(why string) { errs = append(errs, fmt.Errorf("env_files.%s: %s", name, why)) }
+		_, env := ct.Env[name]
+		_, cred := ct.Credentials[name]
+		switch {
+		case !envRe.MatchString(name):
+			fail("a name of letters, digits and \"_\"")
+			continue
+		case nspawnReads(name):
+			fail("systemd-nspawn, which is given the variable to pass on, reads one of that name itself")
+			continue
+		case env:
+			fail("is in env too")
+			continue
+		case cred:
+			// Each is a credential of the unit's, under its name.
+			fail("is the name of one of its credentials too")
+			continue
+		}
+		p, err := resolveCredential(name, ct.EnvFiles[name], b.path, b)
+		switch {
+		case err != nil:
+			errs = append(errs, fmt.Errorf("env_files: %w", err))
+			continue
+		case strings.ContainsAny(p, " \t%\\"):
+			// It goes into a unit setting of its own, where nothing quotes it.
+			fail(fmt.Sprintf(`%q: the path must not contain a space, a backslash or "%%"`, p))
+			continue
+		}
+		ct.EnvFiles[name] = p
+	}
+	return errs
+}
+
+// nspawnReads reports whether nspawn, or what it is built on, acts on an
+// environment variable of that name in its own environment.
+func nspawnReads(name string) bool {
+	return slices.Contains([]string{"PATH", "NOTIFY_SOCKET", "CREDENTIALS_DIRECTORY", "GCONV_PATH", "GLIBC_TUNABLES", "OPENSSL_CONF"}, name) ||
+		slices.ContainsFunc([]string{"LD_", "SYSTEMD_", "LISTEN_", "WATCHDOG_", "DBUS_", "MALLOC_"}, func(p string) bool { return strings.HasPrefix(name, p) })
 }
 
 func (ct *Container) validateHostLink(nets map[string]Network) []error {

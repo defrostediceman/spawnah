@@ -129,6 +129,7 @@ func (c *checks) container(ctx context.Context, ct *resource.Container) {
 		}
 	}
 	c.credentials(ctx, &resource.VM{Credentials: ct.Credentials})
+	c.envFiles(ctx, ct.EnvFiles)
 }
 
 func (c *checks) vm(ctx context.Context, act plan.Action) {
@@ -178,20 +179,7 @@ func (c *checks) credentials(ctx context.Context, v *resource.VM) {
 			encrypted[name] = path
 		}
 	}
-	for _, name := range sortedNames(encrypted) {
-		what := fmt.Sprintf("that %s decrypts as %q", encrypted[name], name)
-		if c.a.Decrypts == nil {
-			continue
-		}
-		if c.a.Unprivileged {
-			c.skip(what)
-			continue
-		}
-		if err := c.a.Decrypts(ctx, name, encrypted[name]); err != nil {
-			c.add(what, hint.Wrap(fmt.Errorf("%s does not decrypt as %q: %w", encrypted[name], name, err),
-				"encrypt it on this host under that name: (umask 077; systemd-creds encrypt --name=%s --tpm2-pcrs= - %s)", name, encrypted[name]))
-		}
-	}
+	c.decrypt(ctx, encrypted)
 	c.files(v.Files)
 	// A command that is not there fails the VM's every start; said here, it
 	// is said before the VM that runs now is stopped. It is not run.
@@ -213,6 +201,48 @@ func (c *checks) credentials(ctx context.Context, v *resource.VM) {
 			}
 		}
 	}
+}
+
+// decrypt tries each encrypted file under the name it is for.
+func (c *checks) decrypt(ctx context.Context, encrypted map[string]string) {
+	for _, name := range sortedNames(encrypted) {
+		what := fmt.Sprintf("that %s decrypts as %q", encrypted[name], name)
+		if c.a.Decrypts == nil {
+			continue
+		}
+		if c.a.Unprivileged {
+			c.skip(what)
+			continue
+		}
+		if err := c.a.Decrypts(ctx, name, encrypted[name]); err != nil {
+			c.add(what, hint.Wrap(fmt.Errorf("%s does not decrypt as %q: %w", encrypted[name], name, err),
+				"encrypt it on this host under that name: (umask 077; systemd-creds encrypt --name=%s --tpm2-pcrs= - %s)", name, encrypted[name]))
+		}
+	}
+}
+
+// envFiles never says what is in a file.
+func (c *checks) envFiles(ctx context.Context, files map[string]string) {
+	encrypted := map[string]string{}
+	for _, name := range sortedNames(files) {
+		path, what := files[name], "env_files."+name
+		if err := plainFile(path, fmt.Sprintf("%s: %s is not a file that is there", what, path)); err != nil {
+			c.add(what, hint.Wrap(err, "create it, or take the variable out of env_files"))
+			continue
+		}
+		if resource.Encrypted(path) {
+			encrypted[name] = path
+			continue
+		}
+		content, err := os.ReadFile(path) //nolint:gosec // the spec names the file
+		if err != nil {
+			c.add(what, fmt.Errorf("%s: %w", what, err))
+		} else if _, err := resource.EnvValue(name, content); err != nil {
+			c.add(what, hint.New(fmt.Sprintf("%s: %s: %v", what, path, err),
+				"write the variable's value alone in it, as text; a file of any kind goes in credentials"))
+		}
+	}
+	c.decrypt(ctx, encrypted)
 }
 
 // files tries each of inject.files on its own, and then whether they fit.

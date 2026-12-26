@@ -1055,3 +1055,29 @@ func TestUnitsCarryNoAttribution(t *testing.T) {
 		t.Errorf("kinds rendered: %v", kinds)
 	}
 }
+
+// Variables from files reach nspawn through ct-run, which only a container
+// that has them is given: the unit holds their names and paths.
+func TestContainerEnvFilesUnit(t *testing.T) {
+	parse := func(extra string) File {
+		c, err := config.Parse("project = \"lab\"\n[container.db]\nimage = \"x\"\ncommand = [\"/bin/db\"]\n"+extra, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return render(resource.FromConfig(c)[0], opts(t))
+	}
+	f := parse("env_files = { PW = \"/etc/pw\", KEY = \"/etc/key.cred\" }\nenv = { A = \"1\" }\n")
+	wantAll(t, "container", f.Content,
+		"\nLoadCredentialEncrypted=KEY:/etc/key.cred\nLoadCredential=PW:/etc/pw\n",
+		"\nExecStart=/usr/local/bin/spawnah internal ct-run --env KEY --env PW -- /usr/bin/systemd-nspawn --quiet ",
+		" --setenv=A=1 --setenv=KEY --setenv=PW -- /bin/db\n",
+		"WantsMountsFor=\"/etc/pw\"\n", "WantsMountsFor=\"/etc/key.cred\"\n",
+		`"env_files":{"KEY":"/etc/key.cred","PW":"/etc/pw"}`)
+	plain := parse("")
+	for _, no := range []string{"ct-run", "env_files", "LoadCredential"} {
+		if strings.Contains(plain.Content, no) {
+			t.Errorf("a container with no env_files has %q:\n%s", no, plain.Content)
+		}
+	}
+	wantAll(t, "container", plain.Content, "\nExecStart=/usr/bin/systemd-nspawn --quiet ")
+}

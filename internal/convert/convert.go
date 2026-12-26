@@ -167,7 +167,7 @@ func Convert(data []byte, opts Options) (Result, error) {
 	c.unused()
 	if c.generated && c.literals {
 		c.warn("input", "written by podman kube generate, which writes the value of each secret a container had as a plain env value: "+
-			"any env value in the spec may be a secret, in plain text. Move each one to a credential, or keep the spec where only root reads it")
+			"any env value in the spec may be a secret, in plain text. Move each one to a file that env_files names, or to a credential, or keep the spec where only root reads it")
 	}
 
 	var b bytes.Buffer
@@ -836,7 +836,7 @@ func (c *converter) env(who string, kc kubeContainer) (map[string]string, map[st
 	}
 	for _, name := range sortedKeys(env) {
 		if looksSecret(name) {
-			c.warn(who, "env %s: looks like a secret, and is in the spec as it was in the YAML, in plain text; a credential keeps it out of the spec, for a program that can read one", name)
+			c.warn(who, "env %s: looks like a secret, and is in the spec as it was in the YAML, in plain text; env_files keeps it out: put the value in a file on the host and write env_files = { %s = \"/path/of/the/file\" } in its place", name, name)
 		}
 	}
 	if len(env) == 0 {
@@ -927,7 +927,7 @@ func (c *converter) secretWarning(who, at, secret, key string) {
 			what = "its keys " + strings.Join(keys, ", ")
 		}
 	}
-	c.warn(who, "%s: Secret %s, %s: not converted, as a secret is never written into the spec; give the container a credential for it, or set the value by hand", at, secret, what)
+	c.warn(who, "%s: Secret %s, %s: not converted, as a secret is never written into the spec; put each value in a file on the host, and name the file by the variable in the container's env_files", at, secret, what)
 }
 
 func (c *converter) user(who string, ps podSecurity, sc security, ct *container) {

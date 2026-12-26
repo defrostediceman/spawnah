@@ -69,7 +69,8 @@ generate` writes every value a container has as one, those of its secrets
 included: a password set with `-e`, or a podman secret given as an env
 variable, is in the spec too, in plain text. For its output a warning says so once, and another
 names each variable whose name looks like a secret's: with `PASS`, `SECRET`,
-`TOKEN`, `_KEY`, `AUTH`, `CREDENTIAL`, `DSN` or `CONN` in it. Move them to
+`TOKEN`, `_KEY`, `AUTH`, `CREDENTIAL`, `DSN` or `CONN` in it. Move them to files that
+[`env_files`](containers.md#variables-from-files) names, or to
 [credentials](credentials.md), or keep the spec where only root can read it.
 
 ## For export
@@ -130,8 +131,10 @@ as a credential.
 
 Each of these is warned of, by the container and the field:
 
-- Secrets, in `env`, `envFrom` or a volume. Give the container a
-  [credential](credentials.md), or set the value by hand.
+- Secrets, in `env`, `envFrom` or a volume. Put each value in a file on the
+  host, and name it in the container's
+  [`env_files`](containers.md#variables-from-files), or for a volume's in its
+  [`credentials`](credentials.md).
 - Init containers, probes and lifecycle hooks.
 - `privileged`, `capabilities.drop`, `hostPID`, `hostIPC` and the rest of
   `securityContext` but the user and the capabilities added.

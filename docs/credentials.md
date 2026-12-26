@@ -146,6 +146,9 @@ key is all that protects it: hence the `umask`.
 
 - **For the guest**: a file under `inject.credentials` whose name ends
   `.cred` is decrypted and passed to the guest as that credential.
+- **For a container**: one under `credentials`, likewise, or under
+  [`env_files`](containers.md#variables-from-files) for a program that takes
+  it only from its environment.
 - **For pulling images**: an `auth_file` whose name ends `.cred` is decrypted
   into a file in memory for the length of the command, for root only, and
   removed when the command ends. `--name` does not matter for it. `plan` as
@@ -155,8 +158,8 @@ key is all that protects it: hence the `umask`.
 
 What this protects and what it does not:
 
-- The plain text is never in a file on disk, a unit, a command line or an
-  environment variable. It is in memory, in files only root can read: a
+- The plain text is never in a file on disk, a unit, a command line or,
+  but for `env_files`, an environment variable. It is in memory, in files only root can read: a
   VM's while the VM runs, the login for pulling while a command runs.
 - `up` tries each encrypted file before it stops anything, so a file that
   will not decrypt, or was encrypted under another name, is said then and

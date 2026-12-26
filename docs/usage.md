@@ -70,14 +70,15 @@ hint: only this host was checked, as it is now; plan a spec for another host the
 ```
 
 - Checked are the resources the plan changes: their credential files and
-  secrets, and that encrypted ones decrypt; `inject.files`; that the program
+  secrets, a container's [`env_files`](containers.md#variables-from-files),
+  and that encrypted ones decrypt; `inject.files`; that the program
   of a credential command is there and only root can change it; the data
   disk's size; imported disks; host bridges; a container's binds, NIC and
   DNS; that no other network has a network's bridge name. So are the spec's
   `auth_file`, a spec with nothing in it, and that only root can change
   spawnah itself, which the units run.
-- No credential command is run, and nothing in a credential is printed: an
-  encrypted one is decrypted to `/dev/null`.
+- No credential command is run, and nothing in a credential or a variable's
+  file is printed: an encrypted one is decrypted to `/dev/null`.
 - **It is this host that is checked.** A spec for another host, planned here,
   is held to the files and bridges here.
 - What only root can see is not checked when `plan` is run by someone else. A

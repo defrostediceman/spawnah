@@ -70,6 +70,10 @@ hosts on one network are to have the files.
 `disk_import` is refused: the disk is in the store of the spawnah that
 imported it. Put the disk file on the host and name it with `disk_from`.
 
+A container with `env_files` is refused too: a `.nspawn` file could hold only
+the values. Give it `credentials`, which are exported, or name the other
+guests to export without it.
+
 ## Relative paths
 
 `--base-dir DIR` says which directory on the host the spec's relative paths
