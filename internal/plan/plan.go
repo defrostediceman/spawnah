@@ -50,6 +50,10 @@ type Action struct {
 	// ImageFrom and ImageTo are the digests of an image that has moved, where
 	// the action takes the resource from one to the other.
 	ImageFrom, ImageTo string
+	// PortsOnly marks the Update of a guest of which only the published
+	// ports have changed: its network takes them up, and nothing restarts. One
+	// that is not running is started besides.
+	PortsOnly bool
 }
 
 func (a Action) ID() string {
@@ -64,6 +68,18 @@ func (a Action) Kind() resource.Kind {
 		return a.Desired.Kind
 	}
 	return a.Existing.Kind
+}
+
+// Enables reports whether a PortsOnly action also has the guest start at boot
+// again: one started by hand is meant not to.
+func (a Action) Enables() bool {
+	return a.PortsOnly && a.Existing.Active && a.Existing.Disabled && !startedByHand(a.Desired)
+}
+
+// Starts reports whether a PortsOnly action also does what Start does. The
+// guest may be on its way up and running by then, so it is never restarted.
+func (a Action) Starts() bool {
+	return a.PortsOnly && !a.Existing.Active && !startedByHand(a.Desired)
 }
 
 // Destructive reports whether applying the action loses data.
@@ -139,7 +155,7 @@ func DiffReplacing(desired []resource.Resource, existing []host.Existing, replac
 				why = "image (what it runs is not on record)"
 			}
 			a = Action{Op: Update, Desired: d, Existing: e, Changes: append([]string{why}, changes(d.SpecJSON(), e.Spec)...),
-				ImageOnly: e.Hash == d.Hash && !e.Edited}
+				ImageOnly: e.Hash == d.Hash && !e.Edited && !d.PortsDiffer(e.Spec)}
 			if e.ImageDigest != "" {
 				a.ImageFrom, a.ImageTo = e.ImageDigest, d.ImageDigest
 			}
@@ -161,6 +177,9 @@ func DiffReplacing(desired []resource.Resource, existing []host.Existing, replac
 			// a refresh would start one that was stopped on purpose.
 			a = Action{Op: Refresh, Desired: d, Existing: e,
 				Changes: []string{"image (what its disk was built from is not on record)"}}
+			if d.PortsDiffer(e.Spec) {
+				a.Changes = append(a.Changes, "ports")
+			}
 		case e.Hash != d.Hash:
 			a = Action{Op: Update, Desired: d, Existing: e, Changes: changes(d.SpecJSON(), e.Spec)}
 			if kept {
@@ -170,8 +189,12 @@ func DiffReplacing(desired []resource.Resource, existing []host.Existing, replac
 			// The spec is the same and the unit is not what was written
 			// from it: it is written again.
 			a = Action{Op: Update, Desired: d, Existing: e, Changes: []string{"unit file (changed by hand since spawnah wrote it)"}}
-		case d.Kind == resource.KindVM && d.VM != nil && d.VM.Manual,
-			d.Kind == resource.KindContainer && d.Container != nil && d.Container.Manual:
+			if d.PortsDiffer(e.Spec) {
+				a.Changes = append(a.Changes, "ports")
+			}
+		case d.PortsDiffer(e.Spec):
+			a = Action{Op: Update, Desired: d, Existing: e, Changes: []string{"ports"}, PortsOnly: true}
+		case startedByHand(d):
 			// Neither stopped nor kept from boot is anything to put right
 			// for a VM that is started by hand.
 			continue
@@ -311,6 +334,10 @@ func moved(image, from, to string) string {
 // short is enough of a digest to tell it from another.
 func short(digest string) string { return digest[:min(len(digest), len("sha256:")+12)] }
 
+func startedByHand(d *resource.Resource) bool {
+	return d.VM != nil && d.VM.Manual || d.Container != nil && d.Container.Manual
+}
+
 // subnetTaken reports whether a network that exists has a subnet that one of
 // the networks the actions make or change would have.
 func subnetTaken(e *host.Existing, nets []Action) bool {
@@ -376,6 +403,15 @@ func describe(a Action) string {
 	case Create:
 		return "create"
 	case Update:
+		if a.PortsOnly {
+			if a.Enables() {
+				return "update: " + why + " (nothing is restarted; it was kept from starting at boot, and is enabled)"
+			}
+			if a.Starts() {
+				return "update: " + why + " (nothing is restarted; it is not running yet, and is started)"
+			}
+			return "update: " + why + " (nothing is restarted)"
+		}
 		if vm {
 			// A VM that stops being ephemeral with a new disk put by for it
 			// takes that disk: nothing would change it over afterwards.

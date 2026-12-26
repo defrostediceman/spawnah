@@ -97,8 +97,10 @@ each then shares the host's network, and they still reach each other on
 - A container cannot listen on a port below 1024 there. Each such port is
   warned of: have the program use another, or give the container a network
   of the spec's, and reach the others by address.
-- spawnah publishes no ports. A `hostPort` other than the `containerPort` is
-  warned of: the container is reached on its own port.
+- A `hostPort` other than the `containerPort` is warned of: on the host's
+  network the container is reached on its own port. The warning says what to
+  write to [publish it](networks.md#published-ports): a `nat` network, an
+  `ip` and `ports`.
 - Two containers on one port cannot both listen. That is warned of too.
 
 ## Volumes

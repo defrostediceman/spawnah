@@ -74,6 +74,9 @@ A container with `env_files` is refused too: a `.nspawn` file could hold only
 the values. Give it `credentials`, which are exported, or name the other
 guests to export without it.
 
+`ports` are not carried over, as networkd has no firewall: a warning names
+each guest's, for DNAT rules of your own.
+
 ## Relative paths
 
 `--base-dir DIR` says which directory on the host the spec's relative paths

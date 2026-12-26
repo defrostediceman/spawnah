@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -155,7 +157,15 @@ func guests(unitDir, project, name string) ([]network.Guest, error) {
 		return nil, err
 	}
 	var out []network.Guest
+	// publish gives the guest whose cards were listed from first on its ports,
+	// if they are published on this network.
+	publish := func(first int, ports []string, on, ip string) {
+		if on == name && first < len(out) {
+			out[first].Forwards = forwards(ports, ip)
+		}
+	}
 	for _, e := range existing {
+		first := len(out)
 		var ct resource.Container
 		if e.Kind == resource.KindContainer && json.Unmarshal([]byte(e.Spec), &ct) == nil {
 			for _, n := range ct.NICs {
@@ -163,6 +173,8 @@ func guests(unitDir, project, name string) ([]network.Guest, error) {
 					out = append(out, network.Guest{Port: n.Tap, MAC: n.MAC})
 				}
 			}
+			on, ip := ct.PortNetwork()
+			publish(first, ct.Ports, on, ip)
 			continue
 		}
 		var vm resource.VM
@@ -177,8 +189,49 @@ func guests(unitDir, project, name string) ([]network.Guest, error) {
 				out = append(out, network.Guest{Port: n.Tap, MAC: n.MAC})
 			}
 		}
+		on, ip := vm.PortNetwork()
+		publish(first, vm.Ports, on, ip)
 	}
 	return out, nil
+}
+
+// forwards are a guest's ports as its network publishes them, less any that
+// cannot be read: its unit was changed by hand.
+func forwards(ports []string, ip string) []network.Forward {
+	guest, err := netip.ParseAddr(ip)
+	if err != nil || !guest.Is4() {
+		return nil
+	}
+	var out []network.Forward
+	for _, s := range ports {
+		if p, err := config.ParsePort(s); err == nil {
+			out = append(out, network.Forward{Host: p.Addr, HostPort: p.Host, UDP: p.UDP, Guest: guest, GuestPort: p.Guest})
+		}
+	}
+	return out
+}
+
+// publishWait is how long a network has to publish a changed guest's ports:
+// its daemon looks at the units every second.
+const publishWait = 5 * time.Second
+
+func awaitPublished(ctx context.Context, project, name string, ports map[string][]string) error {
+	var want []network.Forward
+	for _, ip := range slices.Sorted(maps.Keys(ports)) {
+		want = append(want, forwards(ports[ip], ip)...)
+	}
+	ctx, cancel := context.WithTimeout(ctx, publishWait)
+	defer cancel()
+	missing, err := network.AwaitForwards(ctx, resource.BridgeName(project, name), want)
+	if err != nil {
+		return fmt.Errorf("whether its guests' ports are published could not be seen: %w", err)
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	unit := resource.UnitName(project, resource.KindNetwork, name)
+	return hint.New(fmt.Sprintf("%d port(s) of its guests are not published, the first %s", len(missing), missing[0]),
+		"see why with: journalctl -e -u %s; one started by an older spawnah takes ports up after: systemctl kill -s KILL %s, which leaves what is on it running", unit, unit)
 }
 
 // reservedAddresses returns the fixed addresses on a network, read from the

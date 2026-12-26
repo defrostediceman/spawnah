@@ -37,6 +37,7 @@ memory   = "256M"
 | `container.NAME.autostart`, `depends_on`, `labels` | | As for a VM. `depends_on` may name VMs and containers, and they theirs |
 | `container.NAME.networks` | none | Up to 16 of the spec's networks, an interface on each. See [networks](#containers-on-networks) |
 | `container.NAME.ip`, `mac` | none, derived | As for a VM: the first interface's |
+| `container.NAME.ports` | none | Ports of the host's that lead to it, as for a VM. Needs `ip`, on a `nat` network. See [published ports](networks.md#published-ports) |
 | `container.NAME.bridge`, `macvlan`, `ipvlan`, `interface` | none | At most one: an interface on a network of the host's. See [the host's networks](#containers-on-the-hosts-networks) |
 | `container.NAME.address`, `gateway` | | That interface's address, such as `192.168.1.50/24`, required, and its default route |
 
@@ -48,7 +49,7 @@ memory   = "256M"
   45's release kernel, 7.2.11, cannot, and no container starts; 7.3.9 can.
 - What the image declares beyond its program, environment, working directory
   and user is not used: its `VOLUME`s are not made, so give each a bind, and
-  its `EXPOSE`d ports are not published. A container is reached at its own
+  its `EXPOSE`d ports are not published: `ports` names those to. A container is reached at its own
   address on a network, below, or shares the host's.
 - `spawnah export` keeps these rules: its container reads the image's own
   values on the host, from the image its first start unpacked, and puts them

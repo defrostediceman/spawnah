@@ -47,6 +47,8 @@ type Container struct {
 	NICs []NIC `json:"nics,omitempty"`
 	// IP is the address reserved for the first interface.
 	IP string `json:"ip,omitempty"`
+	// Ports are as a VM's.
+	Ports []string `json:"ports,omitempty"`
 	// Isolated is set for one with a network of its own and no way out from
 	// it, which is given no DNS servers: it could reach none.
 	Isolated bool `json:"isolated,omitempty"`
@@ -167,6 +169,14 @@ type HostLink struct {
 // OwnNetwork reports whether it has a network namespace of its own.
 func (ct *Container) OwnNetwork() bool { return len(ct.NICs) > 0 || ct.HostLink != nil }
 
+// PortNetwork is as a VM's: its first interface's.
+func (ct *Container) PortNetwork() (network, ip string) {
+	if ct.IP == "" || len(ct.NICs) == 0 {
+		return "", ""
+	}
+	return ct.NICs[0].Network, ct.IP
+}
+
 // Netns is the network namespace of a container with interfaces of its own,
 // made before it starts and named so that nspawn can be given it.
 func (ct *Container) Netns() string { return "spawnah-" + ct.Machine }
@@ -191,6 +201,7 @@ func containerResource(c *config.Config, name string, ct config.Container) Resou
 		DependsOn:    ct.DependsOn,
 		After:        afterUnits(c, ct.DependsOn),
 		IP:           ct.IP,
+		Ports:        ct.Ports,
 	}
 	if kind, parent := ct.HostLink(); kind != "" {
 		spec.HostLink = &HostLink{Kind: kind, Parent: parent, MAC: ct.HostMAC, Address: ct.Address, Gateway: ct.Gateway}
@@ -215,8 +226,10 @@ func containerResource(c *config.Config, name string, ct config.Container) Resou
 		spec.NICs = append(spec.NICs, NIC{Network: n, Bridge: BridgeName(c.Project, n), MAC: mac,
 			Tap: ExtraTap(c.Project, name, "container network "+n), Switch: c.Networks[n].Mode == config.ModeSwitch})
 	}
+	unpublished := *spec
+	unpublished.Ports = nil
 	return Resource{
 		Project: c.Project, Kind: KindContainer, Name: name,
-		Hash: hash(ctSchema, spec), Container: spec,
+		Hash: hash(ctSchema, &unpublished), Container: spec,
 	}
 }

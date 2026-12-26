@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 )
 
 type Config struct {
@@ -25,7 +26,8 @@ type Config struct {
 	LeaseFile string
 	// Reserved returns the addresses kept for particular clients, by MAC.
 	Reserved func() (map[string]netip.Addr, error)
-	// Guests returns the VMs on the network.
+	// Guests returns the VMs on the network, with the ports published for
+	// them.
 	Guests func() ([]Guest, error)
 	// IsolateGuests keeps the VMs on the network from reaching each other.
 	IsolateGuests bool
@@ -41,7 +43,8 @@ const (
 	// Isolated guests reach each other and nothing else.
 	Isolated Mode = iota
 	// NAT guests reach the outside through the host, as the host: the
-	// outside sees the host's address and cannot open a connection to them.
+	// outside sees the host's address and cannot open a connection to them
+	// but by a published port.
 	NAT
 	// Routed guests reach the outside with their own addresses, and are
 	// reachable from it.
@@ -100,11 +103,30 @@ func Run(ctx context.Context, c Config) error {
 			return fmt.Errorf("enabling IPv4 forwarding: %w", err)
 		}
 	}
-	if err := applyFirewall(c.Bridge, c.Subnet, c.Mode, c.IsolateGuests); err != nil {
-		return err
-	}
 	g := &guard{bridge: c.Bridge, pool: pool, guests: c.Guests, apart: c.IsolateGuests, logf: c.Logf}
 	g.refresh()
+	published := func() []Forward {
+		if c.Mode != NAT {
+			return nil
+		}
+		// A guest whose address is not yet one of a subnet that has changed
+		// is not published until it is.
+		return slices.DeleteFunc(g.forwards(), func(f Forward) bool { return !c.Subnet.Contains(f.Guest) })
+	}
+	rules := func() firewall {
+		return firewall{bridge: c.Bridge, subnet: c.Subnet, mode: c.Mode, apart: c.IsolateGuests, forwards: published()}
+	}
+	// A kernel that cannot publish the ports is asked again every second.
+	installed, refused, err := installFirewall(rules())
+	if err != nil {
+		return err
+	}
+	if refused != nil {
+		c.Logf("network %s: its guests' ports are not published: %v", c.Bridge, refused)
+	}
+	if err := cutStale(installed); err != nil {
+		c.Logf("%v", err)
+	}
 	g.sync(true)
 	// The guard is a protection a network may have to do without, on a
 	// kernel that cannot take its rules.
@@ -128,7 +150,11 @@ func Run(ctx context.Context, c Config) error {
 	watch, watched := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(watched)
-		keepFirewall(watch, c.Bridge, c.Subnet, c.Mode, c.IsolateGuests, c.Logf, func() { g.refresh(); g.sync(true) })
+		keepFirewall(watch, installed, c.Logf, func() firewall {
+			g.refresh()
+			g.sync(true)
+			return rules()
+		})
 	}()
 	zoned := make(chan struct{})
 	go func() {
@@ -163,7 +189,8 @@ func runSwitch(ctx context.Context, c Config) error {
 	if err := errors.Join(removeGuard(c.Bridge), releaseForwarding(c.Bridge)); err != nil {
 		return err
 	}
-	if err := applyFirewall(c.Bridge, netip.Prefix{}, Switch, false); err != nil {
+	rules := firewall{bridge: c.Bridge, mode: Switch}
+	if err := applyFirewall(rules); err != nil {
 		return err
 	}
 	c.Logf("network %s up: a switch, with no address of the host's", c.Bridge)
@@ -173,7 +200,7 @@ func runSwitch(ctx context.Context, c Config) error {
 	watch, watched := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(watched)
-		keepFirewall(watch, c.Bridge, netip.Prefix{}, Switch, false, c.Logf, func() {})
+		keepFirewall(watch, rules, c.Logf, func() firewall { return rules })
 	}()
 	<-ctx.Done()
 	close(watch)

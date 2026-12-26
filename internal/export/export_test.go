@@ -460,3 +460,13 @@ func TestEnvFilesRefused(t *testing.T) {
 		t.Error("the other container is not exported by itself")
 	}
 }
+
+func TestPortsWarned(t *testing.T) {
+	_, warnings := render(t, "[network.lan]\nsubnet = \"10.50.0.0/24\"\n[vm.web]\nimage = \"x\"\nnetworks = [\"lan\"]\nip = \"10.50.0.20\"\nports = [\"8443:443\"]\n"+
+		"[container.dns]\nimage = \"x\"\nnetworks = [\"lan\"]\nip = \"10.50.0.30\"\nports = [\"53:53/udp\"]\n")
+	for _, want := range []string{"publish 8443:443 with DNAT rules of your own, to 10.50.0.20", "publish 53:53/udp with DNAT rules of your own, to 10.50.0.30"} {
+		if !strings.Contains(strings.Join(warnings, "\n"), want) {
+			t.Errorf("no %q in %v", want, warnings)
+		}
+	}
+}

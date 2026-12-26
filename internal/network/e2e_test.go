@@ -114,7 +114,7 @@ func TestE2ENetwork(t *testing.T) {
 				// them whole from here on is the daemon's doing.
 				deadline := time.Now().Add(5 * time.Second)
 				for {
-					ok, err := firewallIntact(bridge, subnet, mode, false)
+					ok, err := firewallIntact(firewall{bridge: bridge, subnet: subnet, mode: mode})
 					if err == nil && ok {
 						break
 					}
@@ -268,18 +268,19 @@ func TestE2EFirewallRulesRoundTrip(t *testing.T) {
 		_ = removeFirewall(bridge)
 		_ = removeGuard(bridge)
 	})
-	if err := applyFirewall(bridge, netip.Prefix{}, Switch, false); err != nil {
+	if err := applyFirewall(firewall{bridge: bridge, mode: Switch}); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := firewallIntact(bridge, netip.Prefix{}, Switch, false); err != nil || !ok {
+	if ok, err := firewallIntact(firewall{bridge: bridge, mode: Switch}); err != nil || !ok {
 		t.Fatalf("switch: intact %v, %v", ok, err)
 	}
 	for _, mode := range []Mode{NAT, Routed, Isolated} {
 		for _, apart := range []bool{false, true} {
-			if err := applyFirewall(bridge, subnet, mode, apart); err != nil {
+			fw := firewall{bridge: bridge, subnet: subnet, mode: mode, apart: apart}
+			if err := applyFirewall(fw); err != nil {
 				t.Fatal(err)
 			}
-			ok, err := firewallIntact(bridge, subnet, mode, apart)
+			ok, err := firewallIntact(fw)
 			if err != nil || !ok {
 				t.Fatalf("%v apart %v: intact %v, %v", mode, apart, ok, err)
 			}

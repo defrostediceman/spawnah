@@ -653,7 +653,7 @@ func TestGuardRules(t *testing.T) {
 // What firewallIntact expects follows what applyFirewall makes, with and
 // without the guests kept apart.
 func TestExprTextSeesAChangedVerdict(t *testing.T) {
-	plan := planFirewall("sp-x", netip.MustParsePrefix("10.9.0.0/24"), Isolated, false)
+	plan := planFirewall(firewall{bridge: "sp-x", subnet: netip.MustParsePrefix("10.9.0.0/24"), mode: Isolated})
 	text := exprText(plan[0].rules[0])
 	changed := append([]expr.Any{}, plan[0].rules[0]...)
 	changed[len(changed)-1] = &expr.Verdict{Kind: expr.VerdictAccept}
@@ -678,7 +678,7 @@ func TestWantChainsCountsTheApartRule(t *testing.T) {
 // Nothing from a switch reaches the host or leaves the bridge, and nothing
 // reaches it from elsewhere.
 func TestSwitchFirewall(t *testing.T) {
-	chains := planFirewall("sp-x", netip.Prefix{}, Switch, false)
+	chains := planFirewall(firewall{bridge: "sp-x", mode: Switch})
 	want := wantChains(Switch, false)
 	if len(chains) != len(want) {
 		t.Fatalf("%d chains, want %d", len(chains), len(want))

@@ -1081,3 +1081,39 @@ func TestContainerEnvFilesUnit(t *testing.T) {
 	}
 	wantAll(t, "container", plain.Content, "\nExecStart=/usr/bin/systemd-nspawn --quiet ")
 }
+
+// A guest's ports are on record in its unit, and are no part of its hash or
+// of what it runs: a unit given new ones is the one that would be written.
+func TestRespec(t *testing.T) {
+	parse := func(ports string) []resource.Resource {
+		c, err := config.Parse("project = \"lab\"\n[network.lan]\nsubnet = \"10.50.0.0/24\"\n"+
+			"[vm.web]\nimage = \"x\"\nnetworks = [\"lan\"]\nip = \"10.50.0.20\"\n"+ports+
+			"[container.dns]\nimage = \"x\"\ncommand = [\"/bin/dns\"]\nnetworks = [\"lan\"]\nip = \"10.50.0.30\"\n"+strings.ReplaceAll(ports, "8443", "9443"), t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resource.FromConfig(c)
+	}
+	plain, with := parse(""), parse("ports = [\"8443:443\"]\n")
+	for i, r := range with {
+		if r.Hash != plain[i].Hash || r.DiskHash != plain[i].DiskHash {
+			t.Errorf("%s: its ports change its hash", r.ID())
+		}
+		if r.Kind == resource.KindNetwork {
+			continue
+		}
+		if strings.Contains(plain[i].SpecJSON(), "ports") {
+			t.Errorf("%s: ports in the record of a guest with none", r.ID())
+		}
+		was, want := render(plain[i], opts(t)).Content, render(r, opts(t)).Content
+		if was == want || !strings.Contains(want, "443:443\"]") {
+			t.Errorf("%s: its ports are not on record", r.ID())
+		}
+		if got, err := Respec(was, r.SpecJSON()); err != nil || got != want {
+			t.Errorf("%s: %v\n%s\nwant:\n%s", r.ID(), err, got, want)
+		}
+	}
+	if _, err := Respec("[Unit]\nSpec={}\n", "{}"); err == nil {
+		t.Error("a unit that is not spawnah's is taken")
+	}
+}

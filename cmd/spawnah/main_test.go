@@ -40,12 +40,13 @@ networks = ["lan"]
 `
 
 type fakeState struct {
-	stopped  map[string]bool
-	failed   map[string]bool
-	disabled map[string]bool
-	health   map[string]string
-	detail   map[string]string
-	calls    []string
+	stopped    map[string]bool
+	activating map[string]bool
+	failed     map[string]bool
+	disabled   map[string]bool
+	health     map[string]string
+	detail     map[string]string
+	calls      []string
 	// failOn, if set, fails the call it is, such as "stop UNIT".
 	failOn string
 }
@@ -82,6 +83,9 @@ func (s *fakeState) State(_ context.Context, unit string) string {
 	}
 	if s.stopped[unit] {
 		return "inactive"
+	}
+	if s.activating[unit] {
+		return "activating"
 	}
 	return "active"
 }
@@ -127,6 +131,9 @@ func (f *fixture) install() {
 	}
 	o := unit.Options{Bin: "/usr/local/bin/spawnah", UnitDir: f.env.unitDir}
 	for _, r := range resource.FromConfig(c) {
+		if r.Container != nil && r.Container.Run == nil {
+			r.Container.Run = &resource.Run{}
+		}
 		file := unit.Render(r, o)
 		if err := os.WriteFile(file.Path, []byte(file.Content), 0o644); err != nil {
 			f.t.Fatal(err)
@@ -2064,6 +2071,8 @@ func TestRefreshesContainers(t *testing.T) {
 		{"by hand, stopped", plan.Action{Op: plan.Update, Desired: manual, Existing: &host.Existing{Disabled: true}, ImageOnly: true}, false},
 		{"other change", plan.Action{Op: plan.Update, Desired: ct, Existing: &host.Existing{Active: true}}, false},
 		{"ephemeral VM", plan.Action{Op: plan.Refresh}, true},
+		{"ephemeral VM & other ports", plan.Action{Op: plan.Refresh, Desired: &resource.Resource{Kind: resource.KindVM, VM: &resource.VM{Ports: []string{"80:80"}}},
+			Existing: &host.Existing{Active: true}}, false},
 	} {
 		if got := refreshes(tc.a); got != tc.want {
 			t.Errorf("%s: refreshes = %v, want %v", tc.name, got, tc.want)

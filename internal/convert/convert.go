@@ -1039,10 +1039,10 @@ func (c *converter) portWarnings(who, name string, ports []port) {
 			continue
 		}
 		if p.ContainerPort < 1024 {
-			c.warn(who, "port %d: on the host's network a container cannot listen on a port below 1024; have it listen on another, or give it a network of the spec's", p.ContainerPort)
+			c.warn(who, "port %d: on the host's network a container cannot listen on a port below 1024; have it listen on another, or give it a network of the spec's, and there ports to be reached on from outside", p.ContainerPort)
 		}
 		if p.HostPort != 0 && p.HostPort != p.ContainerPort {
-			c.warn(who, "hostPort %d: not converted: spawnah publishes no ports, so it is reached on its own port, %d, on the host", p.HostPort, p.ContainerPort)
+			c.warn(who, "hostPort %d: not converted: on the host's network it is reached on its own port, %d%s", p.HostPort, p.ContainerPort, publishing(p))
 		}
 		if p.HostIP != "" {
 			c.warn(who, "port %d: hostIP %s: not converted: it listens on what its program chooses", p.ContainerPort, p.HostIP)
@@ -1056,6 +1056,22 @@ func (c *converter) portWarnings(who, name string, ports []port) {
 			c.ports[key] = append(c.ports[key], name)
 		}
 	}
+}
+
+// publishing says what publishes a hostPort, if spawnah can.
+func publishing(p port) string {
+	proto, addr := strings.ToLower(p.Protocol), ""
+	if proto == "" {
+		proto = "tcp"
+	}
+	if p.HostIP != "" {
+		addr = p.HostIP + ":"
+	}
+	spec, err := config.ParsePort(fmt.Sprintf("%s%d:%d/%s", addr, p.HostPort, p.ContainerPort, proto))
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("; to have it on %d, give it a nat network of the spec's, an ip there and ports = [%q]", p.HostPort, spec)
 }
 
 // cleanAbs is a full path as Kubernetes and podman take it, with a "/" at
