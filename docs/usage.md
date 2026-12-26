@@ -136,7 +136,9 @@ unpacked image has gone.
 read. A plan has `actions`, each with its `id`, `kind`, `name`, `op`
 (`create`, `update`, `replace`, `refresh`, `delete` or `start`), the
 `changes` behind it if any, and whether it `loses_data`, and for an image
-that has moved the digests it moved between, `image_from` and `image_to`; and
+that has moved the digests it moved between, `image_from` and `image_to`;
+`moved_images`, the same for the images that have moved and are [left to their
+guests](images.md#when-an-image-moves), if any; and
 `unchecked_images`, how many images could not be looked up; and with `-l`,
 `held_back`, how many changes it left out. A status has the
 `project` and its `resources`, each with its `id`, `kind`, `name` and `state`,

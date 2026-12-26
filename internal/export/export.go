@@ -487,6 +487,9 @@ func (x *exporter) vm(r resource.Resource) {
 	if v.Ephemeral && v.Image != "" {
 		x.warn(r, "ephemeral", "a moved image is not changed over to between runs: that is spawnah refresh's")
 	}
+	if v.Image != "" && !v.Ephemeral && !v.GuestUpgrades {
+		x.warn(r, "upgrade", "a moved image does not rebuild the disk: that is spawnah up's. The guest can still upgrade itself")
+	}
 }
 
 // nspawnName is what nspawn calls an interface it makes: prefix and the

@@ -14,9 +14,10 @@ other key:
 | `network.NAME.isolate_guests` | `false` | The VMs on the network cannot reach each other, only the host and what the mode allows beyond it |
 | `network.NAME.default_route` | `true` | `false`: DHCP gives no router, for a guest whose default route is on another card. Only on `nat` and `routed`. See [networks](networks.md) |
 | `network.NAME.subnet` | required | An IPv4 network from /16 to /29. The host takes the first address. None on a `switch` |
-| `vm.NAME.image` | required, or `disk_from`, `disk_import` or `uki` | A bootc container image |
+| `vm.NAME.image` | required, or `disk_from`, `disk_import` or `uki` | A bootc container image. Another name is a new disk, but for one that [pins the image the VM has](images.md#when-an-image-moves) |
 | `vm.NAME.disk_from` | none | A disk file, raw or qcow2, that the VM's disk is a copy of, in place of an image. See [disks from elsewhere](vms.md#disks-from-elsewhere) |
 | `vm.NAME.disk_import` | none | The digest `spawnah import` printed for a disk file, in place of an image or `disk_from`. See [imported disks](vms.md#imported-disks) |
+| `vm.NAME.upgrade` | `guest` | What a VM that keeps its disk does when its image's tag has moved. `guest`: nothing but a note in the plan, for a guest that runs `bootc upgrade`. `rebuild`: `up` makes it a new disk, and what is on the old one is lost. Changing it restarts nothing by itself, but **if the tag has moved since the disk was built, setting `rebuild` has the next `up` replace the disk**, even if the guest has upgraded itself since and runs the new image. Not `guest` for an ephemeral VM, which is always given a new disk. See [when an image moves](images.md#when-an-image-moves) |
 | `vm.NAME.cpus` | `1` | |
 | `vm.NAME.memory` | `2G` | At least 256M |
 | `vm.NAME.uki` | none | A unified kernel image (`.efi`) the VM boots directly, with no disk, in place of an image. A new file is a restart. See [UKIs](vms.md#ukis) |

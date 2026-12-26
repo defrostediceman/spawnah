@@ -78,6 +78,11 @@ machine says it is, is the host's to say too. Refused:
 - a network whose bridge name, a short hash of the project's and the
   network's names, is another project's network's: give it another name.
 
+A VM whose image's tag has moved is [left to upgrade
+itself](images.md#when-an-image-moves), and `Plan` has no action for it. With
+`"upgrade": "rebuild"` it is a `replace`, which loses data; `Reset` rebuilds
+one either way.
+
 A VM's disk comes from an image in the policy's `images`, or from
 `disk_import`, which must name a digest this same client imported.
 

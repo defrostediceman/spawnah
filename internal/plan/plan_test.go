@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -323,12 +324,12 @@ func TestMovedImageOfEphemeralVMIsARefresh(t *testing.T) {
 
 	changed := was
 	changed.Hash = "another"
-	if actions := Diff([]resource.Resource{job}, []host.Existing{changed}); len(actions) != 1 || actions[0].Op != Replace {
+	if actions := Diff([]resource.Resource{job}, []host.Existing{changed}); len(actions) != 1 || actions[0].Op != Replace || slices.Contains(actions[0].Changes, rebuildAsked) {
 		t.Errorf("with another change too: %+v", actions)
 	}
 	kept := job
 	kept.VM = &resource.VM{Image: "quay.io/example/os:1"}
-	if actions := Diff([]resource.Resource{kept}, []host.Existing{was}); len(actions) != 1 || actions[0].Op != Replace {
+	if actions := Diff([]resource.Resource{kept}, []host.Existing{was}); len(actions) != 1 || actions[0].Op != Replace || !slices.Contains(actions[0].Changes, rebuildAsked) {
 		t.Errorf("a VM that keeps its disk: %+v", actions)
 	}
 }

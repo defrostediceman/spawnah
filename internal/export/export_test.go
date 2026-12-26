@@ -4,6 +4,7 @@
 package export
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -218,6 +219,16 @@ inject = { hostname = "web", root_ssh_keys = ["ssh-ed25519 AAAA one", "ssh-ed255
 		t.Error("exported a VM that was not named")
 	}
 	warned(t, warnings, "vm.web: inject.credential_commands: ", "vm.web: ephemeral: ", "vm.web: healthy_status: ")
+}
+
+// Nothing rebuilds an exported VM's disk, which is said to one who asked for it.
+func TestVMUpgrade(t *testing.T) {
+	for upgrade, want := range map[string]int{"": 0, `upgrade = "guest"`: 0, `upgrade = "rebuild"`: 1} {
+		_, warnings := render(t, "\n[vm.web]\nimage = \"quay.io/fedora/fedora-bootc:45\"\n"+upgrade+"\n")
+		if n := strings.Count(fmt.Sprint(warnings), "upgrade: a moved image does not rebuild the disk"); n != want {
+			t.Errorf("%q: %q", upgrade, warnings)
+		}
+	}
 }
 
 func TestVMOther(t *testing.T) {

@@ -5,6 +5,7 @@
 package config
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -181,6 +182,9 @@ type VM struct {
 	// DiskFrom is a disk file, raw or qcow2, that the VM's disk is a copy of,
 	// in place of an image: for a VM moved from elsewhere.
 	DiskFrom string `toml:"disk_from"`
+	// Upgrade is who takes the VM to its image when the tag has moved: guest
+	// or rebuild. Empty is DefaultUpgrade; see GuestUpgrades.
+	Upgrade string `toml:"upgrade"`
 	// UKI is a unified kernel image the VM boots directly, in place of a
 	// disk: one whose root is in its own initrd runs from memory.
 	UKI string `toml:"uki"`
@@ -250,6 +254,21 @@ type VM struct {
 	Inject Inject `toml:"inject"`
 	// Install is how the image is put on the VM's disk.
 	Install Install `toml:"install"`
+}
+
+// Who takes a VM that keeps its disk to its image when the tag has moved: the
+// guest itself, with bootc, or `up`, with a new disk.
+const (
+	UpgradeGuest   = "guest"
+	UpgradeRebuild = "rebuild"
+
+	DefaultUpgrade = UpgradeGuest
+)
+
+// GuestUpgrades reports whether a moved image is left to the guest. An
+// ephemeral VM keeps no upgrade: it is given a new disk.
+func (v VM) GuestUpgrades() bool {
+	return v.Image != "" && !v.Ephemeral && cmp.Or(v.Upgrade, DefaultUpgrade) == UpgradeGuest
 }
 
 // SMBIOS holds the system information (type 1) a guest reads as
@@ -821,6 +840,15 @@ func (v *VM) validate(nets map[string]Network, b base) []error {
 		errs = append(errs, fmt.Errorf("image %q: contains whitespace", v.Image))
 	} else if strings.HasPrefix(v.Image, "-") {
 		errs = append(errs, fmt.Errorf("image %q: is not an image reference", v.Image))
+	}
+	switch {
+	case v.Upgrade == "":
+	case v.Upgrade != UpgradeGuest && v.Upgrade != UpgradeRebuild:
+		errs = append(errs, fmt.Errorf("upgrade %q: want guest or rebuild", v.Upgrade))
+	case v.Image == "":
+		errs = append(errs, errors.New("upgrade: is for a VM made from an image, and this one has none"))
+	case v.Upgrade == UpgradeGuest && v.Ephemeral:
+		errs = append(errs, errors.New(`upgrade "guest": an ephemeral VM keeps nothing it upgrades; it is given a new disk when its image moves`))
 	}
 	if v.CPUs == 0 {
 		v.CPUs = 1

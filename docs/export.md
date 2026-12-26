@@ -238,6 +238,7 @@ so with `restart = "never"` it stays down.
   from the host (networkd keeps them in only by not forwarding), the
   firewall that drops new connections to a `nat` network's guests from the
   host's other links and networks, credential commands, `inject.files`, `healthy_status`, and
-  a new disk for an ephemeral VM whose image has moved. spawnah asks a VM to
+  a new disk for a VM whose image has moved, ephemeral or with `upgrade =
+  "rebuild"`; a guest that runs `bootc upgrade` still does. spawnah asks a VM to
   power off before its unit stops it; the exported unit leaves that to
   `systemd-vmspawn`.

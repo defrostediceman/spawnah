@@ -986,7 +986,7 @@ func cmdPlan(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 		return exitError, err
 	}
 	e.noteUnrecorded(desired, existing)
-	e.render(actions, unchecked, held)
+	e.render(actions, unchecked, held, e.leftToGuests(cfg, desired, existing, actions))
 	if n := len(actions) - len(e.unrunnable(e.vmspawnCheck(ctx, actions), actions)); n > 0 {
 		return exitError, hint.New(fmt.Sprintf("%d VM(s) need a newer systemd-vmspawn than this host's", n),
 			"up leaves them out and makes the rest")
@@ -1063,7 +1063,8 @@ func (e env) noteUnrecorded(desired []resource.Resource, existing []host.Existin
 		}
 		for _, x := range existing {
 			// An ephemeral VM is given a new disk instead: see plan.Diff.
-			if x.Kind == resource.KindVM && x.Name == d.Name && x.ImageDigest == "" && x.DiskHash == d.DiskHash &&
+			// One that upgrades itself is given none for a move that is seen.
+			if x.Kind == resource.KindVM && x.Name == d.Name && x.ImageDigest == "" && x.DiskHash == d.DiskHash && (d.VM == nil || !d.VM.GuestUpgrades) &&
 				(d.VM == nil || !d.VM.Ephemeral || x.Hash != d.Hash || !x.Active) {
 				fmt.Fprintf(e.stderr, "note: vm.%s: what its disk was built from is not on record (%s could not be looked up then), so a moved tag is not seen until the disk is next rebuilt\n", d.Name, d.VM.Image)
 			}
@@ -1071,7 +1072,23 @@ func (e env) noteUnrecorded(desired []resource.Resource, existing []host.Existin
 	}
 }
 
-func (e env) render(actions []plan.Action, unchecked, held int) {
+// leftToGuests are the VMs picked out whose image has moved and that are left
+// to upgrade themselves, each said in a note.
+func (e env) leftToGuests(cfg *config.Config, desired []resource.Resource, existing []host.Existing, actions []plan.Action) []plan.Moved {
+	left := slices.DeleteFunc(plan.LeftToGuests(desired, existing, actions), func(m plan.Moved) bool {
+		return !e.picked(cfg, resource.KindVM, m.Name)
+	})
+	for _, m := range left {
+		how := "the guest upgrades itself, or"
+		if image.IsLocal(m.Image) {
+			how = "the guest cannot fetch a localhost/ image;"
+		}
+		fmt.Fprintf(e.stderr, "note: vm.%s: %s; %s spawnah up --replace %s rebuilds its disk\n", m.Name, m, how, m.Name)
+	}
+	return left
+}
+
+func (e env) render(actions []plan.Action, unchecked, held int, left []plan.Moved) {
 	if e.json {
 		type action struct {
 			ID        string   `json:"id"`
@@ -1083,12 +1100,21 @@ func (e env) render(actions []plan.Action, unchecked, held int) {
 			ImageFrom string   `json:"image_from,omitempty"`
 			ImageTo   string   `json:"image_to,omitempty"`
 		}
+		type moved struct {
+			ID        string `json:"id"`
+			Image     string `json:"image"`
+			ImageFrom string `json:"image_from"`
+			ImageTo   string `json:"image_to"`
+		}
 		out := struct {
 			Actions []action `json:"actions"`
 			// Unchecked counts the images that could not be looked up: with
 			// any, no actions does not mean the host matches the spec.
 			Unchecked int `json:"unchecked_images"`
 			HeldBack  int `json:"held_back,omitempty"`
+			// Moved are images that have moved with no action for it, left
+			// to the guests.
+			Moved []moved `json:"moved_images,omitempty"`
 		}{Actions: []action{}, Unchecked: unchecked, HeldBack: held}
 		for _, a := range actions {
 			name := ""
@@ -1098,6 +1124,9 @@ func (e env) render(actions []plan.Action, unchecked, held int) {
 				name = a.Existing.Name
 			}
 			out.Actions = append(out.Actions, action{a.ID(), kindWord(a.ID()), name, a.Op.String(), a.Changes, a.Destructive(), a.ImageFrom, a.ImageTo})
+		}
+		for _, m := range left {
+			out.Moved = append(out.Moved, moved{"vm." + m.Name, m.Image, m.From, m.To})
 		}
 		_ = writeJSON(e.stdout, out)
 		return
@@ -1278,7 +1307,7 @@ func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error
 		return exitError, err
 	}
 	e.noteUnrecorded(desired, existing)
-	e.render(actions, unchecked, held)
+	e.render(actions, unchecked, held, e.leftToGuests(cfg, desired, existing, actions))
 	if len(actions) == 0 {
 		return exitOK, nil
 	}

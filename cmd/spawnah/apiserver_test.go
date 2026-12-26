@@ -270,6 +270,33 @@ func TestAPIList(t *testing.T) {
 	}
 }
 
+// A client's VM whose tag has moved is left to upgrade itself, as in a spec
+// file, unless it asks for the rebuild, which loses data.
+func TestAPIUpgrade(t *testing.T) {
+	f := apiFixture(t)
+	f.applied("lb0", "lab-a", apiSpec)
+	c, err := config.Parse("project = \"lb0\"\n[vm.r1]\nimage = \"quay.io/fedora/fedora-bootc:45\"\n", "/nonexistent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := resource.FromConfig(c)[0]
+	r.ImageDigest = "sha256:old"
+	file := unit.Render(r, unit.Options{Bin: "/usr/local/bin/spawnah", UnitDir: f.env.unitDir})
+	if err := os.WriteFile(file.Path, []byte(file.Content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.env.digest = func(context.Context, string, string) (string, error) { return "sha256:new", nil }
+	for upgrade, want := range map[string]int{"": 0, `, "upgrade": "guest"`: 0, `, "upgrade": "rebuild"`: 1} {
+		spec := `{"network": {"seg": {"mode": "switch"}, "lan": {"mode": "nat", "subnet": "10.77.0.0/24"}},
+			"vm": {"r1": {"image": "quay.io/fedora/fedora-bootc:45"` + upgrade + `}}}`
+		p := f.call(1000, "Plan", map[string]any{"namespace": "lab-a", "spec": json.RawMessage(spec)})
+		actions, _ := param(p, "actions").([]any)
+		if errorOf(p) != "" || len(actions) != want || want == 1 && actions[0].(map[string]any)["loses_data"] != true {
+			t.Errorf("%q: %v", upgrade, p)
+		}
+	}
+}
+
 func TestAPIPolicies(t *testing.T) {
 	dir := t.TempDir()
 	owner := uint32(os.Getuid()) //nolint:gosec // a uid fits
