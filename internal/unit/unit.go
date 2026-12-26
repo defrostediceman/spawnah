@@ -332,6 +332,14 @@ func QEMUExtra(v *resource.VM, vnc, arch string) []string {
 	return extra
 }
 
+// PanicDevice is what QEMU is asked for so that it ends when the guest's
+// kernel reports a panic to it, and the unit's Restart=always gives the VM a
+// new root. It is for ephemeral VMs alone: vmspawn exits 0 then too, so
+// Restart=on-failure would leave another VM off. And for x86 alone: Fedora's
+// kernel has no driver for the PCI device, and aarch64 has no ISA for this
+// one. vm-run adds it as it starts the VM, so no unit has it.
+const PanicDevice = "-device pvpanic"
+
 // QuoteArgs is a command line as a unit file's Exec lines take it.
 func QuoteArgs(args ...string) string { return quoteArgs(args...) }
 

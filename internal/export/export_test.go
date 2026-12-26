@@ -190,7 +190,7 @@ inject = { hostname = "web", root_ssh_keys = ["ssh-ed25519 AAAA one", "ssh-ed255
 		"--tpm=yes --tpm-state=/var/lib/vmspawn/lab-web/tpm",
 		"--set-credential=system.hostname:web",
 		`"--set-credential=ssh.authorized_keys.root:ssh-ed25519 AAAA one\\nssh-ed25519 AAAA two\\n"`,
-		"ifname=vt-lab-web,", "mac=52:54:00:00:00:11,addr=0xc.0", "-vnc unix:/run/vmspawn-lab-web/vnc",
+		"ifname=vt-lab-web,", "mac=52:54:00:00:00:11,addr=0xc.0", "-vnc unix:/run/vmspawn-lab-web/vnc", "-device pvpanic\"\n",
 		"RuntimeDirectory=vmspawn-lab-web\n",
 		"Restart=always\nRuntimeMaxSec=3600\n",
 		"\nAfter=vmspawn-lab-db.service\n",

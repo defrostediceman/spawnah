@@ -30,7 +30,7 @@ All built.
 | Refusing to destroy data without an answer names the flag that allows it | Unattended runs must fail clearly |
 | `status` says when a VM has no lease yet | "Is it up?" needs an answer without a guest agent |
 | `spawnah check`: each host prerequisite, ok, failed or missing, without root | Problems surface before `up` |
-| What a guest kernel panic does to the VM's unit is known and handled | A hung guest must not stay "active" for ever |
+| What a guest kernel panic does to the VM's unit is known and handled. An ephemeral VM on x86 ends and starts again with a new root | A hung guest must not stay "active" for ever |
 | Docs: match guest NICs by MAC or type, not name; credentials are readable by the whole guest | Both bit the previous tool's users |
 
 ### Features for the first workload
@@ -133,6 +133,7 @@ In scope, not needed yet.
 
 | Item | Note |
 |---|---|
+| A guest's kernel panic acted on for a VM that keeps its disk | QEMU ends with status 0 on one, so `Restart=on-failure` would leave the VM off. It needs something that reads QEMU's events |
 | DHCP classless static routes | A network with a way out already gives a VM a default route through the host, so there is nothing yet for such a route to add |
 | Reattaching a VM when the host's bridge is made again | Binding the VM's unit to the bridge's device unit would restart it; untested |
 | A limit on how much an ephemeral VM may write | Its throwaway layer grows with the guest's writes, up to the disk's size |

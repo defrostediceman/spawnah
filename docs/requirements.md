@@ -15,12 +15,16 @@ no rootless mode.
   `qemu-device-display-virtio-gpu-pci` on aarch64. The RPM recommends it, so
   `dnf` installs it unless weak dependencies are off. Without it such a VM does
   not start
+- For an ephemeral VM on x86, QEMU's `pvpanic` device, which Fedora's QEMU
+  has built in. With a QEMU built without it such a VM starts all the same,
+  its journal says so, and it goes on running when its guest's kernel panics.
+  A service `spawnah export` wrote for one does not start without it
 - For a VM with `uki`, `virtiofsd`, through which vmspawn gives it its empty
   root file system. The RPM recommends it too, and without it such a VM does
   not start
 
-`spawnah check` reports each of these but the graphics card and `virtiofsd` as
-ok or failed, and the two others that only some VMs need (Secure Boot firmware
+`spawnah check` reports each of these but the graphics card, `pvpanic` and
+`virtiofsd` as ok or failed, and the two others that only some VMs need (Secure Boot firmware
 and `swtpm`) as ok or missing. Where firewalld runs, it also says which zone
 each `nat` or `routed` network's bridge is in, and warns of one in none, whose
 guests firewalld cuts off.

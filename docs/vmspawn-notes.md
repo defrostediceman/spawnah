@@ -31,7 +31,14 @@ Checked by hand on Fedora 45, systemd 262.1, bootc 1.17.1, with `quay.io/fedora/
 
 - A fedora-bootc 45 guest has `kernel.panic = 0`: after a panic it halts. The unit stays active, vmspawn's `Describe` still says running, and nothing on the host notices.
 - Stopping a VM in that state takes the full power-off timeout (90 seconds) before systemd kills it.
-- With `kernel.panic = 10` the guest reboots inside the same vmspawn process and the unit stays active throughout. The `sysctl.extra` credential sets it at boot without changing the image.
+- With `kernel.panic = 10`, and no `pvpanic` device, the guest reboots inside the same vmspawn process and the unit stays active throughout. The `sysctl.extra` credential sets it at boot without changing the image.
+- vmspawn 262.2 gives QEMU none of `-no-shutdown`, `-no-reboot` and `-action`, so what QEMU does on a panic it is told of is its default: end.
+- Measured with QEMU 11.1.3 by itself, on the q35 machine vmspawn asks for, not under vmspawn: a guest with the Fedora 45 kernel, `pvpanic` and `pvpanic-mmio` loaded, that panics by sysrq. With `-device pvpanic` QEMU exits 0 at the panic, under UEFI and BIOS, and with `panic=2` on the kernel's command line too, before the guest reboots. Without the device, or with the drivers not loaded, QEMU was still running after 25 seconds.
+- `-device pvpanic-pci` does nothing there: that kernel is built without `CONFIG_PVPANIC_PCI`.
+- Under vmspawn 262.2, with `-device pvpanic` in `SYSTEMD_VMSPAWN_QEMU_EXTRA` and the same kernel and drivers in a small initrd, vmspawn exited 0 six seconds after it was started, the guest having panicked by sysrq. Without the device it was still running after 45 seconds.
+- A QEMU that lacks a device it is asked for exits 1 at once: `'NAME' is not a valid device model name`. Asked for `pvpanic` twice, it exits 1 too: `duplicate fw_cfg file name`.
+- `qemu-kvm -device pvpanic,help` lists the device's options on standard output, in 50 ms once QEMU is in the page cache, and starts no machine. For a device QEMU lacks it also exits 0, with nothing on standard output and `Device 'NAME' not found` on standard error.
+- vmspawn runs the first it finds of `qemu` and `qemu-kvm` in `$PATH`, then `/usr/libexec/qemu-kvm` (read off its binary, not tried), then `qemu-system-ARCH`.
 
 ## Runtime directory
 
@@ -95,7 +102,7 @@ Both are built. Measured on systemd 262.1 with Fedora Cloud Base 45, CentOS Stre
 - `--ephemeral` puts a throwaway layer over `--image` and never writes the image: its content and modification time are unchanged after any run. Two VMs can run from one image file at once.
 - The layer is an unlinked file in vmspawn's runtime directory, which is `/run/systemd/vmspawn/<machine>` and so in memory: a guest that wrote 1 GiB took 1 GiB of a host with no swap. There is no flag for another place, but vmspawn takes `$RUNTIME_DIRECTORY` as the parent of that directory. spawnah sets it to `run` in the VM's own directory, and looks for the control socket there too.
 - The layer's space is returned when vmspawn exits, however it exits. A vmspawn that is killed leaves the rest of its runtime directory, which spawnah empties at the next start.
-- A guest that powers off makes vmspawn exit 0. A guest that reboots, or panics with `kernel.panic` set, restarts inside the same vmspawn and keeps the layer: only a new vmspawn gives a new root.
+- A guest that powers off makes vmspawn exit 0. A guest that reboots, or panics with `kernel.panic` set and no `pvpanic` device, restarts inside the same vmspawn and keeps the layer: only a new vmspawn gives a new root.
 - With `Restart=always` a guest that powers off 30 seconds after boot is restarted for ever; systemd's start limit (5 starts in 10 seconds) only catches a vmspawn that fails at once.
 - Measured over an hour with spawnah's own units, on two ephemeral fedora-bootc 45 VMs whose guest ran a 10-second job and powered off: 129 restarts without a credential command and 108 with one, every one with a new root and, where there was a command, a new token. A cycle took 28 seconds on average without the command's 5-second wait and 34 with it; the guest was up 8 to 25 seconds before its job started. The most starts in any ten minutes was 25.
 - In that run the data disk was formatted and mounted by a line in the guest's fstab naming `/dev/vdb` with `x-systemd.makefs`. Mounting by label on a first boot was not tried: an unformatted disk has no label to be found by.
