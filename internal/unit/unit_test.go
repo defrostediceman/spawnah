@@ -422,10 +422,11 @@ plain = "/etc/spawnah/plain"
 		"LoadCredentialEncrypted=token:/etc/spawnah/token.cred\n",
 		"MemoryMax=268435456\nCPUQuota=50%\n",
 		"ExecStart=/usr/bin/systemd-nspawn --quiet --keep-unit --machine=lab-mqtt --directory="+testTree+" --volatile=overlay "+
-			"--private-users=pick --private-users-ownership=map --as-pid2 --kill-signal=SIGRTMIN+3 --resolv-conf=copy-host "+
+			"--private-users=pick --private-users-ownership=map --as-pid2 --kill-signal=SIGRTMIN+3 --restrict-address-families= --resolv-conf=copy-host "+
 			"--uid=mqtt --chdir=/data \"--setenv=GREETING=hello world\" --bind-ro=/etc/m.conf:/etc/m.conf --bind=/var/lib/mqtt:/data:idmap "+
 			"--capability=CAP_NET_RAW,CAP_NET_ADMIN --load-credential=plain:/etc/spawnah/plain --load-credential=token:%d/token "+
 			"-- /usr/sbin/mosquitto -c /etc/m.conf\n",
+		"\nExecStopPost=-/usr/bin/systemd-nspawn --quiet --cleanup --machine=lab-mqtt --directory="+testTree+"\n",
 		"Restart=on-failure\nRestartSec=1\nRestartSteps=10\nRestartMaxDelaySec=300\n",
 		"Kind=ct\nName=mqtt\n")
 	if strings.Contains(f.Content, "ct-net-down") {
@@ -476,7 +477,7 @@ ip = "10.9.0.50"
 		"Requires=spawnah-lab-net-lan.service\nAfter=spawnah-lab-net-lan.service\n",
 		"Requires=spawnah-lab-net-san.service\nAfter=spawnah-lab-net-san.service\n",
 		"ExecStartPre="+o.Bin+" internal ct-net-up "+links+"\n",
-		"--kill-signal=SIGRTMIN+3 --network-namespace-path=/run/netns/spawnah-lab-web --resolv-conf=copy-uplink --chdir=/ -- /bin/httpd\n",
+		"--kill-signal=SIGRTMIN+3 --restrict-address-families= --network-namespace-path=/run/netns/spawnah-lab-web --resolv-conf=copy-uplink --chdir=/ -- /bin/httpd\n",
 		"ExecStartPost=-"+o.Bin+" internal ct-ready --project lab --name web --main-pid ${MAINPID}\n",
 		"ExecStopPost="+o.Bin+" internal ct-net-down --netns spawnah-lab-web\n")
 	// One on a NIC of the host's, beside the spec's network.

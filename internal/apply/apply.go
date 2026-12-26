@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -349,7 +350,7 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 		r.ImageDigest = act.Existing.ImageDigest
 	}
 	if r.Kind == resource.KindContainer {
-		if err := a.prepareContainer(ctx, &r, r.ImageDigest != ""); err != nil {
+		if err := a.prepareContainer(ctx, &r, r.ImageDigest != "", act.Existing); err != nil {
 			return err
 		}
 		if r.ImageDigest == "" && act.Existing != nil && act.Existing.Base == r.Base {
@@ -619,7 +620,7 @@ func (a *Applier) start(ctx context.Context, name string, restart bool) error {
 	return hint.Wrap(err, "see why with: journalctl -e -u %s", name)
 }
 
-func (a *Applier) prepareContainer(ctx context.Context, r *resource.Resource, mustPull bool) error {
+func (a *Applier) prepareContainer(ctx context.Context, r *resource.Resource, mustPull bool, was *host.Existing) error {
 	ct := *r.Container
 	tree, root, err := a.Tree(ctx, ct.Image, mustPull)
 	if err != nil {
@@ -629,6 +630,10 @@ func (a *Applier) prepareContainer(ctx context.Context, r *resource.Resource, mu
 	if err != nil {
 		return fmt.Errorf("%s: %w", ct.Image, err)
 	}
+	from := "the image's user"
+	if ct.User != "" {
+		from = "user"
+	}
 	// nspawn looks the user up inside the container with its getent, a
 	// number included, and does not start without one.
 	if run.User != "" && run.User != "root" {
@@ -637,13 +642,21 @@ func (a *Applier) prepareContainer(ctx context.Context, r *resource.Resource, mu
 			found = found || inRoot(root, dir+"/getent")
 		}
 		if !found {
-			from := "the image's user"
-			if ct.User != "" {
-				from = "user"
-			}
 			return hint.New(fmt.Sprintf("%s %s: %s has no getent, which nspawn needs to look a user up", from, run.User, ct.Image),
 				`set user = "root": root in the container is an unprivileged user on the host; or have the program change user itself`)
 		}
+	}
+	if len(ct.Credentials) > 0 && !maybeRoot(root, run.User) {
+		// nspawn gives them to root in the container alone: with a small init as
+		// PID 1, as a program that is no init needs, it knows of no other user.
+		msg := fmt.Sprintf("credentials: %s %s cannot read them, as only root in the container can", from, run.User)
+		const instead = `give the program the values with env_files, or set user = "root": root in the container is an unprivileged user on the host`
+		// One that has run so until now does without them, and goes on. The unit
+		// has a quote before the option if the file's path needs one.
+		if was == nil || !strings.Contains(was.Content, " --uid=") || !strings.Contains(was.Content, "--load-credential=") {
+			return hint.New(msg, instead)
+		}
+		a.Logf("%s: %s\nhint: %s", r.ID(), msg, instead)
 	}
 	ct.Run = run
 	r.Container = &ct
@@ -652,6 +665,34 @@ func (a *Applier) prepareContainer(ctx context.Context, r *resource.Resource, mu
 		r.ImageDigest = tree.Digest
 	}
 	return nil
+}
+
+// maybeRoot reports whether user, as nspawn looks it up in the container, is
+// root there or may be: not if it is a number, or on record in root's passwd,
+// as another.
+func maybeRoot(root, user string) bool {
+	if user == "" || user == "root" {
+		return true
+	}
+	if uid, err := strconv.ParseUint(user, 10, 32); err == nil {
+		return uid == 0
+	}
+	image, err := os.OpenRoot(root)
+	if err != nil {
+		return true
+	}
+	defer image.Close()
+	passwd, err := image.ReadFile("etc/passwd")
+	if err != nil {
+		return true
+	}
+	for line := range strings.Lines(string(passwd)) {
+		if f := strings.Split(line, ":"); len(f) > 2 && f[0] == user {
+			uid, err := strconv.ParseUint(f[2], 10, 32)
+			return err != nil || uid == 0
+		}
+	}
+	return true
 }
 
 // inRoot reports whether path exists in the container's root, following links
