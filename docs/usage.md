@@ -34,7 +34,8 @@ Installed otherwise, load a shell's from `spawnah completion`, as
 `source <(spawnah completion bash)` in `~/.bashrc`.
 
 `plan` exits 0 when the host matches the spec, 2 when it does not and 1 on
-error, and `status --check` likewise 2 when something is
+error, or when `up` [would refuse the plan](#what-up-would-refuse).
+`status --check` likewise exits 2 when something is
 [wrong](#checking-for-trouble). Everything but `plan`, `status`, `logs`, `stats`, `inspect`, `config`, `export`, `convert`, `check` and `ps`
 without a name needs root. `export` is described in [Export](export.md), and
 `convert` in [Convert](convert.md). `up` and
@@ -48,9 +49,42 @@ the host: removing everything is what `destroy` is for. A VM that cannot be
 made or started does not keep `up` from the VMs after it: they are done, the
 failures are named at the end and `up` exits 1. No network is removed in a
 run where a VM failed, since that VM may still be on it. A network that
-fails, or a VM that cannot be deleted, stops `up` there. What can be seen to
-be wrong before anything is changed, such as a credential file that is not
-there, stops `up` before it starts.
+fails, or a VM that cannot be deleted, stops `up` there.
+
+### What `up` would refuse
+
+What can be seen to be wrong before anything is changed stops `up` before it
+starts, and before it asks: all of it is said at once, each with what to do
+about it. `plan` says the same after the plan, and exits 1:
+
+```
+   ~ vm.web  update: cpus, credentials (restarts the VM, disk kept)
+
+Plan: 1 to update.
+vm.web: credential "app.key": /etc/lab/app.key is not a file that is there
+hint: create it, or take the credential out of the spec
+vm.web: the host has no interface br0
+hint: bridge names a bridge the host already has; spawnah does not make it
+spawnah: up would refuse this plan on this host: 2 problem(s), above
+hint: only this host was checked, as it is now; plan a spec for another host there
+```
+
+- Checked are the resources the plan changes: their credential files and
+  secrets, and that encrypted ones decrypt; `inject.files`; that the program
+  of a credential command is there and only root can change it; the data
+  disk's size; imported disks; host bridges; a container's binds, NIC and
+  DNS; that no other network has a network's bridge name. So are the spec's
+  `auth_file`, a spec with nothing in it, and that only root can change
+  spawnah itself, which the units run.
+- No credential command is run, and nothing in a credential is printed: an
+  encrypted one is decrypted to `/dev/null`.
+- **It is this host that is checked.** A spec for another host, planned here,
+  is held to the files and bridges here.
+- What only root can see is not checked when `plan` is run by someone else. A
+  note says what that was for each resource, and `plan` does not then exit 1
+  for it: `sudo spawnah plan` checks everything.
+- It is what is wrong now that is found: an image that will not pull, or a VM
+  that will not start, is only found by `up`.
 
 A unit that was changed by hand since spawnah wrote it is no longer what the
 spec asks for: the plan shows it as an update, and `up` writes it again and
@@ -140,7 +174,11 @@ that has moved the digests it moved between, `image_from` and `image_to`;
 `moved_images`, the same for the images that have moved and are [left to their
 guests](images.md#when-an-image-moves), if any; and
 `unchecked_images`, how many images could not be looked up; and with `-l`,
-`held_back`, how many changes it left out. A status has the
+`held_back`, how many changes it left out. `problems` is [what `up` would
+refuse](#what-up-would-refuse), each with its `message`, its `hint` and the
+`id` of its resource, `""` for the plan as a whole; it is `[]` when there is
+nothing. `not_checked` lists the checks left out for want of root, if any,
+each with an `id` and `what`. A status has the
 `project` and its `resources`, each with its `id`, `kind`, `name` and `state`,
 and where there is one its `restarts`, `address`, `mac`, `subnet` and `notes`,
 and `unread`, a list of what was left out for not being this user's to read,

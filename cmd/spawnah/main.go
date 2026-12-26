@@ -13,6 +13,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/signal"
@@ -174,8 +175,10 @@ type env struct {
 	// policyDir holds the API's policies, one per client.
 	policyDir string
 	// policyOwner owns the policies: root, but for tests.
-	policyOwner   uint32
-	authPlain     string
+	policyOwner uint32
+	authPlain   string
+	// authErr is why the spec's auth_file could not be decrypted.
+	authErr       error
 	systemd       state
 	run           image.Runner
 	bin           string
@@ -205,7 +208,14 @@ type env struct {
 }
 
 func (e env) fail(err error) int {
-	fmt.Fprintf(e.stderr, "spawnah: %v\n", err)
+	fmt.Fprint(e.stderr, "spawnah: ")
+	e.explain(err)
+	return exitError
+}
+
+// explain prints an error and, on a line of its own, what to do about it.
+func (e env) explain(err error) {
+	fmt.Fprintln(e.stderr, err)
 	h := hint.Of(err)
 	var cmd *commandError
 	if errors.As(err, &cmd) && cmd.output != "" {
@@ -220,7 +230,6 @@ func (e env) fail(err error) int {
 	if h != "" {
 		fmt.Fprintf(e.stderr, "hint: %s\n", h)
 	}
-	return exitError
 }
 
 func main() {
@@ -534,15 +543,17 @@ func cmdSpec(e env, name string, args []string) int {
 		case err == nil:
 			defer cleanup()
 			e.authPlain = plain
-		case name == "plan":
+		case name != "refresh":
+			// Said with whatever else is wrong with the plan, and up goes no
+			// further.
+			e.authErr = err
 			e.digest = func(context.Context, string, string) (string, error) {
 				return "", fmt.Errorf("auth_file %s could not be decrypted: %w", cfg.AuthFile, err)
 			}
 		default:
 			// Going on would pull with a file podman cannot read, and
 			// settle for whatever copy of an image the host has.
-			return e.fail(hint.Wrap(fmt.Errorf("auth_file %s could not be decrypted: %w", cfg.AuthFile, err),
-				"encrypt it again on this host: (umask 077; systemd-creds encrypt --tpm2-pcrs= - %s)", cfg.AuthFile))
+			return e.fail(authFileError(cfg.AuthFile, err))
 		}
 	}
 	if err := e.checkSelector(cfg); err != nil {
@@ -954,8 +965,8 @@ func (e env) applier(cfg *config.Config) *apply.Applier {
 					err = e.checkBin(real)
 				}
 			}
-			if err == nil {
-				return nil
+			if err == nil || !e.root && errors.Is(err, fs.ErrPermission) {
+				return err
 			}
 			return hint.New(err.Error(), "make the program and every directory above it root's own, and writable by nobody else")
 		},
@@ -965,6 +976,7 @@ func (e env) applier(cfg *config.Config) *apply.Applier {
 		},
 		Unit:         unit.Options{Bin: e.bin, UnitDir: e.unitDir},
 		Logf:         logf,
+		Unprivileged: !e.root,
 		Root:         e.dataRoot,
 		LeaveStopped: e.leaveStopped,
 		Failed:       e.failed,
@@ -982,12 +994,17 @@ func cmdPlan(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 	if err != nil {
 		return exitError, err
 	}
-	if err := e.imports(actions); err != nil {
-		return exitError, err
-	}
+	problems, skipped := e.refusals(ctx, cfg, desired, existing, actions)
+	_, old := unrunnable(e.vmspawnCheck(ctx, actions), actions)
 	e.noteUnrecorded(desired, existing)
-	e.render(actions, unchecked, held, e.leftToGuests(cfg, desired, existing, actions))
-	if n := len(actions) - len(e.unrunnable(e.vmspawnCheck(ctx, actions), actions)); n > 0 {
+	e.render(actions, unchecked, held, e.leftToGuests(cfg, desired, existing, actions), append(slices.Clone(problems), old...), skipped)
+	e.explainAll(problems)
+	e.explainAll(old)
+	if n := len(problems); n > 0 {
+		return exitError, hint.New(fmt.Sprintf("up would refuse this plan on this host: %d problem(s), above", n),
+			"only this host was checked, as it is now; plan a spec for another host there")
+	}
+	if n := len(old); n > 0 {
 		return exitError, hint.New(fmt.Sprintf("%d VM(s) need a newer systemd-vmspawn than this host's", n),
 			"up leaves them out and makes the rest")
 	}
@@ -997,23 +1014,59 @@ func cmdPlan(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 	return exitOK, nil
 }
 
-// imports refuses a plan that makes a VM's disk from an import that is not
-// there. Only root can see the store.
-func (e env) imports(actions []plan.Action) error {
-	for _, a := range actions {
-		if a.Desired == nil || a.Desired.VM == nil || a.Desired.VM.DiskImport == "" || (a.Op != plan.Create && a.Op != plan.Replace) {
-			continue
-		}
-		d := a.Desired.VM.DiskImport
-		if !e.root {
-			fmt.Fprintf(e.stderr, "note: %s: whether %s has been imported is for root to see; run it with sudo\n", a.ID(), d)
-			continue
-		}
-		if _, err := image.Find(e.cacheDir, d); err != nil {
-			return fmt.Errorf("%s: %w", a.ID(), err)
+// refusals is everything up refuses a plan for before it changes anything.
+// What only root can see is skipped, and said in a note.
+func (e env) refusals(ctx context.Context, cfg *config.Config, desired []resource.Resource, existing []host.Existing, actions []plan.Action) ([]apply.Problem, []apply.Skipped) {
+	var problems []apply.Problem
+	var skipped []apply.Skipped
+	// A spec with nothing in it is far more often a wrong or half-written
+	// file than a wish to remove everything, and destroy exists for that.
+	if len(desired) == 0 && len(existing) > 0 {
+		problems = append(problems, apply.Problem{Err: hint.New(
+			fmt.Sprintf("the spec defines no resources, but project %q has %d on this host", cfg.Project, len(existing)),
+			"to remove them, run: spawnah destroy")})
+	}
+	if e.authErr != nil {
+		if e.root {
+			problems = append(problems, apply.Problem{Err: authFileError(cfg.AuthFile, e.authErr)})
+		} else {
+			skipped = append(skipped, apply.Skipped{What: "that auth_file decrypts"})
 		}
 	}
-	return nil
+	if len(actions) > 0 && e.checkBin != nil {
+		if err := e.checkBin(e.bin); err != nil {
+			problems = append(problems, apply.Problem{Err: err})
+		}
+	}
+	p, s := e.applier(cfg).Check(ctx, actions)
+	problems, skipped = append(problems, p...), append(skipped, s...)
+	var ids []string
+	unseen := map[string][]string{}
+	for _, s := range skipped {
+		if unseen[s.ID] == nil {
+			ids = append(ids, s.ID)
+		}
+		unseen[s.ID] = append(unseen[s.ID], s.What)
+	}
+	for _, id := range ids {
+		what := strings.Join(unseen[id], ", ")
+		if id != "" {
+			what = id + ": " + what
+		}
+		fmt.Fprintf(e.stderr, "note: not checked, as only root can: %s; run it with sudo\n", what)
+	}
+	return problems, skipped
+}
+
+func (e env) explainAll(problems []apply.Problem) {
+	for _, p := range problems {
+		e.explain(p)
+	}
+}
+
+func authFileError(path string, err error) error {
+	return hint.Wrap(fmt.Errorf("auth_file %s could not be decrypted: %w", path, err),
+		"encrypt it again on this host: (umask 077; systemd-creds encrypt --tpm2-pcrs= - %s)", path)
 }
 
 // builtHere fills in the digest of a local image a unit has none recorded for,
@@ -1088,7 +1141,7 @@ func (e env) leftToGuests(cfg *config.Config, desired []resource.Resource, exist
 	return left
 }
 
-func (e env) render(actions []plan.Action, unchecked, held int, left []plan.Moved) {
+func (e env) render(actions []plan.Action, unchecked, held int, left []plan.Moved, problems []apply.Problem, skipped []apply.Skipped) {
 	if e.json {
 		type action struct {
 			ID        string   `json:"id"`
@@ -1106,6 +1159,10 @@ func (e env) render(actions []plan.Action, unchecked, held int, left []plan.Move
 			ImageFrom string `json:"image_from"`
 			ImageTo   string `json:"image_to"`
 		}
+		type notChecked struct {
+			ID   string `json:"id"`
+			What string `json:"what"`
+		}
 		out := struct {
 			Actions []action `json:"actions"`
 			// Unchecked counts the images that could not be looked up: with
@@ -1115,7 +1172,18 @@ func (e env) render(actions []plan.Action, unchecked, held int, left []plan.Move
 			// Moved are images that have moved with no action for it, left
 			// to the guests.
 			Moved []moved `json:"moved_images,omitempty"`
-		}{Actions: []action{}, Unchecked: unchecked, HeldBack: held}
+			// Problems are why up would refuse the plan, or a VM of it, on
+			// this host. With any checks skipped, none does not mean that up
+			// would take it.
+			Problems []resourceError `json:"problems"`
+			Skipped  []notChecked    `json:"not_checked,omitempty"`
+		}{Actions: []action{}, Unchecked: unchecked, HeldBack: held, Problems: []resourceError{}}
+		for _, p := range problems {
+			out.Problems = append(out.Problems, resourceError{p.ID, p.Err.Error(), hint.Of(p.Err)})
+		}
+		for _, s := range skipped {
+			out.Skipped = append(out.Skipped, notChecked{s.ID, s.What})
+		}
 		for _, a := range actions {
 			name := ""
 			if a.Desired != nil {
@@ -1210,7 +1278,8 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 		return exitError, err
 	}
 	var actions []plan.Action
-	var applyErr error
+	var failed []apply.Problem
+	e.failed = func(id string, err error) { failed = append(failed, apply.Problem{ID: id, Err: err}) }
 	rest := 0
 	for _, a := range all {
 		if refreshes(a) {
@@ -1238,28 +1307,38 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 				cts = append(cts, []plan.Action{a})
 			}
 		}
-		var errs []error
 		var done []plan.Action
 		for _, batch := range append([][]plan.Action{vms}, cts...) {
 			if len(batch) == 0 {
 				continue
 			}
+			before := len(failed)
 			ok, err := e.applyDone(ctx, cfg, batch, e.vmspawnCheck(ctx, batch))
 			done = append(done, ok...)
-			if err != nil {
-				errs = append(errs, err)
+			var refused *apply.Refused
+			switch {
+			case err == nil || len(failed) > before:
+			case errors.As(err, &refused):
+				failed = append(failed, refused.Problems...)
+			default:
+				failed = append(failed, apply.Problem{Err: err})
 			}
 		}
 		e.dropSuperseded(superseded(done))
-		if applyErr = errors.Join(errs...); applyErr == nil {
+		if len(failed) == 0 {
 			fmt.Fprintln(e.stdout, "\nDone.")
 		}
 	}
 	if rest > 0 {
 		fmt.Fprintf(e.stdout, "%d other change(s) are left for spawnah up; spawnah plan shows them.\n", rest)
 	}
-	if applyErr != nil {
-		return exitError, applyErr
+	// Each with its hint: run from a timer, the journal is all there is to go on.
+	if len(failed) == 1 {
+		return exitError, failed[0]
+	}
+	if len(failed) > 0 {
+		e.explainAll(failed)
+		return exitError, fmt.Errorf("the refresh was not done in full: %d problem(s), above", len(failed))
 	}
 	// A refresh that could not look images up has failed, or a timer would
 	// report success for ever.
@@ -1291,34 +1370,30 @@ func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error
 		return exitError, err
 	}
 	desired, unchecked := e.resolved(ctx, cfg, existing, resource.KindVM, resource.KindContainer)
-	// A spec with nothing in it is far more often a wrong or half-written
-	// file than a wish to remove everything, and destroy exists for that.
-	if len(desired) == 0 && len(existing) > 0 {
-		return exitError, hint.New(
-			fmt.Sprintf("the spec defines no resources, but project %q has %d on this host; nothing was changed", cfg.Project, len(existing)),
-			"to remove them, run: spawnah destroy")
-	}
 	e.builtHere(cfg, existing)
 	actions, held, err := e.diff(cfg, desired, existing)
 	if err != nil {
 		return exitError, err
 	}
-	if err := e.imports(actions); err != nil {
-		return exitError, err
-	}
+	problems, skipped := e.refusals(ctx, cfg, desired, existing, actions)
 	e.noteUnrecorded(desired, existing)
-	e.render(actions, unchecked, held, e.leftToGuests(cfg, desired, existing, actions))
+	e.render(actions, unchecked, held, e.leftToGuests(cfg, desired, existing, actions), problems, skipped)
+	// Said before the question, and not asked about: up refuses them.
+	check := e.vmspawnCheck(ctx, actions)
+	runnable, old := unrunnable(check, actions)
+	if len(problems) == 1 && len(old) == 0 {
+		return exitError, &apply.Refused{Problems: problems}
+	}
+	e.explainAll(problems)
+	e.explainAll(old)
+	if len(problems) > 0 {
+		return exitError, hint.New(fmt.Sprintf("up refuses this plan: %d problem(s), above; nothing was changed", len(problems)),
+			"put them right and run it again")
+	}
 	if len(actions) == 0 {
 		return exitOK, nil
 	}
-	if e.checkBin != nil {
-		if err := e.checkBin(e.bin); err != nil {
-			return exitError, err
-		}
-	}
-	// Said before the question, and not asked about: up refuses them.
-	check := e.vmspawnCheck(ctx, actions)
-	if !confirm(e, e.unrunnable(check, actions), yes) {
+	if !confirm(e, runnable, yes) {
 		return exitError, errNotConfirmed
 	}
 	fmt.Fprintln(e.stdout)
@@ -1759,7 +1834,13 @@ func (e env) applyLocked(ctx context.Context, cfg *config.Config, actions []plan
 // none.
 func (e env) applyDone(ctx context.Context, cfg *config.Config, actions []plan.Action, check func(*resource.VM) error) ([]plan.Action, error) {
 	var failed []string
-	e.failed = func(id string, _ error) { failed = append(failed, id) }
+	told := e.failed
+	e.failed = func(id string, err error) {
+		failed = append(failed, id)
+		if told != nil {
+			told(id, err)
+		}
+	}
 	err := e.applyLocked(ctx, cfg, actions, check)
 	if err == nil {
 		return actions, nil
@@ -1788,23 +1869,22 @@ func (e env) vmspawnCheck(ctx context.Context, actions []plan.Action) func(*reso
 	return nil
 }
 
-// unrunnable names each VM in the plan that this host cannot run, and returns
-// the plan without them.
-func (e env) unrunnable(check func(*resource.VM) error, actions []plan.Action) []plan.Action {
+// unrunnable returns the plan without the VMs that this host cannot run, and
+// why it cannot run each.
+func unrunnable(check func(*resource.VM) error, actions []plan.Action) (rest []plan.Action, old []apply.Problem) {
 	if check == nil {
-		return actions
+		return actions, nil
 	}
-	var rest []plan.Action
 	for _, act := range actions {
 		if apply.WritesVMUnit(act) {
 			if err := check(act.Desired.VM); err != nil {
-				fmt.Fprintf(e.stderr, "%s: %v\nhint: %s\n", act.ID(), err, hint.Of(err))
+				old = append(old, apply.Problem{ID: act.ID(), Err: err})
 				continue
 			}
 		}
 		rest = append(rest, act)
 	}
-	return rest
+	return rest, old
 }
 
 func (e env) authFile(cfg *config.Config) string {

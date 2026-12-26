@@ -18,7 +18,6 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/ctnet"
 	"github.com/defrostediceman/spawnah/internal/hint"
 	"github.com/defrostediceman/spawnah/internal/host"
@@ -66,6 +65,9 @@ type Applier struct {
 	TreeDir string
 	// CacheDir holds the cached disks and the imported ones.
 	CacheDir string
+	// Unprivileged is set when it is not root that checks a plan: what it is
+	// not let see is skipped and not a problem.
+	Unprivileged bool
 	// Root is prepended to data paths; empty outside tests.
 	Root string
 	// LeaveStopped keeps a refresh from starting a VM that was stopped on
@@ -86,53 +88,8 @@ func (a *Applier) path(p string) string { return filepath.Join(a.Root, p) }
 func (a *Applier) Apply(ctx context.Context, actions []plan.Action) error {
 	// What can be found wrong beforehand is, for every action, before the
 	// first of them stops or removes anything.
-	for _, act := range actions {
-		if act.Desired != nil && act.Desired.Kind == resource.KindContainer {
-			if err := checkContainer(act.Desired.Container); err != nil {
-				return fmt.Errorf("%s: %w", act.ID(), err)
-			}
-			if err := a.checkEncrypted(ctx, &resource.VM{Credentials: act.Desired.Container.Credentials}); err != nil {
-				return fmt.Errorf("%s: %w", act.ID(), err)
-			}
-			continue
-		}
-		if act.Desired == nil || act.Desired.Kind != resource.KindVM {
-			continue
-		}
-		if err := checkCredentials(act.Desired.VM); err != nil {
-			return fmt.Errorf("%s: %w", act.ID(), err)
-		}
-		if err := a.checkEncrypted(ctx, act.Desired.VM); err != nil {
-			return fmt.Errorf("%s: %w", act.ID(), err)
-		}
-		if err := a.checkData(act); err != nil {
-			return fmt.Errorf("%s: %w", act.ID(), err)
-		}
-		if d := act.Desired.VM.DiskImport; d != "" && (act.Op == plan.Create || act.Op == plan.Replace) {
-			if _, err := image.Find(a.path(a.CacheDir), d); err != nil {
-				return fmt.Errorf("%s: %w", act.ID(), err)
-			}
-		}
-		if a.SafeProgram != nil {
-			for _, name := range sortedNames(act.Desired.VM.CredentialCommands) {
-				if err := a.SafeProgram(act.Desired.VM.CredentialCommands[name][0]); err != nil {
-					return fmt.Errorf("%s: credential %q: %w", act.ID(), name, err)
-				}
-			}
-		}
-		bridges := []string{act.Desired.VM.HostBridge}
-		for _, n := range act.Desired.VM.NICs {
-			bridges = append(bridges, n.HostBridge)
-		}
-		for _, b := range bridges {
-			if b == "" {
-				continue
-			}
-			if err := a.IsBridge(b); err != nil {
-				return fmt.Errorf("%s: %w", act.ID(), hint.Wrap(err,
-					"bridge names a bridge the host already has; spawnah does not make it"))
-			}
-		}
+	if problems, _ := a.Check(ctx, actions); len(problems) > 0 {
+		return &Refused{problems}
 	}
 	var first error
 	var failed []string
@@ -636,28 +593,6 @@ func (a *Applier) start(ctx context.Context, name string, restart bool) error {
 	return hint.Wrap(err, "see why with: journalctl -e -u %s", name)
 }
 
-func checkContainer(ct *resource.Container) error {
-	for _, b := range ct.Binds {
-		host, _, _ := strings.Cut(b, ":")
-		if _, err := os.Stat(host); err != nil {
-			return hint.New(fmt.Sprintf("binds: %s is not there", host), "create it, owned by the user the program runs as in the container")
-		}
-	}
-	if hl := ct.HostLink; hl != nil && hl.Kind == "interface" {
-		if why := nicInUse(hl.Parent); why != "" {
-			return hint.New(fmt.Sprintf("interface %s: %s, and the container would take it from the host", hl.Parent, why),
-				"give the container a macvlan or ipvlan on it instead, or a NIC the host does not use")
-		}
-	}
-	if ct.OwnNetwork() && !ct.Isolated {
-		if _, err := os.Stat(uplinkResolvConf); err != nil {
-			return hint.New(fmt.Sprintf("%s is not there, which a container with a network of its own takes its DNS servers from", uplinkResolvConf),
-				"run systemd-resolved on the host, or leave its networks out to share the host's network")
-		}
-	}
-	return checkCredentials(&resource.VM{Credentials: ct.Credentials})
-}
-
 func (a *Applier) prepareContainer(ctx context.Context, r *resource.Resource, mustPull bool) error {
 	ct := *r.Container
 	tree, root, err := a.Tree(ctx, ct.Image, mustPull)
@@ -738,64 +673,6 @@ func inRoot(root, path string) bool {
 var nicInUse = ctnet.HostNICHeld
 
 var uplinkResolvConf = "/run/systemd/resolve/resolv.conf"
-
-func checkCredentials(v *resource.VM) error {
-	names := make([]string, 0, len(v.Credentials))
-	for name := range v.Credentials {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		path := v.Credentials[name]
-		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
-			return hint.Wrap(fmt.Errorf("credential %q: %s is not a file that is there", name, path),
-				"create it, or take the credential out of the spec")
-		}
-	}
-	for _, name := range sortedNames(v.Secrets) {
-		if info, err := os.Stat(v.Secrets[name]); err != nil || !info.Mode().IsRegular() {
-			return hint.Wrap(fmt.Errorf("secret %q: %s is not a file that is there", name, v.Secrets[name]),
-				"make it with: (umask 077; systemd-creds encrypt --name=%s --tpm2-pcrs= - %s)", name, v.Secrets[name])
-		}
-	}
-	if len(v.Files) > 0 {
-		if _, err := unit.TmpfilesLines(v.Files); err != nil {
-			return err
-		}
-	}
-	// A command that is not there fails the VM's every start; said here, it
-	// is said before the VM that runs now is stopped.
-	for _, name := range sortedNames(v.CredentialCommands) {
-		prog := v.CredentialCommands[name][0]
-		if info, err := os.Stat(prog); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
-			return hint.Wrap(fmt.Errorf("credential %q: %s is not a program that can be run", name, prog),
-				"check the path in inject.credential_commands")
-		}
-	}
-	return nil
-}
-
-func (a *Applier) checkEncrypted(ctx context.Context, v *resource.VM) error {
-	if a.Decrypts == nil {
-		return nil
-	}
-	files := map[string]string{}
-	for name, path := range v.Secrets {
-		files[name] = path
-	}
-	for name, path := range v.Credentials {
-		if resource.Encrypted(path) {
-			files[name] = path
-		}
-	}
-	for _, name := range sortedNames(files) {
-		if err := a.Decrypts(ctx, name, files[name]); err != nil {
-			return hint.Wrap(fmt.Errorf("%s does not decrypt as %q: %w", files[name], name, err),
-				"encrypt it on this host under that name: (umask 077; systemd-creds encrypt --name=%s --tpm2-pcrs= - %s)", name, files[name])
-		}
-	}
-	return nil
-}
 
 func sortedNames[V any](m map[string]V) []string {
 	names := make([]string, 0, len(m))
@@ -1008,42 +885,6 @@ func (a *Applier) prepareData(r resource.Resource) error {
 	return writeFile(record, "", 0o600)
 }
 
-func (a *Applier) checkData(act plan.Action) error {
-	r := *act.Desired
-	if r.VM.Data == 0 {
-		return nil
-	}
-	path := a.path(resource.DataPath(r.Project, r.Name))
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		// Most likely unmounted storage: an empty disk made in its place would
-		// be formatted and used by the guest.
-		_, merr := os.Stat(a.path(resource.DataRecord(r.Project, r.Name)))
-		var had resource.VM
-		if act.Existing != nil && json.Unmarshal([]byte(act.Existing.Spec), &had) != nil {
-			had = resource.VM{}
-		}
-		if merr == nil || had.Data > 0 {
-			return hint.Wrap(fmt.Errorf("the data disk %s is not there, and the VM had one", path),
-				"if what holds it is not mounted, mount it; to give the VM a new, empty disk instead: (umask 077; truncate -s %d %s)", r.VM.Data, path)
-		}
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return hint.Wrap(fmt.Errorf("%s is where the data disk goes and is not a plain file", path),
-			"move it out of the way")
-	}
-	if have := uint64(info.Size()); have > r.VM.Data { //nolint:gosec // a file's size is not negative
-		return hint.Wrap(fmt.Errorf("the data disk is %s and the spec asks for %s: a disk is never shrunk",
-			config.Size(have), config.Size(r.VM.Data)),
-			"set data to the size it has; or to start a new one, remove it and: (umask 077; truncate -s %d %s)", r.VM.Data, path)
-	}
-	return nil
-}
-
 // removeData deletes a VM's data disk, whether or not the VM's spec still
 // asked for one: a disk the spec dropped is kept only as long as the VM.
 func (a *Applier) removeData(project, vm string) error {
@@ -1223,7 +1064,7 @@ func (a *Applier) bridgeFree(r *resource.Resource) error {
 	want := bridgeName(r.Project, r.Name)
 	for _, n := range nets {
 		if (n.Project != r.Project || n.Name != r.Name) && bridgeName(n.Project, n.Name) == want {
-			return hint.New(fmt.Sprintf("%s: its bridge's name, %s, is another network's on this host", r.ID(), want),
+			return hint.New(fmt.Sprintf("its bridge's name, %s, is another network's on this host", want),
 				"give the network another name")
 		}
 	}

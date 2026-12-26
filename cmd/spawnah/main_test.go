@@ -169,7 +169,7 @@ func TestPlanLifecycle(t *testing.T) {
 
 	f.writeSpec("project = \"lab\"\n")
 	code, out = f.plan()
-	if code != exitChanges || !strings.Contains(out, "2 to delete") {
+	if code != exitError || !strings.Contains(out, "2 to delete") || !strings.Contains(out, "\nthe spec defines no resources, but project \"lab\" has 2 on this host\n") {
 		t.Fatalf("emptied spec: code %d\n%s", code, out)
 	}
 	if strings.Index(out, "vm.web") > strings.Index(out, "network.lan") {
@@ -456,7 +456,7 @@ func TestPlanIgnoresOtherProjects(t *testing.T) {
 	f.install()
 
 	f.writeSpec("project = \"lab\"\n")
-	if code, out := f.plan(); code != exitChanges || !strings.Contains(out, "Plan: 2 to delete.") {
+	if code, out := f.plan(); code != exitError || !strings.Contains(out, "Plan: 2 to delete.") {
 		t.Fatalf("code %d\n%s", code, out)
 	}
 }
@@ -1050,6 +1050,103 @@ func TestRefreshCommand(t *testing.T) {
 	unlock()
 }
 
+// plan says everything up would refuse, and up says all of it and stops
+// before the question.
+func TestPlanSaysWhatUpWouldRefuse(t *testing.T) {
+	f := newFixture(t)
+	const value = "a value that is nobody's to see"
+	sealed, mint, gone := filepath.Join(f.dir, "token.cred"), filepath.Join(f.dir, "mint"), filepath.Join(f.dir, "gone")
+	for path, content := range map[string]string{sealed: value, mint: "#!/bin/sh\ntouch " + f.dir + "/ran\n", gone: value} {
+		if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.writeSpec(spec + "[vm.web.inject.credentials]\nkey = \"" + gone + "\"\ntoken = \"" + sealed + "\"\n" +
+		"[vm.web.inject.credential_commands]\nminted = [\"" + mint + "\"]\n")
+	var ran []string
+	f.env.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		ran = append(ran, name+" "+strings.Join(args, " "))
+		if name == "systemd-creds" {
+			return []byte(value), &commandError{name: name, action: args[0], err: errors.New("exit status 1"), output: "wrong name"}
+		}
+		return []byte("systemd 262 (262)\n"), nil
+	}
+	in := func(args ...string) (int, string) {
+		t.Helper()
+		f.out.Reset()
+		ran = nil
+		code := run(f.env, append(args, "-f", f.specPath))
+		if out := f.out.String(); strings.Contains(out, value) {
+			t.Errorf("%q printed a credential's value:\n%s", args, out)
+		}
+		return code, f.out.String()
+	}
+
+	const skipped = "note: not checked, as only root can: vm.web: that "
+	if code, out := in("plan"); code != exitChanges || !strings.Contains(out, skipped+sealed+` decrypts as "token"; run it with sudo`) ||
+		slices.ContainsFunc(ran, func(c string) bool { return strings.HasPrefix(c, "systemd-creds") }) {
+		t.Errorf("not root: code %d, ran %q\n%s", code, ran, out)
+	}
+	if code, out := in("plan", "--json"); code != exitChanges || !strings.Contains(out, `"problems": []`) || !strings.Contains(out, `"not_checked": [`) {
+		t.Errorf("not root, as JSON: code %d\n%s", code, out)
+	}
+
+	f.env.root = true
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+	f.env.checkBin = func(path string) error {
+		if path == f.env.bin {
+			return hint.New("the units would run what others can change", "install it")
+		}
+		return nil
+	}
+	all := "the units would run what others can change\nhint: install it\n" +
+		`vm.web: credential "key": ` + gone + " is not a file that is there\nhint: create it, or take the credential out of the spec\n" +
+		"vm.web: " + sealed + ` does not decrypt as "token": systemd-creds decrypt: exit status 1` + "\nhint: encrypt it on this host"
+	code, out := in("plan")
+	if code != exitError || !strings.Contains(out, "+ vm.web") || !strings.Contains(out, all) || strings.Contains(out, "note: not checked") ||
+		!strings.Contains(out, "\nspawnah: up would refuse this plan on this host: 3 problem(s), above\nhint: only this host was checked") {
+		t.Errorf("plan: code %d\n%s", code, out)
+	}
+	if want := "systemd-creds decrypt --no-ask-password --name=token " + sealed + " /dev/null"; !slices.Contains(ran, want) {
+		t.Errorf("ran %q", ran)
+	}
+	code, out = in("plan", "--json")
+	var p struct {
+		Actions  []any
+		Problems []resourceError
+	}
+	if err := json.NewDecoder(strings.NewReader(out[strings.Index(out, "{\n"):])).Decode(&p); err != nil {
+		t.Fatal(err)
+	}
+	if code != exitError || len(p.Actions) != 2 || len(p.Problems) != 3 || p.Problems[0].ID != "" || p.Problems[1].ID != "vm.web" ||
+		p.Problems[1].Message != `credential "key": `+gone+" is not a file that is there" || p.Problems[1].Hint == "" {
+		t.Errorf("plan --json: code %d, %+v", code, p)
+	}
+	code, out = in("up", "-y")
+	if code != exitError || !strings.Contains(out, all) || !strings.Contains(out, "\nspawnah: up refuses this plan: 3 problem(s), above; nothing was changed\n") {
+		t.Errorf("up: code %d\n%s", code, out)
+	}
+	if units, _ := os.ReadDir(f.env.unitDir); len(units) != 0 {
+		t.Errorf("up wrote %d units", len(units))
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, "ran")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a credential command was run: %v", err)
+	}
+	// One problem is the error itself.
+	f.env.checkBin = nil
+	if err := os.WriteFile(gone, []byte(value), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := in("up", "-y"); code != exitError || !strings.Contains(out, "\nspawnah: vm.web: "+sealed+" does not decrypt") || strings.Contains(out, "problem(s)") {
+		t.Errorf("up, one problem: code %d\n%s", code, out)
+	}
+	if code, out := in("up", "-y", "-v"); code != exitError || !strings.Contains(out, "\n  wrong name\n") {
+		t.Errorf("up -v: code %d\n%s", code, out)
+	}
+}
+
 // A tag that has moved is shown with the digests it moved between, in full
 // for a program. Left to the guest, which is the default, it is a note: the
 // plan is clean and any other change keeps the disk.
@@ -1303,10 +1400,14 @@ func TestEncryptedAuthFile(t *testing.T) {
 	f.env.run = func(context.Context, string, ...string) ([]byte, error) { return nil, errors.New("no key") }
 	f.env.digest = func(context.Context, string, string) (string, error) { return "sha256:x", nil }
 	code, out := f.plan()
-	if code != exitOK || !strings.Contains(out, "could not be decrypted") || !strings.Contains(out, "could not be checked") {
+	if code != exitOK || !strings.Contains(out, "could not be decrypted") || !strings.Contains(out, "could not be checked") ||
+		!strings.Contains(out, "note: not checked, as only root can: that auth_file decrypts; run it with sudo\n") {
 		t.Errorf("plan, undecryptable: code %d\n%s", code, out)
 	}
 	f.env.root = true
+	if code, out := f.plan(); code != exitError || !strings.Contains(out, "\nauth_file /etc/spawnah/auth.cred could not be decrypted: no key\nhint: encrypt it again") {
+		t.Errorf("plan as root, undecryptable: code %d\n%s", code, out)
+	}
 	f.out.Reset()
 	if code := run(f.env, []string{"up", "-y", "-f", f.specPath}); code != exitError || !strings.Contains(f.out.String(), "could not be decrypted") || !strings.Contains(f.out.String(), "encrypt it again") {
 		t.Errorf("up, undecryptable: code %d\n%s", code, f.out.String())
@@ -2087,6 +2188,53 @@ func testOneVMFailsTheRestAreDone(t *testing.T, cmd string) {
 	}
 	if _, err := os.Stat(filepath.Join(f.env.cacheDir, olds["b"]+".raw")); err != nil {
 		t.Errorf("vm.b's refresh failed, but the cached disk it is still on is gone: %v\n%s", err, out)
+	}
+}
+
+// Every problem a refresh meets is said with what to do about it, those found
+// before anything is done and those met on the way.
+func TestRefreshSaysEveryProblem(t *testing.T) {
+	f := newFixture(t)
+	f.env.root = true
+	key := filepath.Join(f.dir, "key")
+	if err := os.WriteFile(key, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.writeSpec("project = \"lab\"\n[vm_template.job]\nimage = \"quay.io/example/os:1\"\nephemeral = true\n" +
+		"inject.credentials = { key = \"" + key + "\" }\n[vm.a]\ntemplate = \"job\"\n[vm.b]\ntemplate = \"job\"\n")
+	f.installAs("sha256:" + strings.Repeat("a", 64))
+	f.env.digest = func(context.Context, string, string) (string, error) { return "sha256:" + strings.Repeat("b", 64), nil }
+	f.env.run = func(context.Context, string, ...string) ([]byte, error) { return nil, errors.New("registry said no") }
+	refresh := func() string {
+		t.Helper()
+		f.out.Reset()
+		if code := run(f.env, []string{"refresh", "-f", f.specPath}); code != exitError || strings.Contains(f.out.String(), "Done.") {
+			t.Errorf("code %d\n%s", code, f.out)
+		}
+		return f.out.String()
+	}
+	const last = "spawnah: the refresh was not done in full: 2 problem(s), above\n"
+	out := refresh()
+	for _, vm := range []string{"vm.a", "vm.b"} {
+		if !strings.Contains(out, "\n"+vm+": pulling quay.io/example/os:1: registry said no\nhint: check the image name") {
+			t.Errorf("%s, met on the way:\n%s", vm, out)
+		}
+	}
+	if !strings.HasSuffix(out, last) {
+		t.Errorf("met on the way:\n%s", out)
+	}
+	if err := os.Remove(key); err != nil {
+		t.Fatal(err)
+	}
+	const why = "is not a file that is there\nhint: create it, or take the credential out of the spec\n"
+	want := "\nvm.a: credential \"key\": " + key + " " + why + "vm.b: credential \"key\": " + key + " " + why + last
+	if out := refresh(); !strings.HasSuffix(out, want) {
+		t.Errorf("found beforehand:\n%s\nwant at its end:\n%s", out, want)
+	}
+	// One alone is the error itself.
+	f.writeSpec("project = \"lab\"\n[vm.a]\nimage = \"quay.io/example/os:1\"\nephemeral = true\ninject.credentials = { key = \"" + key + "\" }\n")
+	if out := refresh(); !strings.HasSuffix(out, "\nspawnah: vm.a: credential \"key\": "+key+" "+why) {
+		t.Errorf("one:\n%s", out)
 	}
 }
 
