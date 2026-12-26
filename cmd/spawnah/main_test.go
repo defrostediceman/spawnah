@@ -184,6 +184,49 @@ func TestPlanLifecycle(t *testing.T) {
 	}
 }
 
+// dateNetwork puts a network's unit back to what v0.21.0 wrote.
+func (f *fixture) dateNetwork(name string) {
+	f.t.Helper()
+	path := filepath.Join(f.env.unitDir, name)
+	content, err := os.ReadFile(path)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	old, _, _ := strings.Cut(strings.NewReplacer("StartLimitIntervalSec=600\nStartLimitBurst=6\n", "",
+		"RestartSec=1\nRestartSteps=5\nRestartMaxDelaySec=8\n", "").Replace(string(content)), "Sum=")
+	if err := os.WriteFile(path, []byte(old+"Sum="+host.Sum(old)+"\n"), 0o644); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// What the release before wrote is shown and written again once, by up alone,
+// and with nothing restarted; until then a refresh does what it did.
+func TestUpgradedNetworkUnit(t *testing.T) {
+	f := newFixture(t)
+	f.env.root = true
+	f.writeSpec(strings.Replace(spec, `networks = ["lan"]`, "networks = [\"lan\"]\nephemeral = true\nlabels = { role = \"ci\" }", 1))
+	const update = "   ~ network.lan  update: unit file (as this version of spawnah writes it, with no restart)\n\nPlan: 1 to update.\n"
+	for _, only := range [][]string{nil, {"-l", "role=ci"}} {
+		f.install()
+		f.dateNetwork("spawnah-lab-net-lan.service")
+		for range 2 {
+			if code, out, calls := f.do(append([]string{"plan", "-f", f.specPath}, only...)...); code != exitChanges || out != update || len(calls) != 0 {
+				t.Errorf("plan %q: code %d, %q\n%s", only, code, calls, out)
+			}
+			if code, out, calls := f.do(append([]string{"refresh", "-f", f.specPath}, only...)...); code != exitOK || len(calls) != 0 ||
+				!strings.Contains(out, "1 other change(s) are left for spawnah up") {
+				t.Errorf("refresh %q: code %d, %q\n%s", only, code, calls, out)
+			}
+		}
+		if code, out, calls := f.do(append([]string{"up", "-f", f.specPath}, only...)...); code != exitOK || !strings.Contains(out, update) || len(calls) != 0 {
+			t.Errorf("up %q: code %d, %q\n%s", only, code, calls, out)
+		}
+		if code, out := f.plan(); code != exitOK {
+			t.Errorf("plan after up %q: code %d\n%s", only, code, out)
+		}
+	}
+}
+
 func TestPlanShowsStopped(t *testing.T) {
 	f := newFixture(t)
 	f.install()

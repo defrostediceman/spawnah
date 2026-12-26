@@ -81,6 +81,7 @@ type failure struct {
 func (e env) startStopEach(ctx context.Context, cfg *config.Config, verb string, picked []host.Existing, manual map[string]bool, existing []host.Existing) []failure {
 	a := e.applier(cfg)
 	var failed []failure
+	down := map[string]error{}
 	for _, x := range picked {
 		var err error
 		switch {
@@ -94,7 +95,7 @@ func (e env) startStopEach(ctx context.Context, cfg *config.Config, verb string,
 				err = e.systemd.Enable(ctx, x.UnitName())
 			}
 		default:
-			err = e.startOne(ctx, cfg, x, verb, !manual[x.ID()], existing)
+			err = e.startOne(ctx, cfg, x, verb, !manual[x.ID()], existing, down)
 		}
 		if err != nil {
 			failed = append(failed, failure{x.ID(), err})
@@ -144,22 +145,40 @@ func (e env) stoppedUntilBoot(ctx context.Context, x host.Existing) bool {
 	return err == nil && string(at) == e.systemd.Detail(ctx, x.UnitName()).lastStart
 }
 
-func (e env) startOne(ctx context.Context, cfg *config.Config, x host.Existing, verb string, enable bool, existing []host.Existing) error {
+// startOne starts or restarts x. down holds the networks that have just failed
+// to start, by unit, and why: each takes its time over that, so none is tried
+// again for the next VM or container on it.
+func (e env) startOne(ctx context.Context, cfg *config.Config, x host.Existing, verb string, enable bool, existing []host.Existing, down map[string]error) error {
 	a := e.applier(cfg)
 	if what := a.Missing(x); what != "" {
 		return hint.New(fmt.Sprintf("%s: %s is not there", x.ID(), what), "make it again with: spawnah up")
 	}
-	if enable {
-		// down kept its networks from starting at boot too.
-		for _, unit := range requiredUnits(x.UnitPath) {
-			for _, n := range existing {
-				if n.Kind == resource.KindNetwork && n.UnitName() == unit && n.Disabled {
-					if err := e.systemd.Enable(ctx, unit); err != nil {
-						return fmt.Errorf("%s: %w", n.ID(), err)
-					}
-				}
+	networks := requiredUnits(x.UnitPath)
+	for _, unit := range networks {
+		for _, n := range existing {
+			if n.Kind != resource.KindNetwork || n.UnitName() != unit {
+				continue
+			}
+			var err error
+			// down kept its networks from starting at boot too.
+			if enable && n.Disabled {
+				err = e.systemd.Enable(ctx, unit)
+			}
+			if err == nil {
+				err = down[unit]
+			}
+			// systemd refuses to try one that has failed too often of late, and
+			// x with it, unless it is started for itself.
+			if err == nil && e.systemd.State(ctx, unit) == "failed" {
+				err = hint.Wrap(e.systemd.Start(ctx, unit), "see why with: journalctl -e -u %s", unit)
+				down[unit] = err
+			}
+			if err != nil {
+				return fmt.Errorf("%s: %w", n.ID(), err)
 			}
 		}
+	}
+	if enable {
 		if err := e.systemd.Enable(ctx, x.UnitName()); err != nil {
 			return fmt.Errorf("%s: %w", x.ID(), err)
 		}
@@ -180,6 +199,11 @@ func (e env) startOne(ctx context.Context, cfg *config.Config, x host.Existing, 
 		err = e.systemd.Restart(ctx, x.UnitName())
 	}
 	if err != nil {
+		for _, unit := range networks {
+			if e.systemd.State(ctx, unit) == "failed" {
+				down[unit] = hint.New("it failed to start", "see why with: journalctl -e -u %s", unit)
+			}
+		}
 		return hint.Wrap(fmt.Errorf("%s: %w", x.ID(), err), "see why with: journalctl -e -u %s", x.UnitName())
 	}
 	return nil

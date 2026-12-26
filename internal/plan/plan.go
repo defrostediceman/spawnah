@@ -16,6 +16,7 @@ import (
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/resource"
+	"github.com/defrostediceman/spawnah/internal/unit"
 )
 
 type Op int
@@ -54,6 +55,9 @@ type Action struct {
 	// ports have changed: its network takes them up, and nothing restarts. One
 	// that is not running is started besides.
 	PortsOnly bool
+	// UnitOnly marks the Update of a network of which only the unit is written
+	// otherwise by this version, in what systemd takes up without a restart.
+	UnitOnly bool
 }
 
 func (a Action) ID() string {
@@ -110,6 +114,9 @@ const Asked = "asked for with --replace"
 // old one, and only the key new.
 const rebuildAsked = `upgrade = "rebuild" (why the move replaces the disk, though the guest may already run the new image)`
 
+// rewritten is the change to a unit that Action.UnitOnly is about.
+const rewritten = "unit file (as this version of spawnah writes it, with no restart)"
+
 // DiffReplacing is Diff with the named VMs replaced regardless of changes.
 func DiffReplacing(desired []resource.Resource, existing []host.Existing, replace []string) []Action {
 	type key struct {
@@ -135,6 +142,10 @@ func DiffReplacing(desired []resource.Resource, existing []host.Existing, replac
 		}
 
 		kept := e != nil && keepsDisk(d, e)
+		dated := false
+		if e != nil {
+			_, dated = unit.Retext(e.Content, *d)
+		}
 		var a Action
 		switch {
 		case e == nil:
@@ -200,6 +211,11 @@ func DiffReplacing(desired []resource.Resource, existing []host.Existing, replac
 			continue
 		case !e.Active || e.Disabled:
 			a = Action{Op: Start, Desired: d, Existing: e}
+			if dated {
+				a.Changes = []string{rewritten}
+			}
+		case dated:
+			a = Action{Op: Update, Desired: d, Existing: e, Changes: []string{rewritten}, UnitOnly: true}
 		default:
 			continue
 		}
@@ -399,10 +415,17 @@ func describe(a Action) string {
 	if why == "" {
 		why = "rendered differently by this version of spawnah"
 	}
+	also := ""
+	if a.Op == Start && len(a.Changes) > 0 {
+		also = "; " + why
+	}
 	switch a.Op {
 	case Create:
 		return "create"
 	case Update:
+		if a.UnitOnly {
+			return "update: " + why
+		}
 		if a.PortsOnly {
 			if a.Enables() {
 				return "update: " + why + " (nothing is restarted; it was kept from starting at boot, and is enabled)"
@@ -437,9 +460,9 @@ func describe(a Action) string {
 		return "replace: " + why + " (disk rebuilt, DATA ON IT IS LOST)"
 	case Start:
 		if a.Existing != nil && a.Existing.Active {
-			return "enable (running, but kept from starting at boot)"
+			return "enable (running, but kept from starting at boot)" + also
 		}
-		return "start (stopped)"
+		return "start (stopped)" + also
 	case Refresh:
 		return "refresh: " + why + " (a new disk from its next start; nothing is stopped)"
 	default:

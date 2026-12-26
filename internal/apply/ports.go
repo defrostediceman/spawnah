@@ -234,12 +234,33 @@ func (a *Applier) publish(ctx context.Context, r resource.Resource) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
+	// Nothing systemd reads has changed, but it would say the file has.
+	return a.rewrite(ctx, path, string(was), now)
+}
+
+// retext writes a network's unit again if this version writes it otherwise.
+// systemd takes that up as it reloads: the network, and what is on it, runs on.
+func (a *Applier) retext(ctx context.Context, r resource.Resource) error {
+	path := unit.Path(r.Project, r.Kind, r.Name, a.Unit)
+	was, err := os.ReadFile(path) //nolint:gosec // the network's own unit
+	if err != nil {
+		return err
+	}
+	now, dated := unit.Retext(string(was), r)
+	if !dated {
+		return nil
+	}
+	return a.rewrite(ctx, path, string(was), now)
+}
+
+// rewrite puts now in place of a unit that goes on running, and was back if
+// systemd does not take it up, so that the next plan finds it still to do.
+func (a *Applier) rewrite(ctx context.Context, path, was, now string) error {
 	if err := writeFile(path, now, 0o644); err != nil {
 		return err
 	}
-	// Nothing systemd reads has changed, but it would say the file has.
 	if err := a.Systemd.DaemonReload(ctx); err != nil {
-		return errors.Join(err, writeFile(path, string(was), 0o644))
+		return errors.Join(err, writeFile(path, was, 0o644))
 	}
 	return nil
 }

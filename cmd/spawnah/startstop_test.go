@@ -128,6 +128,46 @@ func TestStartStop(t *testing.T) {
 	}
 }
 
+// A network that has just failed to start, which takes it some twenty seconds,
+// is not tried again for each of the others on it.
+func TestStartTriesAFailedNetworkOnce(t *testing.T) {
+	f := newFixture(t)
+	f.env.root = true
+	f.env.cacheDir = "/cache"
+	f.writeSpec("project = \"lab\"\n[network.lan]\nsubnet = \"10.50.0.0/24\"\n[network.dmz]\nsubnet = \"10.51.0.0/24\"\n" +
+		"[vm.a]\nimage = \"y\"\nnetworks = [\"lan\"]\n[vm.b]\nimage = \"y\"\nnetworks = [\"dmz\", \"lan\"]\n[vm.c]\nimage = \"y\"\nnetworks = [\"dmz\"]\n")
+	f.install()
+	for _, name := range []string{"a", "b", "c"} {
+		p := filepath.Join(f.env.dataRoot, resource.VMDir("lab", name), "disk.raw")
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const lan, a, c = "spawnah-lab-net-lan.service", "spawnah-lab-vm-a.service", "spawnah-lab-vm-c.service"
+	sd := f.env.systemd.(*fakeState)
+	sd.stopped = map[string]bool{a: true, "spawnah-lab-vm-b.service": true, c: true}
+	sd.failed = map[string]bool{lan: true}
+	rest := []string{"enable " + c, "start " + c}
+	for _, tc := range []struct {
+		failOn string
+		want   []string
+	}{
+		{"start " + lan, append([]string{"start " + lan}, rest...)},
+		// Or it fails as what a's own start brings up.
+		{"start " + a, append([]string{"start " + lan, "enable " + a, "start " + a}, rest...)},
+	} {
+		sd.failOn = tc.failOn
+		code, out, calls := f.do("start", "-f", f.specPath, "a", "b", "c")
+		if code != exitError || !slices.Equal(calls, tc.want) || !strings.Contains(out, "network.lan: ") ||
+			!strings.Contains(out, "journalctl -e -u "+lan) || !strings.Contains(out, "start failed for vm.a, vm.b\n") {
+			t.Errorf("%s fails: code %d, %q\n%s", tc.failOn, code, calls, out)
+		}
+	}
+}
+
 // Stopped until the next boot, a VM or container is left enabled, or not, as it
 // was, and nothing but a start that was asked for undoes it.
 func TestStopUntilBoot(t *testing.T) {

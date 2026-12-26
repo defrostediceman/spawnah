@@ -22,7 +22,8 @@ import (
 
 // netSchema and vmSchema are mixed into each Hash; bump one when the way that
 // kind is realised changes. They are apart because updating a network restarts
-// every VM on it.
+// every VM on it. What systemd alone reads of a network's unit needs no bump:
+// see unit.Retext.
 const (
 	netSchema = "2"
 	vmSchema  = "3"

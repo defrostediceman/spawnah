@@ -96,6 +96,12 @@ restarts what it runs. One that was kept from starting at boot with
 Units written by an older spawnah are not checked until they are next
 written.
 
+A new version of spawnah may write a network's unit in another way. The plan
+then shows an update of the network's `unit file`, once: `up` writes it again,
+and restarts neither the network nor what is on it. `refresh` leaves that to
+`up`, and what it does itself is not held up by it. The unit of a VM or
+container is written the new way when it is next written for another change.
+
 The spec is `spawnah.toml` in the current directory unless `-f` names
 another. Where neither is there, `exec`, `logs`, `start`, `stop`, `restart`,
 `inspect`, `cp`, `top`, and `ps` and `stats` with a name, look for the names

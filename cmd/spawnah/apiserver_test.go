@@ -466,6 +466,15 @@ func TestAPIApply(t *testing.T) {
 	if l := f.call(1000, "List", map[string]any{"namespace": "lab-a"}); param(l, "revision") != rev || param(l, "complete") != true {
 		t.Errorf("list: %v", l)
 	}
+	// A unit an older spawnah wrote is still of that spec, and what writes it
+	// again is planned.
+	f.dateNetwork("spawnah-lb0-net-left.service")
+	if l := f.call(1000, "List", map[string]any{"namespace": "lab-a"}); param(l, "revision") != rev || param(l, "complete") != true {
+		t.Errorf("list, of an older version's unit: %v", l)
+	}
+	if r := f.call(1000, "Apply", map[string]any{"namespace": "lab-a", "spec": nets, "expected_revision": rev}); param(r, "revision") != rev || len(param(r, "actions").([]any)) != 1 {
+		t.Errorf("an older version's unit: %v", r)
+	}
 	// The same again changes nothing; a retry with the old revision is a
 	// conflict.
 	if r := f.call(1000, "Apply", map[string]any{"namespace": "lab-a", "spec": nets, "expected_revision": rev}); param(r, "revision") != rev || len(param(r, "actions").([]any)) != 0 {

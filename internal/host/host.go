@@ -43,6 +43,8 @@ type Existing struct {
 	Disabled bool
 	// Edited is whether the file is no longer what spawnah wrote.
 	Edited bool
+	// Content is what is in the file, but for the line with its sum.
+	Content string
 }
 
 // Sum is what a unit records of its own content, without the line that
@@ -191,7 +193,8 @@ func readUnit(path string) (Existing, error) {
 	if err := sc.Err(); err != nil {
 		return Existing{}, fmt.Errorf("%s: %w", path, err)
 	}
-	e.Edited = sum != "" && sum != Sum(rest.String())
+	e.Content = rest.String()
+	e.Edited = sum != "" && sum != Sum(e.Content)
 	// The names are used to build paths that get removed, so they must be
 	// the ones the unit's own file name was made from.
 	named := e.Project != "" && e.Name != "" && filepath.Base(path) == resource.UnitName(e.Project, e.Kind, e.Name)

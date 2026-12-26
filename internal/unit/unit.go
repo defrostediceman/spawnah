@@ -64,26 +64,55 @@ func Render(r resource.Resource, o Options) File {
 // Respec returns a unit's content with the spec it records replaced, and
 // nothing else: for a change that is no part of how the unit runs.
 func Respec(content, spec string) (string, error) {
-	head, section, ok := strings.Cut(content, "\n["+host.Section+"]\n")
+	head, section, ok := strings.Cut(content, recordHead)
 	if !ok {
 		return "", fmt.Errorf("no [%s] section", host.Section)
 	}
-	var out []string
-	found := false
-	for line := range strings.Lines(section) {
-		switch {
-		case strings.HasPrefix(line, "Sum="):
-			continue
-		case strings.HasPrefix(line, "Spec="):
-			line, found = "Spec="+spec+"\n", true
-		}
-		out = append(out, line)
-	}
-	if !found {
+	line, ok := lineOf(section, "Spec=")
+	if !ok {
 		return "", fmt.Errorf("its [%s] section records no spec", host.Section)
 	}
-	content = head + "\n[" + host.Section + "]\n" + strings.Join(out, "")
-	return content + "Sum=" + host.Sum(content) + "\n", nil
+	return summed(head, strings.Replace(section, line, "Spec="+spec+"\n", 1)), nil
+}
+
+// Retext returns a network's unit as Render writes it now, but for the command
+// it runs and what it records, and whether that is any other: for a change to
+// what systemd alone reads, which it takes up from a unit that is running. The
+// command stays as what runs was started by it, from wherever spawnah was then.
+// Any other unit is returned as it is.
+func Retext(content string, r resource.Resource) (string, bool) {
+	head, section, ok := strings.Cut(content, recordHead)
+	was, runs := lineOf(head, "ExecStart=")
+	if r.Kind != resource.KindNetwork || r.Network == nil || !ok || !runs {
+		return content, false
+	}
+	now, _, _ := strings.Cut(networkService(r, Options{}), recordHead)
+	line, _ := lineOf(now, "ExecStart=")
+	if now = strings.Replace(now, line, was, 1); now == head {
+		return content, false
+	}
+	return summed(now, section), true
+}
+
+const recordHead = "\n[" + host.Section + "]\n"
+
+// lineOf returns the first line of s that begins with prefix.
+func lineOf(s, prefix string) (string, bool) {
+	for line := range strings.Lines(s) {
+		if strings.HasPrefix(line, prefix) {
+			return line, true
+		}
+	}
+	return "", false
+}
+
+// summed is a unit of the two, the record with its sum made again.
+func summed(head, record string) string {
+	if sum, ok := lineOf(record, "Sum="); ok {
+		record = strings.Replace(record, sum, "", 1)
+	}
+	content := head + recordHead + record
+	return content + "Sum=" + host.Sum(content) + "\n"
 }
 
 // Path is where a resource's unit lives.
@@ -109,16 +138,25 @@ func metadata(r resource.Resource) string {
 
 func networkService(r resource.Resource, o Options) string {
 	// A daemon that dies leaves its bridge for the restarted one to adopt.
-	// RestartMode=direct, else every VM that Requires= it restarts too.
+	// RestartMode=direct, else every VM that Requires= it restarts too. One that
+	// fails is tried again for some twenty seconds, as what it needs may be late
+	// at boot, and not for ever: the boot, and an up, wait for it. The limit's
+	// time has room for six tries that each hang. It counts the starts of
+	// one that ran and was killed too, which can so be left down.
 	return fmt.Sprintf(`[Unit]
 Description=network %s/%s
 After=network.target firewalld.service
+StartLimitIntervalSec=600
+StartLimitBurst=6
 
 [Service]
 Type=notify
 ExecStart=%s
 Restart=on-failure
 RestartMode=direct
+RestartSec=1
+RestartSteps=5
+RestartMaxDelaySec=8
 
 [Install]
 WantedBy=multi-user.target

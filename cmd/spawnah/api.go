@@ -649,7 +649,8 @@ func (s *apiServer) resources(ctx context.Context, ns string) (out []apiResource
 	}
 	made := rec.madeFrom()
 	cfg := recorded(rec, project)
-	complete = len(plan.DiffReplacing(resource.FromConfig(cfg), existing, nil)) == 0
+	// A unit an older spawnah wrote is still of the spec last applied.
+	complete = !slices.ContainsFunc(plan.DiffReplacing(resource.FromConfig(cfg), existing, nil), func(a plan.Action) bool { return !a.UnitOnly })
 	rows := s.e.statusRows(ctx, cfg)
 	out = []apiResource{}
 	for _, x := range existing {

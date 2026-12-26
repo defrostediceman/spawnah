@@ -184,6 +184,11 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 			}
 		}
 	}
+	if act.Kind() == resource.KindNetwork && (act.UnitOnly || act.Op == plan.Start) {
+		if err := a.retext(ctx, *act.Desired); err != nil || act.UnitOnly {
+			return err
+		}
+	}
 	if act.PortsOnly {
 		if err := a.publish(ctx, *act.Desired); err != nil {
 			return err

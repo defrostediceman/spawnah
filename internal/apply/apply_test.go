@@ -1016,6 +1016,55 @@ func TestDeleteAndClean(t *testing.T) {
 	}
 }
 
+// A network's unit that an older version wrote is written again, and nothing
+// is started, stopped or restarted for it: not the network, nor what is on it.
+func TestDatedUnitIsWrittenAgain(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	path := filepath.Join(f.unitDir, "spawnah-lab-net-lan.service")
+	web := read(t, filepath.Join(f.unitDir, "spawnah-lab-vm-web.service"))
+	now := read(t, path)
+	old := strings.Replace(now, "RestartSec=1\n", "", 1)
+	old, _, _ = strings.Cut(old, "Sum=")
+	old += "Sum=" + host.Sum(old) + "\n"
+	c, err := config.Parse(spec, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply := func(change func(*host.Existing)) error {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(old), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		existing := f.existing()
+		if change != nil {
+			change(&existing[0])
+		}
+		f.sd.calls = nil
+		return f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), existing))
+	}
+	if err := apply(nil); err != nil || !slices.Equal(f.sd.calls, []string{"reload"}) {
+		t.Errorf("%v, systemd calls: %q", err, f.sd.calls)
+	}
+	if read(t, path) != now || read(t, filepath.Join(f.unitDir, "spawnah-lab-vm-web.service")) != web {
+		t.Error("the units are not as this version writes them")
+	}
+	if left := plan.Diff(resource.FromConfig(c), f.existing()); len(left) != 0 {
+		t.Errorf("a second plan has %d actions", len(left))
+	}
+
+	err = apply(func(e *host.Existing) { e.Active = false })
+	if want := []string{"reload", "enable spawnah-lab-net-lan.service", "start spawnah-lab-net-lan.service"}; err != nil || !slices.Equal(f.sd.calls, want) || read(t, path) != now {
+		t.Errorf("a stopped one: %v, systemd calls: %q", err, f.sd.calls)
+	}
+
+	// One systemd does not take up is as it was, for the next plan to find.
+	f.sd.failOn = "reload"
+	if err := apply(nil); err == nil || read(t, path) != old || !slices.Equal(f.sd.calls, []string{"reload"}) {
+		t.Errorf("a failed reload: %v, systemd calls: %q", err, f.sd.calls)
+	}
+}
+
 func TestStartAndDown(t *testing.T) {
 	f := newFixture(t)
 	f.converge(spec)
