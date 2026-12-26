@@ -41,7 +41,7 @@ import (
 
 const (
 	apiInterface = "io.spawnah.Project"
-	apiVersion   = 1
+	apiVersion   = 2
 	apiSocket    = "/run/spawnah/" + apiInterface
 	apiUnit      = "spawnah-api"
 	// apiRecordFile, beside a project's data, says which client's namespace
@@ -447,7 +447,7 @@ func (s *apiServer) planned(ctx context.Context, p specParams) (project string, 
 	for _, a := range actions {
 		afresh[a.ID()] = a.Op == plan.Create || a.Op == plan.Replace
 	}
-	if err = s.ceilings(ctx, project, desired, afresh); err != nil {
+	if err = s.ceilings(ctx, project, desired, existing, afresh); err != nil {
 		return
 	}
 	if check := s.e.vmspawnCheck(ctx, actions); check != nil {
@@ -463,12 +463,20 @@ func (s *apiServer) planned(ctx context.Context, p specParams) (project string, 
 	return
 }
 
-// apiUsage is what a client's VMs and networks take. Sums stop at the
-// largest number rather than wrap, so no spec can come out under a ceiling.
-type apiUsage struct {
-	vms, cpus, networks, memory, disk uint64
-}
+const (
+	useVMs = iota
+	useCPUs
+	useMemory
+	useDisk
+	useNetworks
+	useData // counted with useDisk, but a replace that fails leaves it grown
+)
 
+// apiUsage is what a client's VMs and networks take of each.
+type apiUsage [useData + 1]uint64
+
+// plus stops at the largest number rather than wrap, so no spec can come out
+// under a ceiling.
 func plus(a, b uint64) uint64 {
 	if sum, carry := bits.Add64(a, b, 0); carry == 0 {
 		return sum
@@ -476,23 +484,30 @@ func plus(a, b uint64) uint64 {
 	return math.MaxUint64
 }
 
-func (u *apiUsage) add(r resource.Resource) {
+func usageOf(r resource.Resource) (u apiUsage) {
 	switch {
 	case r.Kind == resource.KindNetwork:
-		u.networks = plus(u.networks, 1)
+		u[useNetworks] = 1
 	case r.Kind == resource.KindVM && r.VM != nil:
-		u.vms = plus(u.vms, 1)
-		u.cpus = plus(u.cpus, uint64(max(r.VM.CPUs, 0)))
-		u.memory = plus(u.memory, r.VM.Memory)
-		u.disk = plus(u.disk, plus(r.VM.Disk, r.VM.Data))
+		u = apiUsage{useVMs: 1, useCPUs: uint64(max(r.VM.CPUs, 0)), useMemory: r.VM.Memory, useDisk: r.VM.Disk, useData: r.VM.Data}
 	}
+	return u
+}
+
+func ceilingExceeded(name string, limit, requested uint64, hintText string) *varlink.Error {
+	// Varlink's int is 64 bits, signed.
+	return apiError("CeilingExceeded", map[string]any{"resource": name,
+		"limit": min(limit, math.MaxInt64), "requested": min(requested, math.MaxInt64), "hint": hintText})
 }
 
 // ceilings refuses a spec that, with the client's other namespaces as they
-// are, would take more than the policy allows. afresh are the IDs of the VMs
-// that are given a new disk.
-func (s *apiServer) ceilings(ctx context.Context, project string, desired []resource.Resource, afresh map[string]bool) error {
-	var u apiUsage
+// are, would take more than the policy allows. existing is the project as it
+// is, and afresh are the IDs of the VMs that are given a new disk.
+//
+// A VM whose replace or update fails is put back as it was, and the rest are
+// still made: while something takes more of a resource, a VM that exists counts
+// as the larger of what it has of it and what is asked.
+func (s *apiServer) ceilings(ctx context.Context, project string, desired []resource.Resource, existing []host.Existing, afresh map[string]bool) error {
 	// A VM's disk is as large as its import, if that is larger, or as its file:
 	// an Apply that failed may have grown it for a unit that was taken back.
 	var serr error
@@ -522,8 +537,20 @@ func (s *apiServer) ceilings(ctx context.Context, project string, desired []reso
 		r.VM = &v
 		return r
 	}
+	has := map[string]apiUsage{}
+	for _, x := range existing {
+		has[x.ID()] = usageOf(counted(project, asMade(x), false))
+	}
+	// If every change is done, and if those that give room up fail.
+	var asked, putBack apiUsage
+	var grows [useData + 1]bool
 	for _, r := range desired {
-		u.add(counted(project, r, afresh[r.ID()]))
+		had := has[r.ID()]
+		for i, n := range usageOf(counted(project, r, afresh[r.ID()])) {
+			asked[i] = plus(asked[i], n)
+			grows[i] = grows[i] || n > had[i]
+			putBack[i] = plus(putBack[i], max(n, had[i]))
+		}
 	}
 	_, records, err := s.apiProjects()
 	if err != nil {
@@ -538,27 +565,33 @@ func (s *apiServer) ceilings(ctx context.Context, project string, desired []reso
 			return err
 		}
 		for _, x := range existing {
-			u.add(counted(other, asMade(x), false))
+			for i, n := range usageOf(counted(other, asMade(x), false)) {
+				asked[i], putBack[i] = plus(asked[i], n), plus(putBack[i], n)
+			}
 		}
 	}
 	if serr != nil {
 		return serr
 	}
+	asked[useDisk], putBack[useDisk] = plus(asked[useDisk], asked[useData]), plus(putBack[useDisk], putBack[useData])
+	grows[useDisk] = grows[useDisk] || grows[useData]
 	c := s.pol.Ceilings
-	for _, check := range []struct {
-		name             string
-		limit, requested uint64
+	for i, check := range []struct {
+		name  string
+		limit uint64
 	}{
-		{"vms", uint64(max(c.VMs, 0)), u.vms},
-		{"cpus", uint64(max(c.CPUs, 0)), u.cpus},
-		{"memory", uint64(c.Memory), u.memory},
-		{"disk", uint64(c.Disk), u.disk},
-		{"networks", uint64(max(c.Networks, 0)), u.networks},
+		useVMs:      {"vms", uint64(max(c.VMs, 0))},
+		useCPUs:     {"cpus", uint64(max(c.CPUs, 0))},
+		useMemory:   {"memory", uint64(c.Memory)},
+		useDisk:     {"disk", uint64(c.Disk)},
+		useNetworks: {"networks", uint64(max(c.Networks, 0))},
 	} {
-		if check.requested > check.limit {
-			// Varlink's int is 64 bits, signed.
-			return apiError("CeilingExceeded", map[string]any{"resource": check.name,
-				"limit": min(check.limit, math.MaxInt64), "requested": min(check.requested, math.MaxInt64)})
+		if asked[i] > check.limit {
+			return ceilingExceeded(check.name, check.limit, asked[i], "")
+		}
+		if grows[i] && putBack[i] > check.limit {
+			return ceilingExceeded(check.name, check.limit, putBack[i],
+				"a VM being changed counts as what it has now, which it gets back if the change fails: apply that change first, and what takes its room in a second Apply")
 		}
 	}
 	return nil

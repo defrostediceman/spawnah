@@ -57,6 +57,14 @@ networks = 32
 - `disk` counts a VM's disk and data disk as large as their files are, where
   that is more than its spec says: an `Apply` that failed may have grown one,
   and a data disk taken out of the spec is there for as long as the VM.
+- A VM whose replace fails gets its old disk, memory and processors back, and
+  one whose update fails its old memory and processors, while the rest of the
+  `Apply` goes on. So while another VM is made, or takes more memory,
+  processors or disk, each VM there is counts as the larger of what it has of
+  that now and what the spec asks for. To give one VM's room to another within
+  a ceiling takes two `Apply`s: the change to the first, then the other. The
+  `hint` of `CeilingExceeded` says when that is why. A change that only gives
+  room up counts as the spec says.
 - A policy narrowed holds what is made from then on. What a namespace has
   already is still listed, started and stopped; `Plan`, `Apply` and `Reset`
   hold its VMs to the policy as it is.

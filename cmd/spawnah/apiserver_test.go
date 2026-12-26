@@ -906,9 +906,12 @@ func TestAPICeilingsCountTheFiles(t *testing.T) {
 	if r := apply(vms(small, small), false); errorOf(r) != "" || param(r, "complete") != true {
 		t.Errorf("as it was: %v", r)
 	}
-	if r := f.call(1000, "Plan", map[string]any{"namespace": "lab-a", "spec": vms(`"disk": "8G"`, `"disk": "90G"`)}); errorOf(r) != "" {
+	if r := f.call(1000, "Plan", map[string]any{"namespace": "lab-a", "spec": vms(`"disk": "8G"`, small)}); errorOf(r) != "" {
 		t.Errorf("replaced by a smaller one: %v", r)
 	}
+	// Not while something else grows: the old disk may be put back.
+	exceeds("the other VM grown as it is replaced", f.call(1000, "Plan", map[string]any{"namespace": "lab-a", "spec": vms(`"disk": "8G"`, `"disk": "85G"`)}), 175)
+	exceeds("its data disk made as it is replaced", f.call(1000, "Plan", map[string]any{"namespace": "lab-a", "spec": vms(`"disk": "8G", "data": "70G"`, small)}), 170)
 	exceeds("another namespace", f.call(1000, "Plan", map[string]any{"namespace": "lab-b", "spec": json.RawMessage(`{"vm": {"a": {"image": "quay.io/a/b:1"}}}`)}), 110)
 
 	// A data disk counts as its file is, though the spec no longer has it and
@@ -917,6 +920,150 @@ func TestAPICeilingsCountTheFiles(t *testing.T) {
 	size(resource.DataPath("lb0", "r1"), 85)
 	exceeds("a data disk that was dropped", apply(vms(small, small), false), 105)
 	exceeds("a data disk of a VM replaced", apply(vms(`"disk": "8G"`, small), true), 103)
+}
+
+// A client can have a replace fail at will, by naming an image that is not
+// there, and the VM is then as it was: its room is not given to another VM in
+// the same Apply, only in the next.
+func TestAPICeilingsCountAFailedReplace(t *testing.T) {
+	const nope = "quay.io/a/nope:1"
+	vm := func(image, cpus, memory, disk string) string {
+		return fmt.Sprintf(`{"image": %q, "cpus": %s, "memory": %q, "disk": %q}`, image, cpus, memory, disk)
+	}
+	for _, c := range []struct {
+		resource  string
+		big       string
+		requested float64
+	}{
+		{"disk", vm("quay.io/a/b:1", "1", "1G", "90G"), 180 << 30},
+		{"memory", vm("quay.io/a/b:1", "1", "6G", "4G"), 12 << 30},
+		{"cpus", vm("quay.io/a/b:1", "6", "1G", "4G"), 12},
+	} {
+		t.Run(c.resource, func(t *testing.T) {
+			f := apiFixture(t)
+			f.env.root = true
+			f.env.cacheDir = filepath.Join(f.dir, "images")
+			f.env.run = func(_ context.Context, name string, _ ...string) ([]byte, error) {
+				return nil, fmt.Errorf("%s: no such image", name)
+			}
+			disk := filepath.Join(f.env.dataRoot, resource.VMDir("lb0", "r1"), "disk.raw")
+			made := func(r1 string, gib int64) {
+				t.Helper()
+				f.applied("lb0", "lab-a", `{"vm": {"r1": `+r1+`}}`)
+				if err := errors.Join(os.MkdirAll(filepath.Dir(disk), 0o755), os.WriteFile(disk, nil, 0o600), os.Truncate(disk, gib<<30)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			size := int64(4)
+			if c.resource == "disk" {
+				size = 90
+			}
+			made(c.big, size)
+			call := func(method, spec string) map[string]any {
+				t.Helper()
+				p := map[string]any{"namespace": "lab-a", "spec": json.RawMessage(spec)}
+				if method == "Apply" {
+					p["expected_revision"] = param(f.call(1000, "List", map[string]any{"namespace": "lab-a"}), "revision")
+					p["allow_data_loss"] = true
+				}
+				return f.call(1000, method, p)
+			}
+			small := vm(nope, "1", "1G", "4G")
+			swap := `{"vm": {"r1": ` + small + `, "r2": ` + c.big + `}}`
+			refused := func(what string) {
+				t.Helper()
+				r := call("Apply", swap)
+				says, _ := param(r, "hint").(string)
+				if errorOf(r) != "CeilingExceeded" || param(r, "resource") != c.resource || param(r, "requested") != c.requested ||
+					!strings.Contains(says, "in a second Apply") {
+					t.Errorf("%s: %v", what, r)
+				}
+				if units, _ := filepath.Glob(filepath.Join(f.env.unitDir, "*-vm-*")); len(units) != 1 {
+					t.Errorf("%s: units %q", what, units)
+				}
+			}
+
+			refused("replaced as another is made")
+			// Alone it may be tried, and fails.
+			if r := call("Apply", `{"vm": {"r1": `+small+`}}`); errorOf(r) != "" || param(r, "complete") != false {
+				t.Fatalf("replaced alone: %v", r)
+			}
+			if info, err := os.Stat(disk); err != nil || info.Size() != size<<30 {
+				t.Errorf("its old disk: %v, %v", info, err)
+			}
+			refused("after a replace that failed")
+			// Once it is done, there is room.
+			made(small, 4)
+			if r := call("Plan", swap); errorOf(r) != "" {
+				t.Errorf("after the replace: %v", r)
+			}
+			// What the spec asks for by itself has no second step.
+			r := call("Plan", `{"vm": {"r1": `+c.big+`, "r2": `+c.big+`}}`)
+			if errorOf(r) != "CeilingExceeded" || param(r, "requested") != c.requested || param(r, "hint") != "" {
+				t.Errorf("two large ones: %v", r)
+			}
+		})
+	}
+}
+
+// An update whose start fails is put back too, with the memory and processors
+// the VM had.
+func TestAPICeilingsCountAFailedUpdate(t *testing.T) {
+	vm := func(cpus, gib int) string {
+		return fmt.Sprintf(`{"image": "quay.io/a/b:1", "cpus": %d, "memory": "%dG", "disk": "4G"}`, cpus, gib)
+	}
+	for _, c := range []struct {
+		resource         string
+		big, less, small string
+		requested        float64
+	}{
+		{"memory", vm(1, 5), vm(1, 2), vm(1, 1), 10 << 30},
+		{"cpus", vm(5, 1), vm(2, 1), vm(1, 1), 10},
+	} {
+		t.Run(c.resource, func(t *testing.T) {
+			f := apiFixture(t)
+			f.env.root = true
+			vms := func(r1, r2 string) string { return `{"vm": {"r1": ` + r1 + `, "r2": ` + r2 + `}}` }
+			f.applied("lb0", "lab-a", vms(c.big, c.small))
+			for _, name := range []string{"r1", "r2"} {
+				disk := filepath.Join(f.env.dataRoot, resource.VMDir("lb0", name), "disk.raw")
+				if err := errors.Join(os.MkdirAll(filepath.Dir(disk), 0o755), os.WriteFile(disk, nil, 0o600), os.Truncate(disk, 4<<30)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sd := f.env.systemd.(*fakeState)
+			apply := func(spec string) map[string]any {
+				t.Helper()
+				sd.calls = nil
+				return f.call(1000, "Apply", map[string]any{"namespace": "lab-a", "spec": json.RawMessage(spec), "allow_data_loss": false,
+					"expected_revision": param(f.call(1000, "List", map[string]any{"namespace": "lab-a"}), "revision")})
+			}
+			refused := func(what string) {
+				t.Helper()
+				r := apply(vms(c.small, c.big))
+				says, _ := param(r, "hint").(string)
+				if errorOf(r) != "CeilingExceeded" || param(r, "resource") != c.resource || param(r, "requested") != c.requested ||
+					!strings.Contains(says, "being changed") || !strings.Contains(says, "in a second Apply") || len(sd.calls) != 0 {
+					t.Errorf("%s: %v %v", what, r, sd.calls)
+				}
+			}
+			refused("one smaller as another grows")
+			// Alone it may be tried, and fails.
+			sd.failOn = "restart spawnah-lb0-vm-r1.service"
+			if r := apply(vms(c.small, c.small)); errorOf(r) != "" || param(r, "complete") != false {
+				t.Fatalf("smaller alone: %v", r)
+			}
+			refused("after an update that failed")
+			// The two at once are taken where they fit whatever fails.
+			sd.failOn = ""
+			if r := apply(vms(c.small, c.less)); errorOf(r) != "" || param(r, "complete") != true {
+				t.Errorf("room for both: %v", r)
+			}
+			if r := apply(vms(c.small, c.big)); errorOf(r) != "" || param(r, "complete") != true {
+				t.Errorf("after the update: %v", r)
+			}
+		})
+	}
 }
 
 // A namespace made under a policy since narrowed is still read and worked as

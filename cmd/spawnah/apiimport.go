@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -105,7 +104,7 @@ func (s *apiServer) importDisk(ctx context.Context, c *varlink.Call) (any, error
 	}
 	defer in.Close()
 	if limit := uint64(s.pol.Ceilings.Disk); uint64(info.Size()) > limit { //nolint:gosec // a size is not negative
-		return nil, apiError("CeilingExceeded", map[string]any{"resource": "disk", "limit": limit, "requested": info.Size()})
+		return nil, ceilingExceeded("disk", limit, uint64(info.Size()), "") //nolint:gosec // as above
 	}
 	unlock, err := image.Lock(s.e.cacheDir, false)
 	if err != nil {
@@ -123,7 +122,7 @@ func (s *apiServer) importDisk(ctx context.Context, c *varlink.Call) (any, error
 			return err
 		}
 		if limit := uint64(s.pol.Ceilings.Disk); virtual > limit {
-			return apiError("CeilingExceeded", map[string]any{"resource": "disk", "limit": min(limit, math.MaxInt64), "requested": min(virtual, math.MaxInt64)})
+			return ceilingExceeded("disk", limit, virtual, "")
 		}
 		return nil
 	})
@@ -140,7 +139,7 @@ func (s *apiServer) importDisk(ctx context.Context, c *varlink.Call) (any, error
 		return nil, err
 	}
 	if limit := uint64(s.pol.Ceilings.Disk); virtual > limit {
-		return nil, apiError("CeilingExceeded", map[string]any{"resource": "disk", "limit": min(limit, math.MaxInt64), "requested": min(virtual, math.MaxInt64)})
+		return nil, ceilingExceeded("disk", limit, virtual, "")
 	}
 	mark := s.importMark(got.Digest)
 	if err := os.MkdirAll(filepath.Dir(mark), 0o700); err != nil {
