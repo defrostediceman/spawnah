@@ -58,7 +58,7 @@ func (s *fakeState) Detail(ctx context.Context, unit string) unitDetail {
 	if shown, ok := s.detail[unit]; ok {
 		return parseDetail(shown)
 	}
-	return unitDetail{active: s.State(ctx, unit), result: "success", started: true}
+	return unitDetail{active: s.State(ctx, unit), result: "success", lastStart: "1"}
 }
 
 func (s *fakeState) Disabled(_ context.Context, unit string) bool { return s.disabled[unit] }

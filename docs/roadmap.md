@@ -96,6 +96,7 @@ Found lacking when a host has to be looked after with no spec at hand.
 | Commands that take names, without a spec | Built. `logs`, `start`, `stop`, `restart`, `inspect`, `stats`, `cp`, `ps` and `top` find an installed VM or container by the name `ps` shows, as `exec` does. `start` and `restart` read `autostart` from the unit. The commands that act on a whole project still need its spec |
 | The host-wide `status` says what is wrong as the one of a spec does | Built. A VM in trouble and a credential command that failed show in both, and without root both say what they could not read |
 | An answer for monitoring | Built. `status --check` prints only what is wrong and exits 2 if anything is, for a timer. It reads systemd and the VMs' notes of trouble, and keeps nothing of its own |
+| A guest stopped only until the host next boots | Built. `stop --until-boot` leaves the unit enabled. Until then a file under `/run` says that it was meant, which systemd cannot, so that `refresh` leaves it stopped and `status --check` does not call it wrong. It holds when the unit was last started, so any start makes it void, and it goes with the boot |
 
 ### Moving the rest of a libvirt host
 

@@ -20,7 +20,7 @@ _spawnah() {
     down) flags="-f -v -l -e" values="-f -l -e" fileflags="-f" ;;
     destroy) flags="-f -v -l -e -y" values="-f -l -e" fileflags="-f" ;;
     start) flags="-f -v" values="-f" fileflags="-f" ;;
-    stop) flags="-f -v" values="-f" fileflags="-f" ;;
+    stop) flags="-f -v --until-boot" values="-f" fileflags="-f" ;;
     restart) flags="-f -v" values="-f" fileflags="-f" ;;
     status) flags="-f -v -l -e --json --check" values="-f -l -e" fileflags="-f" ;;
     ps) flags="-f -v -l -e --json" values="-f -l -e" fileflags="-f" ;;

@@ -50,7 +50,8 @@ var cliCommands = []cliCommand{
 	{name: "down", about: "stop everything, keeping disks", flags: specFlags(flagLabel, flagEnv)},
 	{name: "destroy", about: "remove everything, disks included", flags: specFlags(flagLabel, flagEnv, flagYes)},
 	{name: "start", about: "start the VMs and containers named", flags: specFlags()},
-	{name: "stop", about: "stop the VMs and containers named", flags: specFlags()},
+	{name: "stop", about: "stop the VMs and containers named", flags: specFlags(
+		cliFlag{"--until-boot", "", "leave them to start at the host's next boot"})},
 	{name: "restart", about: "restart the VMs and containers named", flags: specFlags()},
 	{name: "status", about: "installed resources, their state and addresses; -f scopes to a spec", flags: specFlags(flagLabel, flagEnv, flagJSON,
 		cliFlag{"--check", "", "print only what is wrong, and exit 2 if anything is"})},

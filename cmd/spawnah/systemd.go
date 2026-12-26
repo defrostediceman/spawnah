@@ -107,8 +107,9 @@ type unitDetail struct {
 	restarts int64
 	// queued is whether systemd has yet to act on it, as at boot.
 	queued bool
-	// started is whether it has been since the host booted.
-	started bool
+	// lastStart is when it was last started, as systemd counts, and "0" if it
+	// has not been since the host booted.
+	lastStart string
 	// endedItself is whether its program ended before systemd set about
 	// stopping it, and not after.
 	endedItself bool
@@ -143,7 +144,7 @@ func parseDetail(shown string) unitDetail {
 		active: props["ActiveState"], sub: props["SubState"], result: props["Result"],
 		restarts:    number(props["NRestarts"]),
 		queued:      number(props["Job"]) > 0,
-		started:     number(props["InactiveExitTimestampMonotonic"]) > 0,
+		lastStart:   props["InactiveExitTimestampMonotonic"],
 		endedItself: ended > 0 && ended <= stopped,
 	}
 }

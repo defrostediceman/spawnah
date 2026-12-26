@@ -59,6 +59,7 @@ complete -c spawnah -n '__fish_seen_subcommand_from start' -s f -r -F -d 'spec f
 complete -c spawnah -n '__fish_seen_subcommand_from start' -s v -d 'show the output of a command that failed'
 complete -c spawnah -n '__fish_seen_subcommand_from stop' -s f -r -F -d 'spec file'
 complete -c spawnah -n '__fish_seen_subcommand_from stop' -s v -d 'show the output of a command that failed'
+complete -c spawnah -n '__fish_seen_subcommand_from stop' -l until-boot -d 'leave them to start at the host'\''s next boot'
 complete -c spawnah -n '__fish_seen_subcommand_from restart' -s f -r -F -d 'spec file'
 complete -c spawnah -n '__fish_seen_subcommand_from restart' -s v -d 'show the output of a command that failed'
 complete -c spawnah -n '__fish_seen_subcommand_from status' -s f -r -F -d 'spec file'
