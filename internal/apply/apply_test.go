@@ -1138,7 +1138,7 @@ func TestReplaceForMovedImageMustPull(t *testing.T) {
 	if f.mustPull {
 		t.Error("a create with nothing looked up insisted on the registry")
 	}
-	c, err := config.Parse(spec, t.TempDir())
+	c, err := config.Parse(strings.Replace(spec, `memory = "4G"`, "memory = \"4G\"\nupgrade = \"rebuild\"", 1), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1208,6 +1208,38 @@ func TestUnitRecordsBaseDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 	want("start that rebuilt the disk", "other")
+}
+
+// A VM left to upgrade itself keeps its disk through another change made once
+// its image has moved, and the record of what that disk was built from.
+func TestUpdateKeepsTheDigestOfAMovedImage(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	c, err := config.Parse(strings.Replace(spec, `memory = "4G"`, "memory = \"8G\"\ndisk = \"20G\"", 1), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	desired, existing := resource.FromConfig(c), f.existing()
+	for i := range desired {
+		if desired[i].Kind == resource.KindVM {
+			desired[i].ImageDigest = "sha256:new"
+		}
+	}
+	for i := range existing {
+		if existing[i].Kind == resource.KindVM {
+			existing[i].ImageDigest = "sha256:old"
+		}
+	}
+	actions := plan.Diff(desired, existing)
+	if len(actions) != 1 || actions[0].Op != plan.Update {
+		t.Fatalf("actions = %+v", actions)
+	}
+	if err := f.a.Apply(context.Background(), actions); err != nil {
+		t.Fatal(err)
+	}
+	if u := read(t, filepath.Join(f.unitDir, "spawnah-lab-vm-web.service")); !strings.Contains(u, "\nImageDigest=sha256:old\n") || f.builds != 1 {
+		t.Errorf("%d builds, unit:\n%s", f.builds, u)
+	}
 }
 
 // An update that finds the disk gone builds it from the image as it is now,

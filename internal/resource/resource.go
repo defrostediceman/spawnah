@@ -164,6 +164,9 @@ type VM struct {
 	Install *Install `json:"install,omitempty"`
 	// Data is the size of the VM's data disk; zero for none.
 	Data uint64 `json:"data,omitempty"`
+	// GuestUpgrades leaves a moved image to the guest. Only a plan reads it:
+	// it is in neither the hash nor the unit, so changing it changes no VM.
+	GuestUpgrades bool `json:"-"`
 	// Credentials maps a credential's name to the host file it is loaded
 	// from at each start.
 	Credentials map[string]string `json:"credentials,omitempty"`
@@ -392,6 +395,7 @@ func FromConfig(c *config.Config) []Resource {
 			RebootOnPanic:      v.Inject.RebootOnPanic,
 			LogConsole:         v.LogConsole,
 			Ephemeral:          v.Ephemeral,
+			GuestUpgrades:      v.GuestUpgrades(),
 			HealthyStatus:      v.HealthyStatus,
 			MaxUptime:          uint64(time.Duration(v.MaxUptime) / time.Second), //nolint:gosec // config refuses a negative one
 			Data:               uint64(v.Data),

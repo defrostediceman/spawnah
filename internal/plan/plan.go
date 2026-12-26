@@ -90,6 +90,10 @@ func Diff(desired []resource.Resource, existing []host.Existing) []Action {
 // Asked is the reason a plan gives for replacing a VM that was named to be.
 const Asked = "asked for with --replace"
 
+// rebuildAsked says why a moved image costs a VM its disk: the move may be an
+// old one, and only the key new.
+const rebuildAsked = `upgrade = "rebuild" (why the move replaces the disk, though the guest may already run the new image)`
+
 // DiffReplacing is Diff with the named VMs replaced regardless of changes.
 func DiffReplacing(desired []resource.Resource, existing []host.Existing, replace []string) []Action {
 	type key struct {
@@ -121,6 +125,10 @@ func DiffReplacing(desired []resource.Resource, existing []host.Existing, replac
 			a = Action{Op: Create, Desired: d}
 		case d.Kind == resource.KindVM && slices.Contains(replace, d.Name):
 			a = Action{Op: Replace, Desired: d, Existing: e, Changes: append([]string{Asked}, changes(d.SpecJSON(), e.Spec)...)}
+			if hasMoved(d, e) {
+				a.ImageFrom, a.ImageTo = e.ImageDigest, d.ImageDigest
+				a.Changes = slices.Insert(a.Changes, 1, moved(d.VM.Image, e.ImageDigest, d.ImageDigest))
+			}
 		case d.Kind == resource.KindVM && e.DiskHash != d.DiskHash && !kept:
 			a = Action{Op: Replace, Desired: d, Existing: e, Changes: changes(d.SpecJSON(), e.Spec)}
 		case d.Kind == resource.KindContainer && d.ImageDigest != "" && d.ImageDigest != e.ImageDigest:
@@ -135,7 +143,7 @@ func DiffReplacing(desired []resource.Resource, existing []host.Existing, replac
 			if e.ImageDigest != "" {
 				a.ImageFrom, a.ImageTo = e.ImageDigest, d.ImageDigest
 			}
-		case d.ImageDigest != "" && e.ImageDigest != "" && d.ImageDigest != e.ImageDigest:
+		case hasMoved(d, e) && !d.VM.GuestUpgrades:
 			a = Action{Op: Replace, Desired: d, Existing: e, ImageFrom: e.ImageDigest, ImageTo: d.ImageDigest,
 				Changes: append([]string{moved(d.VM.Image, e.ImageDigest, d.ImageDigest)}, changes(d.SpecJSON(), e.Spec)...)}
 			if d.VM.Ephemeral && e.Hash == d.Hash {
@@ -144,6 +152,8 @@ func DiffReplacing(desired []resource.Resource, existing []host.Existing, replac
 				if e.Edited {
 					a.Changes = append(a.Changes, "unit file (changed by hand; as spawnah wrote it again from the VM's next start)")
 				}
+			} else if !d.VM.Ephemeral {
+				a.Changes = slices.Insert(a.Changes, 1, rebuildAsked)
 			}
 		case d.Kind == resource.KindVM && d.VM != nil && d.VM.Ephemeral && d.ImageDigest != "" && e.ImageDigest == "" && e.Hash == d.Hash && e.Active && !e.Edited:
 			// A disk built while the image could not be looked up has
@@ -260,8 +270,42 @@ func (a *Action) sayKept() {
 	}
 }
 
+// Moved is a VM's image that has moved since its disk was built, which is
+// left to the guest: by itself it is no action.
+type Moved struct {
+	Name, Image, From, To string
+}
+
+// LeftToGuests are the VMs that exist, are not replaced by the actions and are
+// left to upgrade themselves to where their image has moved.
+func LeftToGuests(desired []resource.Resource, existing []host.Existing, actions []Action) []Moved {
+	var out []Moved
+	for i := range desired {
+		d := &desired[i]
+		if d.Kind != resource.KindVM || d.VM == nil || !d.VM.GuestUpgrades ||
+			slices.ContainsFunc(actions, func(a Action) bool { return a.Op == Replace && a.ID() == d.ID() }) {
+			continue
+		}
+		for j := range existing {
+			if e := &existing[j]; e.ID() == d.ID() && hasMoved(d, e) {
+				out = append(out, Moved{d.Name, d.VM.Image, e.ImageDigest, d.ImageDigest})
+			}
+		}
+	}
+	return out
+}
+
+// String says what has moved, and from where to where.
+func (m Moved) String() string {
+	return fmt.Sprintf("%s has moved, %s to %s", m.Image, short(m.From), short(m.To))
+}
+
+func hasMoved(d *resource.Resource, e *host.Existing) bool {
+	return d.ImageDigest != "" && e.ImageDigest != "" && d.ImageDigest != e.ImageDigest
+}
+
 func moved(image, from, to string) string {
-	return fmt.Sprintf("image (%s has moved, %s to %s)", image, short(from), short(to))
+	return "image (" + Moved{Image: image, From: from, To: to}.String() + ")"
 }
 
 // short is enough of a digest to tell it from another.

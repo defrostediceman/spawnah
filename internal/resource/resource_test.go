@@ -146,6 +146,18 @@ func TestHashes(t *testing.T) {
 	}
 }
 
+// Who upgrades a VM changes nothing about it: not its hash, its disk's or the
+// spec its unit records.
+func TestUpgradeKeepsHash(t *testing.T) {
+	plain := load(t, spec)[2]
+	for _, v := range []string{"guest", "rebuild"} {
+		got := load(t, spec+"upgrade = \""+v+"\"\n")[2]
+		if got.Hash != plain.Hash || got.DiskHash != plain.DiskHash || got.SpecJSON() != plain.SpecJSON() || got.VM.GuestUpgrades != (v == "guest") {
+			t.Errorf("%s: %+v", v, got)
+		}
+	}
+}
+
 func TestBridgeNamesDiffer(t *testing.T) {
 	if BridgeName("lab", "lan") == BridgeName("lab2", "lan") {
 		t.Error("bridge names collide across projects")

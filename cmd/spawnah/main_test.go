@@ -1051,19 +1051,96 @@ func TestRefreshCommand(t *testing.T) {
 }
 
 // A tag that has moved is shown with the digests it moved between, in full
-// for a program.
-func TestPlanShowsWhereATagMoved(t *testing.T) {
+// for a program. Left to the guest, which is the default, it is a note: the
+// plan is clean and any other change keeps the disk.
+func TestPlanOfAMovedTag(t *testing.T) {
 	f := newFixture(t)
 	was, now := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
 	f.installAs(was)
-	f.env.digest = func(context.Context, string, string) (string, error) { return now, nil }
-	if code, out := f.plan(); code != exitChanges || !strings.Contains(out, "fedora-bootc:45 has moved, sha256:aaaaaaaaaaaa to sha256:bbbbbbbbbbbb)") {
-		t.Errorf("code %d\n%s", code, out)
+	at := was
+	f.env.digest = func(context.Context, string, string) (string, error) { return at, nil }
+	with := func(key string) {
+		f.writeSpec(strings.Replace(spec, "networks = [", key+"\nnetworks = [", 1))
 	}
+	const moved = "quay.io/fedora/fedora-bootc:45 has moved, sha256:aaaaaaaaaaaa to sha256:bbbbbbbbbbbb"
+	const note = "note: vm.web: " + moved + "; the guest upgrades itself, or spawnah up --replace web rebuilds its disk\n"
+
+	// The key is the plan's alone: no value of it changes a VM.
+	for _, key := range []string{"", `upgrade = "guest"`, `upgrade = "rebuild"`} {
+		with(key)
+		if code, out := f.plan(); code != exitOK || !strings.Contains(out, "No changes. The host matches the spec.") || strings.Contains(out, "note:") {
+			t.Errorf("%q, not moved: code %d\n%s", key, code, out)
+		}
+	}
+	at = now
+	for _, key := range []string{"", `upgrade = "guest"`} {
+		with(key)
+		if code, out := f.plan(); code != exitOK || !strings.Contains(out, "No changes. The host matches the spec.") || !strings.Contains(out, note) {
+			t.Errorf("%q: code %d\n%s", key, code, out)
+		}
+	}
+	with("cpus = 4")
+	if code, out := f.plan(); code != exitChanges || !strings.Contains(out, note) || !strings.Contains(out, "~ vm.web  update: cpus (restarts the VM, disk kept)") {
+		t.Errorf("with another change: code %d\n%s", code, out)
+	}
+	with("")
 	f.out.Reset()
-	run(f.env, []string{"plan", "--json", "-f", f.specPath})
-	if out := f.out.String(); !strings.Contains(out, `"image_from": "`+was+`"`) || !strings.Contains(out, `"image_to": "`+now+`"`) {
-		t.Errorf("json:\n%s", out)
+	if code := run(f.env, []string{"plan", "-f", f.specPath, "--replace", "web"}); code != exitChanges || strings.Contains(f.out.String(), "note:") ||
+		!strings.Contains(f.out.String(), "-/+ vm.web  replace: asked for with --replace, image ("+moved+") (") {
+		t.Errorf("--replace: code %d\n%s", code, f.out)
+	}
+	with(`upgrade = "rebuild"`)
+	if code, out := f.plan(); code != exitChanges || !strings.Contains(out, "-/+ vm.web  replace: image ("+moved+`), upgrade = "rebuild" (why the move replaces the disk, though the guest may already run the new image) (disk rebuilt, DATA ON IT IS LOST)`) || strings.Contains(out, "note:") {
+		t.Errorf("rebuild: code %d\n%s", code, out)
+	}
+	// Another name is another disk, whoever upgrades it.
+	f.writeSpec(strings.Replace(spec, "bootc:45", "bootc:46", 1))
+	if code, out := f.plan(); code != exitChanges || !strings.Contains(out, "-/+ vm.web  replace: image (disk rebuilt") {
+		t.Errorf("another name: code %d\n%s", code, out)
+	}
+
+	inJSON := func(key string) string {
+		with(key)
+		f.out.Reset()
+		run(f.env, []string{"plan", "--json", "-f", f.specPath})
+		out := f.out.String()
+		return out[strings.Index(out, "{\n"):]
+	}
+	type digests struct {
+		ID        string `json:"id"`
+		ImageFrom string `json:"image_from"`
+		ImageTo   string `json:"image_to"`
+	}
+	for key, inActions := range map[string]bool{`upgrade = "rebuild"`: true, "": false} {
+		var p struct {
+			Actions []digests
+			Moved   []digests `json:"moved_images"`
+		}
+		if err := json.Unmarshal([]byte(inJSON(key)), &p); err != nil {
+			t.Fatal(err)
+		}
+		in, out := p.Moved, p.Actions
+		if inActions {
+			in, out = out, in
+		}
+		if want := (digests{"vm.web", was, now}); len(out) != 0 || len(in) != 1 || in[0] != want {
+			t.Errorf("%q: %+v", key, p)
+		}
+	}
+}
+
+// Nothing in the guest can fetch what only the host's podman has.
+func TestPlanOfAMovedLocalImage(t *testing.T) {
+	f := newFixture(t)
+	f.env.root = true
+	f.writeSpec("project = \"lab\"\n[vm.web]\nimage = \"localhost/os:1\"\n")
+	f.installAs("sha256:" + strings.Repeat("a", 64))
+	f.env.digest = func(context.Context, string, string) (string, error) { return "", errors.New("not asked") }
+	f.env.run = func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("sha256:" + strings.Repeat("b", 64) + "\n"), nil
+	}
+	if code, out := f.plan(); code != exitOK || !strings.Contains(out, "; the guest cannot fetch a localhost/ image; spawnah up --replace web rebuilds its disk\n") {
+		t.Errorf("code %d\n%s", code, out)
 	}
 }
 
@@ -1137,8 +1214,13 @@ func TestPlanSaysWhatItCouldNotCheck(t *testing.T) {
 		t.Errorf("code %d\n%s", code, out)
 	}
 	// The VM was installed with no image on record, so once the registry
-	// answers the plan says that a move would not be seen.
+	// answers the plan says that a move would not be seen, if it would
+	// rebuild the disk.
 	f.env.digest = func(context.Context, string, string) (string, error) { return "sha256:now", nil }
+	if code, out := f.plan(); code != exitOK || strings.Contains(out, "note:") {
+		t.Errorf("nothing on record, the guest upgrades itself: code %d\n%s", code, out)
+	}
+	f.writeSpec(strings.Replace(spec, "networks = [", "upgrade = \"rebuild\"\nnetworks = [", 1))
 	if code, out := f.plan(); code != exitOK || !strings.Contains(out, "note: vm.web: what its disk was built from is not on record") {
 		t.Errorf("nothing on record: code %d\n%s", code, out)
 	}

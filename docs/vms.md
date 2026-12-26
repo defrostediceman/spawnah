@@ -235,8 +235,9 @@ OnCalendar=*:0/15
 WantedBy=timers.target
 ```
 
-A VM that keeps its disk is never touched by `refresh`: a moved image is a
-replace for it, which loses the disk and is `up`'s to do, with its question.
+A VM that keeps its disk is never touched by `refresh`: its guest [upgrades
+itself](images.md#how-a-guest-upgrades-itself), or with `upgrade = "rebuild"`
+it is replaced, which loses the disk and is `up`'s to do, with its question.
 
 - The cached disk of the old image is removed once no VM on the host is
   copied from it, so a tag that moves often does not fill the disk.

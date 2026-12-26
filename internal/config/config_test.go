@@ -96,6 +96,9 @@ func TestParseErrors(t *testing.T) {
 		"small disk":             {`project="lab"` + "\n[vm.a]\nimage=\"x\"\ndisk=\"1G\"", "at least 4G"},
 		"bad size":               {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nmemory=\"lots\"", "invalid size"},
 		"missing key":            {`project="lab"` + "\n[vm.a]\nimage=\"x\"\n[vm.a.inject]\nroot_ssh_keys=[\"nope.pub\"]", "nope.pub"},
+		"unknown upgrade":        {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nupgrade=\"never\"", "want guest or rebuild"},
+		"upgrade, no image":      {`project="lab"` + "\n[vm.a]\ndisk_import=\"sha256:" + strings.Repeat("a", 64) + "\"\nupgrade=\"guest\"", "made from an image"},
+		"guest, ephemeral":       {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nephemeral=true\nupgrade=\"guest\"", "an ephemeral VM keeps nothing"},
 		"long ephemeral":         {`project="buildfarm2026"` + "\n[vm.runner-almalinux-10-x86]\nimage=\"x\"\nephemeral=true", "an ephemeral VM allows 32"},
 		"uptime, not ephemeral":  {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nmax_uptime=\"7h\"", "ephemeral = true"},
 		"short uptime":           {`project="lab"` + "\n[vm.a]\nimage=\"x\"\nephemeral=true\nmax_uptime=\"30s\"", "at least 1m"},
@@ -818,5 +821,26 @@ binds = ["data:/data", "../shared:/shared:ro", "~/x:/x"]
 	}
 	if n := notes["container.c"]; len(notes) != 1 || len(n) != 1 || n[0].Path != "~/x" || !n[0].Unknown {
 		t.Errorf("notes: %+v", notes)
+	}
+}
+
+// Who upgrades a VM: the guest, unless the spec says otherwise or the VM keeps
+// no disk or has no image.
+func TestGuestUpgrades(t *testing.T) {
+	for keys, want := range map[string]bool{
+		`image = "x"`:                                              true,
+		"image = \"x\"\nupgrade = \"guest\"":                       true,
+		"image = \"x\"\nupgrade = \"rebuild\"":                     false,
+		"image = \"x\"\nephemeral = true":                          false,
+		"image = \"x\"\nephemeral = true\nupgrade = \"rebuild\"":   false,
+		"disk_import = \"sha256:" + strings.Repeat("a", 64) + "\"": false,
+	} {
+		c, err := Parse("project = \"lab\"\n[vm.a]\n"+keys+"\n", t.TempDir())
+		if err != nil {
+			t.Fatalf("%s: %v", keys, err)
+		}
+		if got := c.VMs["a"].GuestUpgrades(); got != want {
+			t.Errorf("%s: %v", keys, got)
+		}
 	}
 }
