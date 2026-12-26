@@ -336,7 +336,7 @@ func (s *apiServer) reset(ctx context.Context, c *varlink.Call) (any, error) {
 				held = append(held, r)
 			}
 		}
-		if err := s.ceilings(ctx, project, held, map[string]bool{id: true}); err != nil {
+		if err := s.ceilings(ctx, project, held, existing, map[string]bool{id: true}); err != nil {
 			return nil, err
 		}
 		var actions []plan.Action

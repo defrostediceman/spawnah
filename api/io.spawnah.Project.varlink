@@ -185,7 +185,13 @@ error NotFound (id: string)
 error InvalidSpec (message: string, hint: string, id: ?string)
 
 # limit and requested are bytes for memory and disk, and counts otherwise.
-error CeilingExceeded (resource: string, limit: int, requested: int)
+# hint says when the spec would fit if it were applied in two steps.
+error CeilingExceeded (
+  resource: string,
+  limit: int,
+  requested: int,
+  hint: string
+)
 
 # Apply, Reset or Destroy would lose the data of ids, and allow_data_loss was
 # false.
