@@ -475,14 +475,55 @@ func TestStaleFlows(t *testing.T) {
 		{"on another address than the port's", unix.IPPROTO_UDP, out, lan, 5353, lan, 5353, false},
 		{"a guest's to the same port elsewhere", unix.IPPROTO_UDP, guest, out, 514, out, 514, false},
 		{"passing through to the same port elsewhere", unix.IPPROTO_UDP, "10.78.0.20", out, 514, out, 514, false},
+		{"from a guest of another network", unix.IPPROTO_UDP, "10.78.0.20", lan, 514, lan, 514, false},
 	} {
 		f := &netlink.ConntrackFlow{
 			Forward: netlink.IPTuple{Protocol: tc.proto, SrcIP: net.ParseIP(tc.from), DstIP: net.ParseIP(tc.asked), SrcPort: 5140, DstPort: tc.port},
 			Reverse: netlink.IPTuple{Protocol: tc.proto, SrcIP: net.ParseIP(tc.got), DstIP: net.ParseIP(tc.from), SrcPort: tc.gotPort, DstPort: 5140},
 		}
-		if got := flowFilter(func(f flow) bool { return fw.stale(f, own) }).MatchConntrackFlow(f); got != tc.stale {
+		if got := flowFilter(func(f flow) bool { return fw.stale(f, own, []netip.Prefix{fwdSubnet, secondSubnet}) }).MatchConntrackFlow(f); got != tc.stale {
 			t.Errorf("%s: stale %v, want %v", tc.name, got, tc.stale)
 		}
+	}
+}
+
+// What a guest of another network sent to a port goes to the guest it is then
+// published for. If that network blocks something, it stays where it was, so
+// that nothing is opened to the guest.
+func TestForwardsSecondNetwork(t *testing.T) {
+	if !inNamespaces(t) {
+		return
+	}
+	l := newFwdLab(t)
+	var second netns.NsHandle
+	l.in(l.host, func() {
+		var err error
+		second, err = netns.New()
+		must(t, err)
+	})
+	l.addSecond(second)
+	fw := firewall{bridge: secondBridge, subnet: secondSubnet, mode: NAT}
+	install(t, fw)
+	to := &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 5555}
+	host, guest, web := l.udpEnd(l.host, to.String()), l.udpEnd(second, "10.78.0.20:6000"), l.udpEnd(l.a, "10.77.0.20:5555")
+	ask(t, "before", guest, host, to)
+	publish := fwdNAT(false, Forward{HostPort: 5555, UDP: true, Guest: fwdWeb.Guest, GuestPort: 5555})
+	install(t, publish)
+	ask(t, "published", guest, web, to)
+
+	must(t, removeFirewall(fwdBridge))
+	forgetAll(t)
+	seen := ask(t, "again", guest, host, to)
+	fw.block = Block{Host: true}
+	install(t, fw)
+	install(t, publish)
+	host.say("late", seen)
+	if got, from := guest.hear(200 * time.Millisecond); got != "" {
+		t.Errorf("the guest hears %q from %v", got, from)
+	}
+	guest.say("more", to)
+	if got, _ := host.hear(200 * time.Millisecond); got != "" {
+		t.Errorf("the guest's %q gets through", got)
 	}
 }
 
@@ -497,7 +538,8 @@ func (l *fwdLab) sender(ns netns.NsHandle, from int, addr string) (ask func() st
 	})
 	l.t.Cleanup(func() { _ = c.Close() })
 	return func() string {
-		_ = c.SetDeadline(time.Now().Add(400 * time.Millisecond))
+		// Long enough that no answer is still on its way at the next question.
+		_ = c.SetDeadline(time.Now().Add(2 * time.Second))
 		_, _ = c.Write([]byte("?"))
 		buf := make([]byte, 64)
 		n, _ := c.Read(buf)
@@ -557,22 +599,11 @@ func TestForwardsFollowGuests(t *testing.T) {
 	const viaHost, viaGuest = "host:8443 from 192.0.2.9", "a:443 from 192.0.2.9"
 	// The kernel keeps track of no connection until some rules need it to.
 	must(t, applyFirewall(fwdNAT(false)))
-	early := l.sender(l.other, 5141, "192.0.2.1:22")
-	if got := early(); got != "host:22 from 192.0.2.9" {
-		t.Fatalf("before the start: answered %q", got)
-	}
-	var guests atomic.Pointer[[]Guest]
-	guests.Store(&[]Guest{{Port: "vt-a", Forwards: []Forward{fwdWeb, {HostPort: 22, UDP: true, Guest: fwdWeb.Guest, GuestPort: 22}}}})
-	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() {
-		done <- Run(ctx, Config{Bridge: fwdBridge, Subnet: fwdSubnet, Mode: NAT, LeaseFile: filepath.Join(dir, "leases.json"), Logf: t.Logf,
-			Guests: func() ([]Guest, error) { return *guests.Load(), nil }})
-	}()
 	answers := func(what string, ask func() string, want string) {
 		t.Helper()
 		got := ""
-		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
 			if got = ask(); got == want {
 				return
 			}
@@ -584,11 +615,23 @@ func TestForwardsFollowGuests(t *testing.T) {
 		}
 		t.Fatalf("%s: answered %q, want %q", what, got, want)
 	}
+	early := l.sender(l.other, 5141, "192.0.2.1:22")
+	answers("before the start", early, "host:22 from 192.0.2.9")
+	var guests atomic.Pointer[[]Guest]
+	guests.Store(&[]Guest{{Port: "vt-a", Forwards: []Forward{fwdWeb, {HostPort: 22, UDP: true, Guest: fwdWeb.Guest, GuestPort: 22}}}})
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		done <- Run(ctx, Config{Bridge: fwdBridge, Subnet: fwdSubnet, Mode: NAT, LeaseFile: filepath.Join(dir, "leases.json"), Logf: t.Logf,
+			Guests: func() ([]Guest, error) { return *guests.Load(), nil }})
+	}()
 	eventually := func(what string, q question) {
 		t.Helper()
 		answers(fmt.Sprintf("%s: %s to %s", what, q.proto, q.addr), func() string { return l.ask(q.from, q.proto, q.addr) }, q.want)
 	}
 	eventually("at the start", question{l.other, "", "tcp", "192.0.2.1:8443", viaGuest})
+	// A sender asks nothing until its flow is forgotten, well before that would
+	// end by itself: an answer just after would keep it where it was.
+	forgotten(t, unix.IPPROTO_UDP, 5141)
 	answers("a sender from before the start", early, "a:22 from 192.0.2.9")
 
 	// One that sends on from the same port follows it too, as it is published,
@@ -600,12 +643,14 @@ func TestForwardsFollowGuests(t *testing.T) {
 	udp, tcp := fwdWeb, fwdWeb
 	udp.UDP, tcp.HostPort = true, 7007
 	guests.Store(&[]Guest{{Port: "vt-a", Forwards: []Forward{fwdWeb, tcp, udp}}})
+	forgotten(t, unix.IPPROTO_UDP, 5140)
 	answers("a port published", steady, viaGuest)
 	eventually("a port published", question{l.other, "", "tcp", "192.0.2.1:7007", viaGuest})
 	held("before its port was published")
 	const viaOther = "b:443 from 192.0.2.9"
 	udp.Guest = netip.MustParseAddr("10.77.0.30")
 	guests.Store(&[]Guest{{Port: "vt-a", Forwards: []Forward{fwdWeb, tcp}}, {Port: "vt-b", Forwards: []Forward{udp}}})
+	forgotten(t, unix.IPPROTO_UDP, 5140)
 	answers("a port given to another guest", steady, viaOther)
 	guests.Store(&[]Guest{{Port: "vt-a", Forwards: []Forward{fwdWeb}}})
 	eventually("a port taken away", question{l.other, "", "udp", "192.0.2.1:8443", viaHost})

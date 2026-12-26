@@ -138,10 +138,6 @@ func Run(ctx context.Context, c Config) error {
 	if err := cutStale(installed); err != nil {
 		c.Logf("%v", err)
 	}
-	// What guests send is blocked whether or not this can be done.
-	if err := cutBlocked(installed); err != nil {
-		c.Logf("%v", err)
-	}
 	g.sync(true)
 	// The guard is a protection a network may have to do without, on a
 	// kernel that cannot take its rules.

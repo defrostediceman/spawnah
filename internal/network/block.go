@@ -4,11 +4,10 @@
 package network
 
 import (
-	"fmt"
 	"net/netip"
 	"slices"
 
-	"github.com/google/nftables/binaryutil"
+	"github.com/google/nftables"
 	"github.com/google/nftables/expr"
 	"golang.org/x/sys/unix"
 )
@@ -23,154 +22,155 @@ type Block struct {
 
 func (b Block) empty() bool { return !b.Host && len(b.Nets) == 0 }
 
-// A destination can be changed on its way through the host, by a published port
-// or another tool's rule. So what a connection was opened to is noted on it
-// before that, as conntrack labels: bits which nothing else on a host commonly
-// uses, and which are set without touching the others.
-var (
-	labelDNS     = [16]byte{15: 0x80}
-	labelBlocked = [16]byte{15: 0x40}
+// The rules go by where a connection was opened to, which the kernel keeps with
+// it, and by where it goes in the end: the two differ where the host changes the
+// destination, for a published port or by another tool's rule. Each packet is
+// judged by the rules there are then, so a connection from before them, or from
+// while something had removed them, is no way past.
+//
+// The kernel is not made to forget such a connection. The next packet of its
+// other end would open one to the guest, on which the guest could send for good.
+// It is stopped both ways instead. A guest can still end one by itself, with a
+// reset that only the host sees: so a TCP or SCTP connection to a guest starts
+// as one does, or it is none.
+
+// The chains that judge what guests opened: by where to, and with that by where
+// a packet of theirs goes, or where one to them comes from.
+const (
+	askedChain   = "asked"
+	outwardChain = "outward"
+	inwardChain  = "inward"
 )
 
-// rules are those for what the guests open connections to: opened notes it,
-// and forward and input, for what leaves the bridge and what is for the host,
-// decide by that and by where the connection goes in the end. A DNS server is
-// known by the first alone, as one may be behind a port of the host's.
-//
-// opened drops nothing: on a host with br_netfilter it sees what guests on
-// the bridge send each other, which is not for these rules to stop.
-func (b Block) rules(bridge string, dns []netip.Addr) (opened, forward, input [][]expr.Any) {
+// rules are the block's chains, and what forward and input have of them, for
+// what passes through the host and what is for it. A DNS server is known by
+// where a connection was opened to alone: it may be behind a port of the host's.
+func (b Block) rules(bridge string, subnet netip.Prefix, dns []netip.Addr) (chains []fwChain, forward, input [][]expr.Any) {
 	if b.empty() {
 		return nil, nil, nil
 	}
-	fromBridge := matchIf(expr.MetaKeyIIFNAME, expr.CmpOpEq, bridge)
-	leaving := rule(fromBridge, matchIf(expr.MetaKeyOIFNAME, expr.CmpOpNeq, bridge))
-	drop := []expr.Any{&expr.Verdict{Kind: expr.VerdictDrop}}
-	accept := []expr.Any{&expr.Verdict{Kind: expr.VerdictAccept}}
-	for _, pass := range [][]expr.Any{answers(), labelled(labelDNS)} {
-		forward = append(forward, rule(leaving, pass, accept))
-		input = append(input, rule(fromBridge, pass, accept))
+	accept, drop := verdict(expr.VerdictAccept, ""), verdict(expr.VerdictDrop, "")
+	gateway := subnet.Masked().Addr().Next()
+	// What a guest sends back on a connection opened to it passes. An ICMP error
+	// counts as sent back on the connection it quotes, and a guest may quote one
+	// that was opened to something else, the gateway among them.
+	guestAsked := rule(isIPv4(), ct(expr.CtKeySRC, ctReply),
+		[]expr.Any{&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: gateway.AsSlice()}}, inPrefix(expr.CmpOpEq, subnet))
+	noError := ctBits(expr.CtKeySTATE, expr.CtStateBitRELATED, false)
+	outward := [][]expr.Any{
+		rule(replying(), guestAsked, accept),
+		// From what is behind a guest that is a router.
+		rule(replying(), noError, routedBack(), accept),
+		rule(replying(), drop),
+		verdict(expr.VerdictJump, askedChain),
 	}
-	refuse := func(match []expr.Any) {
-		forward = append(forward, rule(leaving, match, drop))
-		if !b.Host {
-			input = append(input, rule(fromBridge, match, drop))
-		}
-	}
+	inward := [][]expr.Any{verdict(expr.VerdictJump, askedChain)}
+	var asked [][]expr.Any
 	for _, ip := range dns {
 		for _, udp := range []bool{true, false} {
-			opened = append(opened, rule(fromBridge, to(ip, 53, udp), setLabel(labelDNS)))
+			// An error may be about a question of the host's.
+			asked = append(asked, rule(noError, askedDNS(ip, udp), accept))
 		}
 	}
-	if b.Host {
-		// DHCP goes on: its server sees frames before these rules.
-		input = append(input, rule(fromBridge, drop))
-		forward = append(forward, rule(leaving, redirected(), drop))
-	}
-	if len(b.Nets) > 0 {
-		refuse(labelled(labelBlocked))
-	}
 	for _, p := range b.Nets {
-		opened = append(opened, rule(fromBridge, addrIn(destAddr, expr.CmpOpEq, p), setLabel(labelBlocked)))
-		refuse(addrIn(destAddr, expr.CmpOpEq, p))
+		asked = append(asked, rule(isIPv4(), ct(expr.CtKeyDST, ctOriginal), inPrefix(expr.CmpOpEq, p), drop))
+		outward = append(outward, rule(addrIn(destAddr, expr.CmpOpEq, p), drop))
+		inward = append(inward, rule(addrIn(sourceAddr, expr.CmpOpEq, p), drop))
 	}
-	return opened, forward, input
+
+	fromGuest := matchIf(expr.MetaKeyIIFNAME, expr.CmpOpEq, bridge)
+	leaving := rule(fromGuest, matchIf(expr.MetaKeyOIFNAME, expr.CmpOpNeq, bridge))
+	// The answers to what guests opened. An ICMP error is not one: it may be
+	// about a connection that is let through, and come from a blocked router.
+	toGuest := rule(matchIf(expr.MetaKeyOIFNAME, expr.CmpOpEq, bridge), replying(), ctBits(expr.CtKeySTATE, expr.CtStateBitESTABLISHED, true))
+	arriving := rule(matchIf(expr.MetaKeyIIFNAME, expr.CmpOpNeq, bridge), toGuest)
+
+	forward = [][]expr.Any{rule(leaving, verdict(expr.VerdictJump, outwardChain)), rule(arriving, verdict(expr.VerdictJump, inwardChain))}
+	input = [][]expr.Any{rule(fromGuest, verdict(expr.VerdictJump, outwardChain))}
+	output := [][]expr.Any{rule(toGuest, verdict(expr.VerdictJump, inwardChain))}
+	for _, midway := range [][]expr.Any{noSYN(), noINIT()} {
+		opened := rule(matchIf(expr.MetaKeyOIFNAME, expr.CmpOpEq, bridge), ctBits(expr.CtKeySTATE, expr.CtStateBitNEW, true), midway, drop)
+		forward = append(forward, rule(matchIf(expr.MetaKeyIIFNAME, expr.CmpOpNeq, bridge), opened))
+		output = append(output, opened)
+	}
+	if b.Host {
+		// DHCP goes on: its server's frames pass by these rules.
+		forward = append(forward, rule(leaving, redirected(), drop), rule(arriving, redirected(), drop))
+		input = append(input, rule(fromGuest, drop))
+		output = append(output, rule(toGuest, drop))
+	} else if slices.ContainsFunc(b.Nets, func(p netip.Prefix) bool { return p.Contains(gateway) }) {
+		// What is sent to all, the host's programs answer from the gateway.
+		for _, kind := range []uint32{unix.RTN_BROADCAST, unix.RTN_MULTICAST} {
+			input = append(input, rule(fromGuest, sentTo(kind), drop))
+		}
+	}
+	return []fwChain{
+		{name: askedChain, rules: asked}, {name: outwardChain, rules: outward}, {name: inwardChain, rules: inward},
+		{name: "answers", hook: *nftables.ChainHookOutput, prio: *nftables.ChainPriorityFilter, typ: nftables.ChainTypeFilter, rules: output},
+	}, forward, input
 }
 
-// answers matches what a guest sends back on a connection opened to it. What it
-// sends on one of its own goes through the rules each time, so that one made
-// before them is no way past.
-func answers() []expr.Any {
+func verdict(kind expr.VerdictKind, chain string) []expr.Any {
+	return []expr.Any{&expr.Verdict{Kind: kind, Chain: chain}}
+}
+
+// noSYN matches TCP packets that do not open a connection. The kernel takes one
+// of a connection it does not know for a new one.
+func noSYN() []expr.Any {
+	const syn = 2
+	return rule(l4proto(unix.IPPROTO_TCP), []expr.Any{
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseTransportHeader, Offset: 13, Len: 1},
+		&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: 1, Mask: []byte{syn}, Xor: []byte{0}},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{0}},
+	})
+}
+
+// noINIT is the same for SCTP, by a packet's first chunk.
+func noINIT() []expr.Any {
+	const init = 1
+	return rule(l4proto(unix.IPPROTO_SCTP), field(expr.PayloadBaseTransportHeader, 12, expr.CmpOpNeq, []byte{init}))
+}
+
+// The directions of a connection, IP_CT_DIR_ORIGINAL and IP_CT_DIR_REPLY.
+const (
+	ctOriginal = 0
+	ctReply    = 1
+)
+
+// replying matches what the end a connection was opened to sends.
+func replying() []expr.Any {
 	return []expr.Any{
 		&expr.Ct{Register: 1, Key: expr.CtKeyDIRECTION},
 		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{ctReply}},
 	}
 }
 
-// ctReply is IP_CT_DIR_REPLY.
-const ctReply = 1
-
-// cutBlocked has the kernel forget the connections guests opened, before the
-// rules were there, that the rules cannot judge or would stop one way only.
-func cutBlocked(fw firewall) error {
-	if fw.block.empty() {
-		return nil
-	}
-	if err := forget(fw.cuts); err != nil {
-		return fmt.Errorf("connections the guests of network %s had to what it now blocks: %w", fw.bridge, err)
-	}
-	return nil
-}
-
-// cuts picks, of those guests opened:
-//   - one to a DNS server that is not labelled as such. A connection has room
-//     for labels only if there were rules for them when it was made, and
-//     without one the rules would stop it. The guest's next packet makes
-//     another.
-//   - one labelled for what no longer holds: a DNS server that is none any
-//     more, or a network that is not blocked now. The rules go by the label.
-//   - a blocked one with an address the host changes. Where it was opened to is
-//     in the label too, and the other end, which knows only the host's address,
-//     could send on for as long as it likes.
-//
-// Any other blocked one is left, and what the guest sends on it is dropped. Were
-// it forgotten, the next packet from the other end, the host or one that a
-// routed network lets in, would be a connection opened to the guest. So would
-// the guest's own next one be, on a connection the host opened from the address
-// it has on the network: those are not looked at.
-func (fw firewall) cuts(f flow) bool {
-	if !fw.subnet.Contains(f.from) || f.from == fw.subnet.Masked().Addr().Next() {
-		return false
-	}
-	blocked := slices.ContainsFunc(fw.block.Nets, func(p netip.Prefix) bool {
-		return p.Contains(f.asked) || p.Contains(f.got)
-	})
-	switch isDNS := f.Forward.DstPort == 53 && slices.Contains(fw.dns, f.asked); {
-	case isDNS != f.has(labelDNS):
-		return true
-	case isDNS:
-		return false
-	case f.has(labelBlocked) && !blocked:
-		return true
-	case f.asked == f.got && f.from == f.back:
-		return false
-	}
-	return fw.block.Host && f.asked != f.got || blocked
-}
-
-// has is whether the connection has one of the labels above.
-func (f flow) has(label [16]byte) bool {
-	return len(f.Labels) == len(label) && f.Labels[15]&label[15] != 0
-}
-
-func setLabel(label [16]byte) []expr.Any {
+// routedBack matches packets that came by where the host sends to their source.
+func routedBack() []expr.Any {
 	return []expr.Any{
-		&expr.Immediate{Register: 1, Data: label[:]},
-		&expr.Ct{Register: 1, SourceRegister: true, Key: expr.CtKeyLABELS},
+		&expr.Fib{Register: 1, FlagSADDR: true, FlagIIF: true, ResultOIF: true},
+		&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: []byte{0, 0, 0, 0}},
 	}
 }
 
-func labelled(label [16]byte) []expr.Any {
-	none := make([]byte, len(label))
-	return []expr.Any{
-		&expr.Ct{Register: 1, Key: expr.CtKeyLABELS},
-		&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: uint32(len(label)), Mask: label[:], Xor: none},
-		&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: none},
+// ct loads what the packets of a connection have in one direction, whichever way
+// this one goes. The kernel reads the first byte of the four the library writes.
+func ct(key expr.CtKey, direction uint32) []expr.Any {
+	return []expr.Any{&expr.Ct{Register: 1, Key: key, Direction: direction << 24}}
+}
+
+// askedDNS matches connections that were opened to port 53 of an address.
+func askedDNS(ip netip.Addr, udp bool) []expr.Any {
+	is := func(value []byte) []expr.Any {
+		return []expr.Any{&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: value}}
 	}
+	return rule(isIPv4(), ct(expr.CtKeyPROTOCOL, ctOriginal), is([]byte{ipProto(udp)}),
+		ct(expr.CtKeyDST, ctOriginal), is(ip.AsSlice()), ct(expr.CtKeyPROTODST, ctOriginal), is(portBytes(53)))
 }
 
 // redirected matches connections whose destination the host has changed: what
 // they asked for was the host's to answer.
-func redirected() []expr.Any {
-	return []expr.Any{
-		&expr.Ct{Register: 1, Key: expr.CtKeySTATUS},
-		&expr.Bitwise{
-			SourceRegister: 1, DestRegister: 1, Len: 4,
-			Mask: binaryutil.NativeEndian.PutUint32(ctStatusDNAT), Xor: []byte{0, 0, 0, 0},
-		},
-		&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: []byte{0, 0, 0, 0}},
-	}
-}
+func redirected() []expr.Any { return ctBits(expr.CtKeySTATUS, ctStatusDNAT, true) }
 
 func isIPv4() []expr.Any {
 	return []expr.Any{
