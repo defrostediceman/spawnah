@@ -237,6 +237,72 @@ func AttachTap(ctx context.Context, tap, bridge string) error {
 	}
 }
 
+// Card is a VM's tap and the bridge of the host's it belongs on.
+type Card struct {
+	Tap, Bridge string
+
+	// failed is the last failure to put it back that was logged.
+	failed string
+}
+
+// KeepOnBridges puts back on its bridge each tap that has come off it, looking
+// every so often until ctx is done. A bridge that is removed and made again
+// drops its taps, and so does NetworkManager when it activates one again.
+func KeepOnBridges(ctx context.Context, cards []Card, every time.Duration, logf func(format string, args ...any)) {
+	for {
+		for i := range cards {
+			c := &cards[i]
+			back, err := c.rejoin()
+			switch {
+			case err != nil && err.Error() != c.failed:
+				c.failed = err.Error()
+				logf("%v; trying again", err)
+			case back:
+				logf("%s was on no bridge: it is back on %s", c.Tap, c.Bridge)
+			}
+			if err == nil {
+				c.failed = ""
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(every):
+		}
+	}
+}
+
+// rejoin puts the tap back if it is on no bridge and its own is there. One on
+// another bridge was moved by someone and is left alone. So is one that is
+// down: tap-attach has not come to it yet, or someone set it down.
+func (c *Card) rejoin() (bool, error) {
+	tap, err := netlink.LinkByName(c.Tap)
+	if err != nil {
+		return false, ignoreNotFound(err)
+	}
+	if tap.Attrs().MasterIndex != 0 || tap.Attrs().Flags&net.FlagUp == 0 {
+		return false, nil
+	}
+	br, err := netlink.LinkByName(c.Bridge)
+	if err != nil {
+		return false, ignoreNotFound(err)
+	}
+	if br.Type() != "bridge" {
+		return false, nil
+	}
+	if err := netlink.LinkSetMaster(tap, br); err != nil {
+		return false, fmt.Errorf("%s is on no bridge and cannot be put back on %s: %w", c.Tap, c.Bridge, err)
+	}
+	return true, nil
+}
+
+func ignoreNotFound(err error) error {
+	if isNotFound(err) {
+		return nil
+	}
+	return err
+}
+
 // IsBridge reports an error unless name is a bridge on this host.
 func IsBridge(name string) error {
 	link, err := netlink.LinkByName(name)

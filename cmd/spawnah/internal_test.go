@@ -9,11 +9,16 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/defrostediceman/spawnah/internal/config"
+	"github.com/defrostediceman/spawnah/internal/network"
 	"github.com/defrostediceman/spawnah/internal/resource"
+	"github.com/defrostediceman/spawnah/internal/unit"
 )
 
 // vm-run adds the device a guest reports a kernel panic to for an ephemeral
@@ -103,6 +108,96 @@ func TestVMOfSocket(t *testing.T) {
 		project, name, ok := vmOfSocket(socket)
 		if ok != (want != [2]string{}) || project != want[0] && ok || name != want[1] && ok {
 			t.Errorf("%s: %q %q %v", socket, project, name, ok)
+		}
+	}
+}
+
+// unitsOfCards writes the units of three VMs of the project lab, with cards
+// on the host's bridges and on the spec's network.
+func unitsOfCards(t *testing.T) string {
+	t.Helper()
+	c, err := config.Parse(`project = "lab"
+[network.lan]
+subnet = "10.50.0.0/24"
+[vm.a]
+image = "x"
+bridge = "br9"
+[vm.web]
+image = "x"
+cards = [{ bridge = "br0" }, { network = "lan" }, { bridge = "br0.22" }]
+[vm.plain]
+image = "x"
+networks = ["lan"]
+`, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for _, r := range resource.FromConfig(c) {
+		f := unit.Render(r, unit.Options{Bin: "/usr/local/bin/spawnah", UnitDir: dir})
+		if err := os.WriteFile(f.Path, []byte(f.Content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// vm-run finds the cards it keeps on the host's bridges in the VM's unit:
+// not the ones on the spec's networks, nor another VM's.
+func TestHostCards(t *testing.T) {
+	dir := unitsOfCards(t)
+	for name, want := range map[string][]network.Card{
+		"web":   {{Tap: "vt-lab-web", Bridge: "br0"}, {Tap: resource.ExtraTap("lab", "web", "bridge br0.22"), Bridge: "br0.22"}},
+		"plain": nil,
+		"gone":  nil,
+	} {
+		if got, err := hostCards(dir, "lab", name); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: %+v, %v; want %+v", name, got, err, want)
+		}
+	}
+}
+
+// vm-run keeps those cards on their bridges for as long as it runs, and looks
+// after none for a VM that has none.
+func TestVMRunKeepsCardsOnBridges(t *testing.T) {
+	dir := unitsOfCards(t)
+	for name, want := range map[string][]network.Card{
+		"a":     {{Tap: "vt-lab-a", Bridge: "br9"}},
+		"plain": nil,
+	} {
+		kept := make(chan []network.Card, 1)
+		ended := make(chan struct{})
+		var stderr bytes.Buffer
+		e := env{stderr: &stderr, root: true, unitDir: dir, dataRoot: t.TempDir(), keepOnBridges: func(ctx context.Context, cards []network.Card, _ time.Duration, _ func(string, ...any)) {
+			kept <- cards
+			<-ctx.Done()
+			close(ended)
+		}}
+		// A command that is not there: vm-run ends before it makes its socket.
+		code := cmdInternal(e, []string{"vm-run", "--socket", "/run/spawnah/lab-" + name + "/console", "--", filepath.Join(dir, "none")})
+		if code != exitError || !strings.Contains(stderr.String(), "no such file") {
+			t.Fatalf("%s: code %d: %s", name, code, stderr.String())
+		}
+		if want == nil {
+			select {
+			case got := <-kept:
+				t.Errorf("%s: looks after %+v", name, got)
+			case <-time.After(50 * time.Millisecond):
+			}
+			continue
+		}
+		select {
+		case got := <-kept:
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s: looks after %+v, want %+v", name, got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: its cards are not looked after", name)
+		}
+		select {
+		case <-ended:
+		case <-time.After(5 * time.Second):
+			t.Errorf("%s: still looked after once vm-run has ended", name)
 		}
 	}
 }

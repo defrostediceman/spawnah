@@ -7,6 +7,7 @@ package network
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
@@ -467,4 +468,169 @@ func TestE2EBridgeOwner(t *testing.T) {
 	if _, err := netlink.LinkByName(b); !isNotFound(err) {
 		t.Errorf("its own Down left the bridge: %v", err)
 	}
+}
+
+// A tap that is on no bridge is put back on its own, each by itself: when the
+// bridge is removed and made again, or drops it and stays. One moved to another
+// bridge, or set down, is left as it is.
+func TestE2ERejoin(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Fatal("needs root")
+	}
+	const (
+		one, two, other = "sp-e2erj1", "sp-e2erj2", "sp-e2erj3"
+		tapA, tapB      = "sp-e2erja", "sp-e2erjb"
+	)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	del := func(name string) {
+		if l, err := netlink.LinkByName(name); err == nil {
+			must(netlink.LinkDel(l))
+		}
+	}
+	clean := func() {
+		for _, name := range []string{one, two, other, tapA, tapB} {
+			del(name)
+		}
+	}
+	clean()
+	t.Cleanup(clean)
+	add := func(l netlink.Link) netlink.Link {
+		t.Helper()
+		must(netlink.LinkAdd(l))
+		return l
+	}
+	bridge := func(name string) netlink.Link {
+		return add(&netlink.Bridge{LinkAttrs: netlink.LinkAttrs{Name: name}})
+	}
+	for _, name := range []string{one, two, other} {
+		bridge(name)
+	}
+	for _, name := range []string{tapA, tapB} {
+		add(&netlink.Tuntap{LinkAttrs: netlink.LinkAttrs{Name: name}, Mode: netlink.TUNTAP_MODE_TAP})
+	}
+	link := func(name string) netlink.Link {
+		t.Helper()
+		l, err := netlink.LinkByName(name)
+		must(err)
+		return l
+	}
+	on := func(tap string) string {
+		t.Helper()
+		i := link(tap).Attrs().MasterIndex
+		if i == 0 {
+			return ""
+		}
+		l, err := netlink.LinkByIndex(i)
+		must(err)
+		return l.Attrs().Name
+	}
+
+	lines := make(chan string, 100)
+	const every = 20 * time.Millisecond
+	keep := func() (stop func()) {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			KeepOnBridges(ctx, []Card{{Tap: tapA, Bridge: one}, {Tap: tapB, Bridge: two}, {Tap: "sp-e2erjx", Bridge: one}}, every,
+				func(format string, a ...any) { lines <- fmt.Sprintf(format, a...) })
+		}()
+		return func() { cancel(); <-done }
+	}
+	stop := keep()
+	t.Cleanup(func() { stop() })
+	settle := func() { time.Sleep(10 * every) }
+	expect := func(what, a, b string, logged ...string) {
+		t.Helper()
+		settle()
+		if gotA, gotB := on(tapA), on(tapB); gotA != a || gotB != b {
+			t.Errorf("%s: on %q and %q, want %q and %q", what, gotA, gotB, a, b)
+		}
+		for _, want := range logged {
+			select {
+			case got := <-lines:
+				if got != want {
+					t.Errorf("%s: logged %q, want %q", what, got, want)
+				}
+			default:
+				t.Errorf("%s: did not log %q", what, want)
+			}
+		}
+		select {
+		case got := <-lines:
+			t.Errorf("%s: logged %q too", what, got)
+		default:
+		}
+	}
+	back := func(br, tap string) string { return tap + " was on no bridge: it is back on " + br }
+
+	// Down, as vmspawn makes them: that is tap-attach's to do.
+	expect("before they are attached", "", "")
+	must(AttachTap(t.Context(), tapA, one))
+	must(AttachTap(t.Context(), tapB, two))
+	expect("attached", one, two)
+
+	del(one)
+	expect("the first bridge gone", "", two)
+	// Something else of the name is not the bridge.
+	add(&netlink.Dummy{LinkAttrs: netlink.LinkAttrs{Name: one}})
+	expect("a dummy in its place", "", two)
+	del(one)
+	bridge(one)
+	expect("made again", one, two, back(one, tapA))
+	if link(tapA).Attrs().Flags&net.FlagUp == 0 {
+		t.Error("the tap is down")
+	}
+
+	del(one)
+	del(two)
+	bridge(two)
+	bridge(one)
+	got := map[string]bool{}
+	for range 2 {
+		select {
+		case line := <-lines:
+			got[line] = true
+		case <-time.After(5 * time.Second):
+		}
+	}
+	if !got[back(one, tapA)] || !got[back(two, tapB)] {
+		t.Errorf("both made again: logged %v", got)
+	}
+	expect("both made again", one, two)
+
+	// As NetworkManager does when a bridge that is up is activated again.
+	must(netlink.LinkSetNoMaster(link(tapA)))
+	expect("dropped by a bridge that stays", one, two, back(one, tapA))
+
+	must(AttachTap(t.Context(), tapA, other))
+	expect("moved by hand", other, two)
+	del(one)
+	bridge(one)
+	expect("its old bridge made again", other, two)
+	del(other)
+	expect("the bridge it was moved to gone", one, two, back(one, tapA))
+
+	must(netlink.LinkSetDown(link(tapA)))
+	must(netlink.LinkSetNoMaster(link(tapA)))
+	del(one)
+	bridge(one)
+	expect("set down by hand", "", two)
+	if link(tapA).Attrs().Flags&net.FlagUp != 0 {
+		t.Error("the tap that was set down is up")
+	}
+	must(netlink.LinkSetUp(link(tapA)))
+	expect("set up again", one, two, back(one, tapA))
+
+	// A bridge made again before the first look at it.
+	stop()
+	del(two)
+	bridge(two)
+	stop = keep()
+	expect("made again before the first look", one, two, back(two, tapB))
 }
