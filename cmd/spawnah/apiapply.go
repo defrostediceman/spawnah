@@ -313,7 +313,7 @@ func (s *apiServer) reset(ctx context.Context, c *varlink.Call) (any, error) {
 		if err := s.allowed(cfg, p.Name); err != nil {
 			return nil, err
 		}
-		desired, _ := s.e.resolved(ctx, cfg, resource.KindVM)
+		desired, _ := s.e.resolved(ctx, cfg, existing, resource.KindVM)
 		// The VM is made as the spec says, which an Apply that failed may
 		// have left asking for more than it has: it is held to the ceilings,
 		// beside the rest of the namespace as it is.
@@ -328,7 +328,7 @@ func (s *apiServer) reset(ctx context.Context, c *varlink.Call) (any, error) {
 				held = append(held, r)
 			}
 		}
-		if err := s.ceilings(ctx, project, held); err != nil {
+		if err := s.ceilings(ctx, project, held, map[string]bool{id: true}); err != nil {
 			return nil, err
 		}
 		var actions []plan.Action

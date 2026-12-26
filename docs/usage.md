@@ -135,7 +135,8 @@ unpacked image has gone.
 `plan --json` and `status --json` print the same as JSON, for a program to
 read. A plan has `actions`, each with its `id`, `kind`, `name`, `op`
 (`create`, `update`, `replace`, `refresh`, `delete` or `start`), the
-`changes` behind it if any, and whether it `loses_data`; and
+`changes` behind it if any, and whether it `loses_data`, and for an image
+that has moved the digests it moved between, `image_from` and `image_to`; and
 `unchecked_images`, how many images could not be looked up; and with `-l`,
 `held_back`, how many changes it left out. A status has the
 `project` and its `resources`, each with its `id`, `kind`, `name` and `state`,

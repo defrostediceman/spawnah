@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -800,6 +801,68 @@ func TestAPIResetHeldToCeilings(t *testing.T) {
 	if after, err := os.ReadFile(unitFile); err != nil || !bytes.Equal(after, before) || len(sd.calls)+len(ran) != 0 {
 		t.Errorf("reset ran: %v %v %v", err, sd.calls, ran)
 	}
+}
+
+// A growth that failed leaves a disk larger than its unit says: the ceilings
+// count what the files are, of the root and the data disk, in every namespace.
+func TestAPICeilingsCountTheFiles(t *testing.T) {
+	f := apiFixture(t)
+	f.env.root = true
+	if err := os.WriteFile(filepath.Join(f.env.policyDir, "lab.toml"), []byte(strings.Replace(testPolicy, "vms = 2", "vms = 3", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	vms := func(r1, r2 string) json.RawMessage {
+		return json.RawMessage(`{"vm": {"r1": {"image": "quay.io/a/b:1", ` + r1 + `}, "r2": {"image": "quay.io/a/b:1", ` + r2 + `}}}`)
+	}
+	const small = `"disk": "10G"`
+	f.applied("lb0", "lab-a", string(vms(small, small)))
+	size := func(path string, gib int64) {
+		t.Helper()
+		path = filepath.Join(f.env.dataRoot, path)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, nil, 0o600), os.Truncate(path, gib<<30)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	disk := func(name string) string { return filepath.Join(resource.VMDir("lb0", name), "disk.raw") }
+	size(disk("r1"), 10)
+	size(disk("r2"), 10)
+	apply := func(spec json.RawMessage, loss bool) map[string]any {
+		t.Helper()
+		rev := param(f.call(1000, "List", map[string]any{"namespace": "lab-a"}), "revision")
+		return f.call(1000, "Apply", map[string]any{"namespace": "lab-a", "expected_revision": rev, "spec": spec, "allow_data_loss": loss})
+	}
+	exceeds := func(what string, r map[string]any, gib int64) {
+		t.Helper()
+		if errorOf(r) != "CeilingExceeded" || param(r, "resource") != "disk" || param(r, "requested") != float64(gib<<30) {
+			t.Errorf("%s: %v", what, r)
+		}
+	}
+
+	sd := f.env.systemd.(*fakeState)
+	sd.failOn = "restart spawnah-lb0-vm-r1.service"
+	if r := apply(vms(`"disk": "90G"`, small), false); errorOf(r) != "" || param(r, "complete") != false {
+		t.Fatalf("the growth that fails: %v", r)
+	}
+	if info, err := os.Stat(filepath.Join(f.env.dataRoot, disk("r1"))); err != nil || info.Size() != 90<<30 {
+		t.Fatalf("r1's disk: %v, %v", info, err)
+	}
+	sd.failOn = ""
+	exceeds("the other VM grown beside it", apply(vms(small, `"disk": "90G"`), false), 180)
+	// As it was is still within them, and so is a smaller disk made afresh.
+	if r := apply(vms(small, small), false); errorOf(r) != "" || param(r, "complete") != true {
+		t.Errorf("as it was: %v", r)
+	}
+	if r := f.call(1000, "Plan", map[string]any{"namespace": "lab-a", "spec": vms(`"disk": "8G"`, `"disk": "90G"`)}); errorOf(r) != "" {
+		t.Errorf("replaced by a smaller one: %v", r)
+	}
+	exceeds("another namespace", f.call(1000, "Plan", map[string]any{"namespace": "lab-b", "spec": json.RawMessage(`{"vm": {"a": {"image": "quay.io/a/b:1"}}}`)}), 110)
+
+	// A data disk counts as its file is, though the spec no longer has it and
+	// the VM is given a new disk.
+	size(disk("r1"), 10)
+	size(resource.DataPath("lb0", "r1"), 85)
+	exceeds("a data disk that was dropped", apply(vms(small, small), false), 105)
+	exceeds("a data disk of a VM replaced", apply(vms(`"disk": "8G"`, small), true), 103)
 }
 
 // A namespace made under a policy since narrowed is still read and worked as

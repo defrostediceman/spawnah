@@ -54,6 +54,9 @@ networks = 32
   client's.
 - The ceilings protect the host. A client keeps its own quotas for its own
   users.
+- `disk` counts a VM's disk and data disk as large as their files are, where
+  that is more than its spec says: an `Apply` that failed may have grown one,
+  and a data disk taken out of the spec is there for as long as the VM.
 - A policy narrowed holds what is made from then on. What a namespace has
   already is still listed, started and stopped; `Plan`, `Apply` and `Reset`
   hold its VMs to the policy as it is.

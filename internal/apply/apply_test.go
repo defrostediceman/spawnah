@@ -244,6 +244,92 @@ func TestUpdateKeepsDisk(t *testing.T) {
 	}
 }
 
+// A larger disk is the same one grown, before the unit says so: a run that
+// fails on the way leaves the change to be planned again.
+func TestLargerDiskIsGrown(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	disk, unitFile := f.vmFile("disk.raw"), filepath.Join(f.unitDir, "spawnah-lab-vm-web.service")
+	if err := os.WriteFile(disk, []byte("guest wrote this"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	larger := strings.Replace(spec, `memory = "4G"`, "memory = \"4G\"\ndisk = \"20G\"", 1)
+	c, err := config.Parse(larger, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	was := read(t, unitFile)
+	up := func() error {
+		t.Helper()
+		actions := plan.Diff(resource.FromConfig(c), f.existing())
+		if len(actions) != 1 || actions[0].Op != plan.Update || actions[0].Destructive() {
+			t.Fatalf("actions = %+v", actions)
+		}
+		f.sd.calls = nil
+		return f.a.Apply(context.Background(), actions)
+	}
+
+	// The file cannot be grown: nothing is restarted or recorded.
+	aside := disk + ".aside"
+	if err := errors.Join(os.Rename(disk, aside), os.Mkdir(disk, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	if err := up(); err == nil || !strings.Contains(err.Error(), "growing the disk") || len(f.sd.calls) != 0 || read(t, unitFile) != was {
+		t.Errorf("err = %v, systemd calls = %q", err, f.sd.calls)
+	}
+	if err := errors.Join(os.Remove(disk), os.Rename(aside, disk)); err != nil {
+		t.Fatal(err)
+	}
+	// Grown, and the VM not started on it: the old unit is put back.
+	f.sd.failOn = "restart spawnah-lab-vm-web"
+	if err := up(); err == nil || read(t, unitFile) != was {
+		t.Errorf("a restart that failed: err = %v", err)
+	}
+	f.sd.failOn = ""
+	if err := up(); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(disk)
+	if err != nil || info.Size() != 20<<30 {
+		t.Fatalf("disk: %v, %v", info, err)
+	}
+	file, err := os.Open(disk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	start := make([]byte, 16)
+	if _, err := file.Read(start); err != nil || string(start) != "guest wrote this" || f.builds != 1 {
+		t.Errorf("disk starts %q, %v; %d builds", start, err, f.builds)
+	}
+	if !strings.Contains(read(t, unitFile), "\nBase=base\n") {
+		t.Error("the cached disk it came from is no longer on record")
+	}
+	if left := plan.Diff(resource.FromConfig(c), f.existing()); len(left) != 0 {
+		t.Errorf("left to do: %+v", left)
+	}
+}
+
+// A copy of a disk file larger than the spec's disk is not cut down to it.
+func TestLargerCopyIsLeftAsItIs(t *testing.T) {
+	f := newFixture(t)
+	src := filepath.Join(t.TempDir(), "src.raw")
+	if err := os.WriteFile(src, []byte("disk"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	from := "project = \"lab\"\n[vm.web]\ndisk_from = \"" + src + "\"\n"
+	f.converge(from)
+	if err := os.Truncate(f.vmFile("disk.raw"), 30<<30); err != nil {
+		t.Fatal(err)
+	}
+	if actions := f.converge(from + "disk = \"20G\"\n"); len(actions) != 1 || actions[0].Op != plan.Update {
+		t.Fatalf("actions = %+v", actions)
+	}
+	if info, err := os.Stat(f.vmFile("disk.raw")); err != nil || info.Size() != 30<<30 || len(f.converts) != 1 {
+		t.Errorf("disk: %v, %v; copies: %q", info, err, f.converts)
+	}
+}
+
 func TestReplaceRebuildsDisk(t *testing.T) {
 	f := newFixture(t)
 	f.converge(spec)
@@ -256,7 +342,7 @@ func TestReplaceRebuildsDisk(t *testing.T) {
 		}
 	}
 
-	f.converge(strings.Replace(spec, `memory = "4G"`, `disk = "40G"`, 1))
+	f.converge(strings.Replace(spec, `memory = "4G"`, `disk = "8G"`, 1))
 
 	if f.sd.calls[0] != "stop spawnah-lab-vm-web.service" {
 		t.Errorf("replace did not stop the vm first: %v", f.sd.calls)
@@ -300,7 +386,7 @@ func TestFailedReplaceKeepsTheOldDisk(t *testing.T) {
 		} else {
 			f.sd.failOn = how
 		}
-		c, _ := config.Parse(strings.Replace(spec, `memory = "4G"`, `disk = "40G"`, 1), t.TempDir())
+		c, _ := config.Parse(strings.Replace(spec, `memory = "4G"`, `disk = "8G"`, 1), t.TempDir())
 		err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
 		if err == nil || !strings.Contains(err.Error(), "were put back") {
 			t.Fatalf("%s: err = %v", how, err)
@@ -374,7 +460,7 @@ func TestReplaceHoldsWhatItPutsBy(t *testing.T) {
 			afterBack, after = RestoreReplaced(f.root, "lab", "web")
 		}
 	}
-	f.converge(strings.Replace(spec, `memory = "4G"`, `disk = "40G"`, 1))
+	f.converge(strings.Replace(spec, `memory = "4G"`, `disk = "8G"`, 1))
 	if duringBack || !errors.Is(during, ErrReplacing) {
 		t.Errorf("during the replace: %v, %v", duringBack, during)
 	}
@@ -399,7 +485,7 @@ func TestFailedReplaceWithNoOldUnitKeepsTheDiskAside(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.sd.failOn = "restart spawnah-lab-vm-web"
-	c, _ := config.Parse(strings.Replace(spec, `memory = "4G"`, `disk = "40G"`, 1), t.TempDir())
+	c, _ := config.Parse(strings.Replace(spec, `memory = "4G"`, `disk = "8G"`, 1), t.TempDir())
 	err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), existing))
 	gone := filepath.Join(f.root, replacedDir("lab", "web")) + ".gone"
 	if err == nil || !strings.Contains(err.Error(), "kept in "+gone) {
@@ -427,7 +513,7 @@ func TestFailedReplaceSystemdKeptKeepsTheDiskAside(t *testing.T) {
 		}
 		return call == "reload" && restarted
 	}
-	c, _ := config.Parse(strings.Replace(spec, `memory = "4G"`, `disk = "40G"`, 1), t.TempDir())
+	c, _ := config.Parse(strings.Replace(spec, `memory = "4G"`, `disk = "8G"`, 1), t.TempDir())
 	err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
 	gone := filepath.Join(f.root, replacedDir("lab", "web")) + ".gone"
 	if err == nil || !strings.Contains(err.Error(), "kept in "+gone) {
@@ -451,7 +537,7 @@ func TestPutBackBeforeAFailedReplaceStartsTheVM(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.a.Base = func(context.Context, *resource.VM, bool) (string, error) { return "", errors.New("no such image") }
-	c, _ := config.Parse(strings.Replace(spec, `memory = "4G"`, `disk = "40G"`, 1), t.TempDir())
+	c, _ := config.Parse(strings.Replace(spec, `memory = "4G"`, `disk = "8G"`, 1), t.TempDir())
 	f.sd.calls = nil
 	if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing())); err == nil {
 		t.Fatal("no error")
@@ -576,7 +662,7 @@ func TestCutShortReplaceIsPutBack(t *testing.T) {
 		}
 		text := spec
 		if next == "replace" {
-			text = strings.Replace(spec, `memory = "4G"`, `disk = "40G"`, 1)
+			text = strings.Replace(spec, `memory = "4G"`, `disk = "8G"`, 1)
 			f.a.Base = func(context.Context, *resource.VM, bool) (string, error) { return "", errors.New("no such image") }
 		}
 		c, _ := config.Parse(text, t.TempDir())
@@ -653,7 +739,7 @@ func TestReplaceFailedAtTheUnitPutsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.sd.failOn = "reload"
-	c, _ := config.Parse(strings.Replace(spec, `memory = "4G"`, `disk = "40G"`, 1), t.TempDir())
+	c, _ := config.Parse(strings.Replace(spec, `memory = "4G"`, `disk = "8G"`, 1), t.TempDir())
 	err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
 	if err == nil || !strings.Contains(err.Error(), "were put back") {
 		t.Fatalf("err = %v", err)
@@ -915,7 +1001,7 @@ func TestDataDisk(t *testing.T) {
 
 	// A rebuilt VM keeps it, and a larger size grows it without touching
 	// what is there.
-	if actions := f.converge(withData("128M", "12G")); len(actions) != 1 || actions[0].Op != plan.Replace {
+	if actions := f.converge(withData("128M", "8G")); len(actions) != 1 || actions[0].Op != plan.Replace {
 		t.Fatalf("actions = %v", actions)
 	}
 	if got := read(t, data)[:10]; got != "guest data" || size() != 128<<20 {
@@ -923,7 +1009,7 @@ func TestDataDisk(t *testing.T) {
 	}
 
 	// A smaller size is refused before anything is stopped.
-	c, err := config.Parse(withData("64M", "12G"), t.TempDir())
+	c, err := config.Parse(withData("64M", "8G"), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1122,6 +1208,32 @@ func TestUnitRecordsBaseDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 	want("start that rebuilt the disk", "other")
+}
+
+// An update that finds the disk gone builds it from the image as it is now,
+// and records that and not what the disk that went was built from.
+func TestUpdateThatRebuildsTheDiskRecordsItsImage(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	if err := os.Remove(f.vmFile("disk.raw")); err != nil {
+		t.Fatal(err)
+	}
+	c, err := config.Parse(strings.Replace(spec, `"4G"`, `"8G"`, 1), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	desired, existing := resource.FromConfig(c), f.existing()
+	for i := range desired {
+		if desired[i].Kind == resource.KindVM {
+			desired[i].ImageDigest = "sha256:new"
+		}
+	}
+	if err := f.a.Apply(context.Background(), plan.Diff(desired, existing)); err != nil {
+		t.Fatal(err)
+	}
+	if u := read(t, filepath.Join(f.unitDir, "spawnah-lab-vm-web.service")); !strings.Contains(u, "\nImageDigest=sha256:new\n") {
+		t.Errorf("unit:\n%s", u)
+	}
 }
 
 // A start that is asked for forgets what trouble the VM was in, so it tries
@@ -1782,7 +1894,7 @@ func TestContainer(t *testing.T) {
 	desired[0].ImageDigest = "sha256:2"
 	f.digest = "sha256:2"
 	actions := plan.Diff(desired, existing)
-	if len(actions) != 1 || actions[0].Op != plan.Update || actions[0].Destructive() || actions[0].Changes[0] != "image (example.com/mqtt:1 has moved)" {
+	if len(actions) != 1 || actions[0].Op != plan.Update || actions[0].Destructive() || actions[0].Changes[0] != "image (example.com/mqtt:1 has moved, sha256:1 to sha256:2)" {
 		t.Fatalf("actions = %+v", actions)
 	}
 	f.sd.calls = nil

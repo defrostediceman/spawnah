@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/resource"
 )
@@ -46,6 +47,9 @@ type Action struct {
 	// ImageOnly marks the Update of a container whose image has moved and
 	// nothing else: the restart a refresh may do.
 	ImageOnly bool
+	// ImageFrom and ImageTo are the digests of an image that has moved, where
+	// the action takes the resource from one to the other.
+	ImageFrom, ImageTo string
 }
 
 func (a Action) ID() string {
@@ -110,26 +114,30 @@ func DiffReplacing(desired []resource.Resource, existing []host.Existing, replac
 			e = &same
 		}
 
+		kept := e != nil && keepsDisk(d, e)
 		var a Action
 		switch {
 		case e == nil:
 			a = Action{Op: Create, Desired: d}
 		case d.Kind == resource.KindVM && slices.Contains(replace, d.Name):
 			a = Action{Op: Replace, Desired: d, Existing: e, Changes: append([]string{Asked}, changes(d.SpecJSON(), e.Spec)...)}
-		case d.Kind == resource.KindVM && e.DiskHash != d.DiskHash:
+		case d.Kind == resource.KindVM && e.DiskHash != d.DiskHash && !kept:
 			a = Action{Op: Replace, Desired: d, Existing: e, Changes: changes(d.SpecJSON(), e.Spec)}
 		case d.Kind == resource.KindContainer && d.ImageDigest != "" && d.ImageDigest != e.ImageDigest:
 			// A container keeps nothing, so a moved or unrecorded image costs
 			// only a restart.
-			why := "image (" + d.Container.Image + " has moved)"
+			why := moved(d.Container.Image, e.ImageDigest, d.ImageDigest)
 			if e.ImageDigest == "" {
 				why = "image (what it runs is not on record)"
 			}
 			a = Action{Op: Update, Desired: d, Existing: e, Changes: append([]string{why}, changes(d.SpecJSON(), e.Spec)...),
 				ImageOnly: e.Hash == d.Hash && !e.Edited}
+			if e.ImageDigest != "" {
+				a.ImageFrom, a.ImageTo = e.ImageDigest, d.ImageDigest
+			}
 		case d.ImageDigest != "" && e.ImageDigest != "" && d.ImageDigest != e.ImageDigest:
-			a = Action{Op: Replace, Desired: d, Existing: e,
-				Changes: append([]string{"image (" + d.VM.Image + " has moved)"}, changes(d.SpecJSON(), e.Spec)...)}
+			a = Action{Op: Replace, Desired: d, Existing: e, ImageFrom: e.ImageDigest, ImageTo: d.ImageDigest,
+				Changes: append([]string{moved(d.VM.Image, e.ImageDigest, d.ImageDigest)}, changes(d.SpecJSON(), e.Spec)...)}
 			if d.VM.Ephemeral && e.Hash == d.Hash {
 				a.Op = Refresh
 				// A refresh writes the unit again without a restart.
@@ -145,6 +153,9 @@ func DiffReplacing(desired []resource.Resource, existing []host.Existing, replac
 				Changes: []string{"image (what its disk was built from is not on record)"}}
 		case e.Hash != d.Hash:
 			a = Action{Op: Update, Desired: d, Existing: e, Changes: changes(d.SpecJSON(), e.Spec)}
+			if kept {
+				a.sayKept()
+			}
 		case e.Edited:
 			// The spec is the same and the unit is not what was written
 			// from it: it is written again.
@@ -195,6 +206,66 @@ func DiffReplacing(desired []resource.Resource, existing []host.Existing, replac
 	out = append(out, vms...)
 	return append(out, late...)
 }
+
+// keepsDisk reports whether the disk a VM has serves a spec it was not made
+// from: only its size and its image's name differ, the size being larger and
+// the name now one with the digest the disk was built from, as recorded or as
+// the name it had says. A unit with no
+// spec on record says neither, and an ephemeral VM has no disk worth keeping.
+func keepsDisk(d *resource.Resource, e *host.Existing) bool {
+	var was resource.VM
+	if d.VM == nil || d.VM.Ephemeral || e.DiskHash == d.DiskHash || json.Unmarshal([]byte(e.Spec), &was) != nil {
+		return false
+	}
+	like := *d.VM
+	like.Disk = min(like.Disk, was.Disk)
+	built := func(digest string) bool {
+		return digest != "" && (digest == e.ImageDigest || digest == pinnedTo(was.Image))
+	}
+	if digest := pinnedTo(like.Image); built(digest) || digest != "" && built(d.ImageDigest) {
+		like.Image = was.Image
+	}
+	return like.DiskHash() == e.DiskHash
+}
+
+// pinnedTo is the digest in an image's name, if it has one.
+func pinnedTo(image string) string {
+	_, digest, _ := strings.Cut(image, "@")
+	return digest
+}
+
+// AsksPin reports whether the digest in the VM's image name has to be looked
+// up to tell if its disk was built from it: it may be that of an index, and a
+// unit records the platform's image under it.
+func AsksPin(d *resource.Resource, e *host.Existing) bool {
+	if keepsDisk(d, e) || d.VM == nil || pinnedTo(d.VM.Image) == "" || e.ImageDigest == "" {
+		return false
+	}
+	same := *d
+	same.ImageDigest = e.ImageDigest
+	return keepsDisk(&same, e)
+}
+
+// sayKept has the changes of a VM that keeps its disk say why it can.
+func (a *Action) sayKept() {
+	var was resource.VM
+	_ = json.Unmarshal([]byte(a.Existing.Spec), &was) // keepsDisk read it
+	for i, c := range a.Changes {
+		switch c {
+		case "disk":
+			a.Changes[i] = fmt.Sprintf("disk (%s to %s)", config.Size(was.Disk), config.Size(a.Desired.VM.Disk))
+		case "image":
+			a.Changes[i] = "image (pinned to what the disk was built from)"
+		}
+	}
+}
+
+func moved(image, from, to string) string {
+	return fmt.Sprintf("image (%s has moved, %s to %s)", image, short(from), short(to))
+}
+
+// short is enough of a digest to tell it from another.
+func short(digest string) string { return digest[:min(len(digest), len("sha256:")+12)] }
 
 // subnetTaken reports whether a network that exists has a subnet that one of
 // the networks the actions make or change would have.
