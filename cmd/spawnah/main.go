@@ -850,8 +850,9 @@ func lookUp(ctx context.Context, image, authFile string) (string, error) {
 }
 
 // resolved is the spec's resources with each image looked up, so the plan can
-// tell a tag has moved.
-func (e env) resolved(ctx context.Context, cfg *config.Config, kinds ...resource.Kind) (desired []resource.Resource, unchecked int) {
+// tell a tag has moved. A name with a digest in it is asked about only to tell
+// whether it is what an existing VM's disk was built from.
+func (e env) resolved(ctx context.Context, cfg *config.Config, existing []host.Existing, kinds ...resource.Kind) (desired []resource.Resource, unchecked int) {
 	desired = resource.FromConfig(cfg)
 	if e.digest == nil {
 		return desired, 0
@@ -870,7 +871,10 @@ func (e env) resolved(ctx context.Context, cfg *config.Config, kinds ...resource
 		case desired[i].Kind == resource.KindContainer:
 			ref = desired[i].Container.Image
 		}
-		if ref == "" || strings.Contains(ref, "@sha256:") {
+		pin := strings.Contains(ref, "@sha256:")
+		if ref == "" || pin && !slices.ContainsFunc(existing, func(x host.Existing) bool {
+			return x.ID() == desired[i].ID() && plan.AsksPin(&desired[i], &x)
+		}) {
 			continue
 		}
 		digest, done := digests[ref]
@@ -885,7 +889,11 @@ func (e env) resolved(ctx context.Context, cfg *config.Config, kinds ...resource
 				digest, err = e.digest(ctx, ref, e.authFile(cfg))
 			}
 			if err != nil {
-				fmt.Fprintf(e.stderr, "note: could not check whether %s has moved: %v\n", ref, err)
+				what := ref + " has moved"
+				if pin {
+					what = desired[i].ID() + "'s disk was built from " + ref
+				}
+				fmt.Fprintf(e.stderr, "note: could not check whether %s: %v\n", what, err)
 				if h := hint.Of(err); h != "" {
 					fmt.Fprintf(e.stderr, "hint: %s\n", h)
 				}
@@ -968,7 +976,7 @@ func cmdPlan(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 	if err != nil {
 		return exitError, err
 	}
-	desired, unchecked := e.resolved(ctx, cfg, resource.KindVM, resource.KindContainer)
+	desired, unchecked := e.resolved(ctx, cfg, existing, resource.KindVM, resource.KindContainer)
 	e.builtHere(cfg, existing)
 	actions, held, err := e.diff(cfg, desired, existing)
 	if err != nil {
@@ -1072,6 +1080,8 @@ func (e env) render(actions []plan.Action, unchecked, held int) {
 			Op        string   `json:"op"`
 			Changes   []string `json:"changes,omitempty"`
 			LosesData bool     `json:"loses_data"`
+			ImageFrom string   `json:"image_from,omitempty"`
+			ImageTo   string   `json:"image_to,omitempty"`
 		}
 		out := struct {
 			Actions []action `json:"actions"`
@@ -1087,7 +1097,7 @@ func (e env) render(actions []plan.Action, unchecked, held int) {
 			} else if a.Existing != nil {
 				name = a.Existing.Name
 			}
-			out.Actions = append(out.Actions, action{a.ID(), kindWord(a.ID()), name, a.Op.String(), a.Changes, a.Destructive()})
+			out.Actions = append(out.Actions, action{a.ID(), kindWord(a.ID()), name, a.Op.String(), a.Changes, a.Destructive(), a.ImageFrom, a.ImageTo})
 		}
 		_ = writeJSON(e.stdout, out)
 		return
@@ -1164,7 +1174,7 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 	for i, x := range existing {
 		existing[i].Disabled = x.Disabled || e.stoppedUntilBoot(ctx, x)
 	}
-	desired, unchecked := e.resolved(ctx, cfg, resource.KindVM, resource.KindContainer)
+	desired, unchecked := e.resolved(ctx, cfg, existing, resource.KindVM, resource.KindContainer)
 	e.builtHere(cfg, existing)
 	all, _, err := e.diff(cfg, desired, existing)
 	if err != nil {
@@ -1251,7 +1261,7 @@ func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error
 	if err != nil {
 		return exitError, err
 	}
-	desired, unchecked := e.resolved(ctx, cfg, resource.KindVM, resource.KindContainer)
+	desired, unchecked := e.resolved(ctx, cfg, existing, resource.KindVM, resource.KindContainer)
 	// A spec with nothing in it is far more often a wrong or half-written
 	// file than a wish to remove everything, and destroy exists for that.
 	if len(desired) == 0 && len(existing) > 0 {

@@ -27,12 +27,19 @@ doing it. The VM's data disk is kept. The flag may be given more than once.
 VM whose disk was built from something else is planned as a replace:
 
 ```
- -/+ vm.web  replace: image (quay.io/example/os:1 has moved) (disk rebuilt, DATA ON IT IS LOST)
+ -/+ vm.web  replace: image (quay.io/example/os:1 has moved, sha256:0f3c5a7be912 to sha256:9d41e6c0b85f) (disk rebuilt, DATA ON IT IS LOST)
 ```
 
 - So a tag that is rebuilt upstream rebuilds the VM at the next `up`, which
   asks first, as for any replace; `up -y` does not ask. A name with a digest
   in it never moves and is the way to hold a VM still.
+- Pinning a VM to the image it has keeps its disk: when `image` becomes a
+  name with the digest its disk was built from, the plan is an update, which
+  restarts the VM. `spawnah inspect web` shows that digest as `image_digest`.
+  The digest of a multi-platform index is taken too, if the registry can be
+  asked which image it stands for on this host; if it cannot, the plan says
+  so and is a replace. Any other change of `image` is a replace. The guest
+  goes on following the name it was installed with (below).
 - An image that cannot be looked up gets a `note:` line and is planned as if
   it had not moved: with no network, or a name that gives no registry. A
   plan with nothing else in it then says that it could not check, and does

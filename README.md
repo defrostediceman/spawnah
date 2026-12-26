@@ -27,7 +27,7 @@ sudo spawnah destroy -f examples/lab.toml        # remove everything, disks incl
 
 ```
    ~ network.lan  update: subnet (restarts the network and what is on it)
- -/+ vm.web       replace: disk (disk rebuilt, DATA ON IT IS LOST)
+ -/+ vm.web       replace: install (disk rebuilt, DATA ON IT IS LOST)
 
 Plan: 1 to update, 1 to replace.
 ```

@@ -6,9 +6,12 @@ package plan
 import (
 	"bytes"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/resource"
 )
@@ -211,13 +214,90 @@ func TestMovedImageIsAReplace(t *testing.T) {
 	}
 	d[1].ImageDigest = "sha256:new"
 	got := Diff(d, existing)
-	if len(got) != 1 || got[0].Op != Replace || !strings.Contains(describe(got[0]), "has moved") {
+	if len(got) != 1 || got[0].Op != Replace || !strings.Contains(describe(got[0]), "has moved, sha256:old to sha256:new)") ||
+		got[0].ImageFrom != "sha256:old" || got[0].ImageTo != "sha256:new" {
 		t.Errorf("moved: %v", summarise(got))
 	}
 	// A VM whose disk was built before digests were recorded is left alone.
 	existing[1].ImageDigest = ""
 	if got := Diff(d, existing); len(got) != 0 {
 		t.Errorf("no recorded digest: %v", summarise(got))
+	}
+}
+
+// A VM keeps its disk when it only has to grow, and when its image is now
+// named by the digest the disk was built from. Anything else replaces it.
+func TestDiskIsKept(t *testing.T) {
+	built, other, index := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64), "sha256:"+strings.Repeat("c", 64)
+	const tag = `image = "quay.io/example/os:1"`
+	pin := func(digest string) string { return `image = "quay.io/example/os@` + digest + `"` }
+	const kept = "image (pinned to what the disk was built from)"
+	of := func(keys string) resource.Resource {
+		t.Helper()
+		c, err := config.Parse("project = \"lab\"\n[vm.web]\n"+keys+"\n", t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resource.FromConfig(c)[0]
+	}
+	file := `disk_from = "` + filepath.Join(t.TempDir(), "d.raw") + `"`
+	if err := os.WriteFile(strings.Split(file, `"`)[1], nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, was, now string
+		// digest is what the image was found to stand for, and recorded what
+		// is on record, if not built.
+		digest, recorded string
+		noSpec           bool
+		op               Op
+		says             string
+		asks             bool
+	}{
+		{name: "grows", was: tag, now: tag + "\ndisk = \"20G\"", op: Update, says: "disk (10G to 20G)"},
+		{name: "grows with another change", was: tag, now: tag + "\ndisk = \"20G\"\ncpus = 2", op: Update, says: "cpus, disk (10G to 20G)"},
+		{name: "shrinks", was: tag, now: tag + "\ndisk = \"8G\"", op: Replace, says: "disk"},
+		{name: "grows, no spec on record", was: tag, now: tag + "\ndisk = \"20G\"", noSpec: true, op: Replace},
+		{name: "grows, another filesystem", was: tag, now: tag + "\ndisk = \"20G\"\ninstall.filesystem = \"ext4\"", op: Replace, says: "disk, install"},
+		{name: "grows, another image", was: tag, now: "image = \"quay.io/example/os:2\"\ndisk = \"20G\"", op: Replace, says: "disk, image"},
+		{name: "grows, ephemeral", was: tag + "\nephemeral = true", now: tag + "\nephemeral = true\ndisk = \"20G\"", op: Replace, says: "disk"},
+		{name: "a copy grows", was: file, now: file + "\ndisk = \"20G\"", op: Update, says: "disk (10G to 20G)"},
+		{name: "an import grows", was: "disk_import = \"" + other + "\"", now: "disk_import = \"" + other + "\"\ndisk = \"20G\"", op: Update, says: "disk (10G to 20G)"},
+		{name: "another import", was: "disk_import = \"" + other + "\"", now: "disk_import = \"" + index + "\"\ndisk = \"20G\"", op: Replace, says: "disk, disk_import"},
+		{name: "pinned", was: tag, now: pin(built), op: Update, says: kept},
+		{name: "pinned & grows", was: tag, now: pin(built) + "\ndisk = \"20G\"", op: Update, says: "disk (10G to 20G), " + kept},
+		{name: "pinned to an index", was: tag, now: pin(index), digest: built, op: Update, says: kept},
+		{name: "pinned to an index not looked up", was: tag, now: pin(index), op: Replace, says: "image", asks: true},
+		{name: "pinned to another", was: tag, now: pin(index), digest: other, op: Replace, says: "image", asks: true},
+		{name: "pinned, nothing on record", was: tag, now: pin(built), recorded: "none", op: Replace, says: "image"},
+		{name: "pinned, another filesystem", was: tag, now: pin(built) + "\ninstall.filesystem = \"ext4\"", op: Replace, says: "image, install"},
+		{name: "pinned from the start, now with a tag", was: pin(built), now: `image = "quay.io/example/os:1@` + built + `"`, recorded: "none", op: Update, says: kept},
+		{name: "pinned from the start, now on a mirror", was: pin(built), now: `image = "mirror.example/os@` + built + `"`, recorded: "none", op: Update, says: kept},
+		{name: "pinned to an index, now with a tag", was: pin(index), now: `image = "quay.io/example/os:1@` + index + `"`, op: Update, says: kept},
+		{name: "pinned from the start, now to another", was: pin(built), now: pin(other), recorded: "none", op: Replace, says: "image"},
+		{name: "pinned from the start, now a tag", was: pin(built), now: tag, recorded: "none", op: Replace, says: "image"},
+		{name: "another tag of the same image", was: tag, now: `image = "quay.io/example/os:2"`, digest: built, op: Replace, says: "image"},
+	} {
+		was, now := of(c.was), of(c.now)
+		now.ImageDigest = c.digest
+		e := have(was)
+		e.Spec, e.ImageDigest = was.SpecJSON(), built
+		if c.noSpec {
+			e.Spec = ""
+		}
+		if c.recorded == "none" {
+			e.ImageDigest = ""
+		}
+		got := Diff([]resource.Resource{now}, []host.Existing{e})
+		if len(got) != 1 || got[0].Op != c.op || strings.Join(got[0].Changes, ", ") != c.says {
+			t.Errorf("%s: %+v", c.name, got)
+		}
+		if asks := AsksPin(&now, &e); asks != c.asks {
+			t.Errorf("%s: asks for the digest: %v", c.name, asks)
+		}
+		if got := DiffReplacing([]resource.Resource{now}, []host.Existing{e}, []string{"web"}); len(got) != 1 || got[0].Op != Replace {
+			t.Errorf("%s, with --replace: %+v", c.name, got)
+		}
 	}
 }
 
@@ -236,7 +316,7 @@ func TestMovedImageOfEphemeralVMIsARefresh(t *testing.T) {
 	}
 	var out strings.Builder
 	Render(&out, actions)
-	if !strings.Contains(out.String(), "^ vm.job  refresh: image (quay.io/example/os:1 has moved) (a new disk from its next start; nothing is stopped)") ||
+	if !strings.Contains(out.String(), "^ vm.job  refresh: image (quay.io/example/os:1 has moved, sha256:old to sha256:new) (a new disk from its next start; nothing is stopped)") ||
 		!strings.Contains(out.String(), "Plan: 1 to refresh.") {
 		t.Errorf("plan:\n%s", out.String())
 	}

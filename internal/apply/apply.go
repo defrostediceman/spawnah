@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -389,8 +390,16 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 		if err != nil {
 			return err
 		}
+		if act.Op == plan.Update && act.Existing.DiskHash != r.DiskHash {
+			// Before the unit records the size: cut short here, the next
+			// run plans the same again.
+			if err := growDisk(filepath.Join(a.path(resource.VMDir(r.Project, r.Name)), "disk.raw"), r.VM.Disk); err != nil {
+				return fmt.Errorf("growing the disk: %w", err)
+			}
+		}
 		if from != "" {
-			r.Base = from
+			// An update builds a disk that had gone from the image as it is.
+			r.Base, r.ImageDigest = from, act.Desired.ImageDigest
 		}
 		if digest != "" {
 			r.ImageDigest = digest
@@ -836,6 +845,25 @@ func (a *Applier) prepareVM(ctx context.Context, r resource.Resource, lookedUp b
 		return "", "", err
 	}
 	return from, digest, a.prepareFiles(r, dir)
+}
+
+// growDisk makes a VM's disk at least size bytes. One that is larger, as a
+// copy of a larger file is, is left so.
+func growDisk(disk string, size uint64) error {
+	f, err := os.OpenFile(disk, os.O_RDWR, 0) //nolint:gosec // built from validated names
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	// To the end, not Stat: it may be a link to a block device.
+	have, err := f.Seek(0, io.SeekEnd)
+	if err != nil || uint64(have) >= size { //nolint:gosec // a size is never negative
+		return err
+	}
+	if err := f.Truncate(int64(size)); err != nil { //nolint:gosec // one too large comes out negative, which is refused
+		return err
+	}
+	return f.Sync()
 }
 
 func noImage(v *resource.VM) bool { return v.DiskFrom != "" || v.DiskImport != "" || v.UKI != "" }

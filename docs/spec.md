@@ -20,7 +20,7 @@ other key:
 | `vm.NAME.cpus` | `1` | |
 | `vm.NAME.memory` | `2G` | At least 256M |
 | `vm.NAME.uki` | none | A unified kernel image (`.efi`) the VM boots directly, with no disk, in place of an image. A new file is a restart. See [UKIs](vms.md#ukis) |
-| `vm.NAME.disk` | `10G` | At least 4G. Not for a VM with `uki` |
+| `vm.NAME.disk` | `10G` | At least 4G. A larger one grows the disk the VM has, which restarts it; a smaller one is a new disk. See [a larger disk](vms.md#a-larger-disk). Not for a VM with `uki` |
 | `vm.NAME.bridge` | none | A bridge the host already has. See [networks](networks.md) |
 | `vm.NAME.networks` | none | Up to 16 networks from the spec, a network card on each. See [several network cards](networks.md#several-network-cards) |
 | `vm.NAME.restart` | `on-failure` | When systemd starts the VM again after it stops by itself: `on-failure`, `always` (a guest that powers off is started again) or `never`. Not for an ephemeral VM, which is always started again. `systemctl stop` stops a VM whatever this says, and `up` starts one that is down unless it has `autostart = false`. Changing it restarts the VM |

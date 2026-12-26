@@ -208,7 +208,7 @@ An ephemeral VM whose image's tag has moved is not replaced on the spot. The
 plan shows a refresh:
 
 ```
-   ^ vm.run1  refresh: image (ghcr.io/example/runner:main has moved) (a new disk from its next start; nothing is stopped)
+   ^ vm.run1  refresh: image (ghcr.io/example/runner:main has moved, sha256:0f3c5a7be912 to sha256:9d41e6c0b85f) (a new disk from its next start; nothing is stopped)
 ```
 
 `up` puts a disk built from the new image beside the VM's own, and the VM
@@ -255,10 +255,31 @@ replace for it, which loses the disk and is `up`'s to do, with its question.
   plan shows them as updates, and `refresh` leaves them alone until one `up`
   has been run.
 
+## A larger disk
+
+Raising `disk` keeps the VM's disk: `up` makes the file larger and restarts
+the VM.
+
+```
+   ~ vm.web  update: disk (10G to 20G) (restarts the VM, disk kept)
+```
+
+- The guest sees a larger disk. Growing the partition and the file system on
+  it is the guest's job. A stock fedora-bootc 45 has a service for it that
+  runs at every boot, `bootc-generic-growpart.service`; it leaves a root on
+  LVM or LUKS alone.
+- An `up` that fails on the way leaves the change to be made by the next.
+- A disk that is larger already, as a copy made from a larger file is, stays
+  as it is.
+- A smaller `disk`, or a change to an `install` key or the image beside the
+  larger size, is a replace, with a new disk. So is any other size for an
+  ephemeral VM, and for a VM last made by a spawnah too old to have
+  recorded its spec in its unit.
+
 ## Data disks
 
 `data = "20G"` gives a VM a second disk that outlives the first. It is kept
-when the VM's disk is rebuilt for a new image, size or install option, and it is not thrown
+when the VM's disk is rebuilt for a new image or install option, and it is not thrown
 away with an ephemeral VM's root.
 
 - The guest sees an empty second virtio disk from early boot, `/dev/vdb` on the
@@ -352,7 +373,8 @@ disk      = "40G"
 
 - `up` copies the file, as raw, to be the VM's own disk, and grows the copy
   to `disk` if it is smaller. The file itself is never written, and nothing
-  of it is shared with the VM.
+  of it is shared with the VM. Raising `disk` later grows the VM's disk [as
+  for any VM](#a-larger-disk).
 - Once made, the VM's disk is its own. Changing the file changes nothing;
   `up --replace NAME` makes a new copy, losing what is on the VM's disk.
   Naming another file is a replace too.

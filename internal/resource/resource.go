@@ -180,6 +180,19 @@ type VM struct {
 	Secrets map[string]string `json:"secrets,omitempty"`
 }
 
+// DiskHash covers what the VM's disk is made from.
+func (v *VM) DiskHash() string {
+	return hash(diskSchema, struct {
+		Image      string
+		Disk       uint64
+		Install    *Install `json:",omitempty"`
+		DiskFrom   string   `json:",omitempty"`
+		DiskImport string   `json:",omitempty"`
+		// Which UKI is not: a VM that boots one has no disk.
+		UKI bool `json:",omitempty"`
+	}{v.Image, v.Disk, v.Install, v.DiskFrom, v.DiskImport, v.UKI != ""})
+}
+
 // NIC is a network card of a VM beyond its first.
 type NIC struct {
 	Network    string `json:"network,omitempty"`
@@ -419,17 +432,9 @@ func FromConfig(c *config.Config) []Resource {
 		}
 		out = append(out, Resource{
 			Project: c.Project, Kind: KindVM, Name: name,
-			Hash: hash(vmVersion(spec), spec),
-			DiskHash: hash(diskSchema, struct {
-				Image      string
-				Disk       uint64
-				Install    *Install `json:",omitempty"`
-				DiskFrom   string   `json:",omitempty"`
-				DiskImport string   `json:",omitempty"`
-				// Which UKI is not: a VM that boots one has no disk.
-				UKI bool `json:",omitempty"`
-			}{spec.Image, spec.Disk, spec.Install, spec.DiskFrom, spec.DiskImport, spec.UKI != ""}),
-			VM: spec,
+			Hash:     hash(vmVersion(spec), spec),
+			DiskHash: spec.DiskHash(),
+			VM:       spec,
 		})
 	}
 	return out

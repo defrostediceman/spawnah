@@ -158,9 +158,13 @@ func TestPlanLifecycle(t *testing.T) {
 		t.Fatalf("memory change: code %d\n%s", code, out)
 	}
 
-	f.writeSpec(strings.Replace(spec, `memory = "4G"`, `disk = "40G"`, 1))
+	f.writeSpec(strings.Replace(spec, `memory = "4G"`, `disk = "8G"`, 1))
 	if code, out := f.plan(); code != exitChanges || !strings.Contains(out, "-/+ vm.web  replace: disk, memory (") {
-		t.Fatalf("disk change: code %d\n%s", code, out)
+		t.Fatalf("smaller disk: code %d\n%s", code, out)
+	}
+	f.writeSpec(strings.Replace(spec, `memory = "4G"`, `disk = "40G"`, 1))
+	if code, out := f.plan(); code != exitChanges || !strings.Contains(out, "~ vm.web  update: disk (10G to 40G), memory (restarts the VM, disk kept)") {
+		t.Fatalf("larger disk: code %d\n%s", code, out)
 	}
 
 	f.writeSpec("project = \"lab\"\n")
@@ -1046,6 +1050,82 @@ func TestRefreshCommand(t *testing.T) {
 	unlock()
 }
 
+// A tag that has moved is shown with the digests it moved between, in full
+// for a program.
+func TestPlanShowsWhereATagMoved(t *testing.T) {
+	f := newFixture(t)
+	was, now := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	f.installAs(was)
+	f.env.digest = func(context.Context, string, string) (string, error) { return now, nil }
+	if code, out := f.plan(); code != exitChanges || !strings.Contains(out, "fedora-bootc:45 has moved, sha256:aaaaaaaaaaaa to sha256:bbbbbbbbbbbb)") {
+		t.Errorf("code %d\n%s", code, out)
+	}
+	f.out.Reset()
+	run(f.env, []string{"plan", "--json", "-f", f.specPath})
+	if out := f.out.String(); !strings.Contains(out, `"image_from": "`+was+`"`) || !strings.Contains(out, `"image_to": "`+now+`"`) {
+		t.Errorf("json:\n%s", out)
+	}
+}
+
+// installAs is install with each VM's disk on record as built from digest.
+func (f *fixture) installAs(digest string) {
+	f.t.Helper()
+	c, err := config.Load(f.specPath)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	for _, r := range resource.FromConfig(c) {
+		if r.Kind == resource.KindVM {
+			r.ImageDigest = digest
+		}
+		file := unit.Render(r, unit.Options{Bin: "/usr/local/bin/spawnah", UnitDir: f.env.unitDir})
+		if err := os.WriteFile(file.Path, []byte(file.Content), 0o644); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+}
+
+// Pinned to an index, an image is looked up to see that its disk was built
+// from it; once it is, or if nothing could come of it, it is not.
+func TestPlanLooksUpAPin(t *testing.T) {
+	f := newFixture(t)
+	platform, index := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	var asked []string
+	f.env.digest = func(_ context.Context, ref, _ string) (string, error) {
+		asked = append(asked, ref)
+		return platform, nil
+	}
+	pinTo := func(digest string) {
+		asked = nil
+		f.writeSpec(strings.Replace(spec, "fedora-bootc:45", "fedora-bootc:45@"+digest, 1))
+	}
+
+	pinTo(index)
+	if _, out := f.plan(); len(asked) != 0 || !strings.Contains(out, "2 to create") {
+		t.Errorf("a new VM: asked %q\n%s", asked, out)
+	}
+	f.writeSpec(spec)
+	f.installAs(platform)
+	pinTo(index)
+	if code, out := f.plan(); code != exitChanges || len(asked) != 1 || !strings.Contains(out, "~ vm.web  update: image (pinned to what the disk was built from) (restarts the VM, disk kept)") {
+		t.Errorf("pinned to the index: code %d, asked %q\n%s", code, asked, out)
+	}
+	pinTo(platform)
+	if code, out := f.plan(); code != exitChanges || len(asked) != 0 || !strings.Contains(out, "~ vm.web  update: image (pinned") {
+		t.Errorf("pinned to the image: code %d, asked %q\n%s", code, asked, out)
+	}
+	f.env.digest = func(context.Context, string, string) (string, error) { return "", errors.New("no route") }
+	pinTo(index)
+	if code, out := f.plan(); code != exitChanges || !strings.Contains(out, "-/+ vm.web  replace: image (") ||
+		!strings.Contains(out, "note: could not check whether vm.web's disk was built from quay.io/fedora/fedora-bootc:45@"+index+": no route") {
+		t.Errorf("registry unreachable: code %d\n%s", code, out)
+	}
+	f.installAs(platform)
+	if code, out := f.plan(); code != exitOK || strings.Contains(out, "note:") {
+		t.Errorf("made pinned: code %d\n%s", code, out)
+	}
+}
+
 // A plan with nothing in it does not say the host matches the spec when an
 // image could not be looked up: that much is not known.
 func TestPlanSaysWhatItCouldNotCheck(t *testing.T) {
@@ -1549,7 +1629,7 @@ func TestPlanChecksImagesBuiltHere(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.env.root = true
-	desired, unchecked := f.env.resolved(context.Background(), cfg, resource.KindVM, resource.KindContainer)
+	desired, unchecked := f.env.resolved(context.Background(), cfg, nil, resource.KindVM, resource.KindContainer)
 	if unchecked != 0 || len(asked) != 2 || !strings.HasPrefix(asked[0], "podman image inspect --format {{.Digest}} -- localhost/") {
 		t.Fatalf("unchecked %d, asked %q", unchecked, asked)
 	}
@@ -1561,7 +1641,7 @@ func TestPlanChecksImagesBuiltHere(t *testing.T) {
 	f.env.root = false
 	asked = nil
 	f.out.Reset()
-	if _, unchecked := f.env.resolved(context.Background(), cfg, resource.KindVM); unchecked != 1 || len(asked) != 0 ||
+	if _, unchecked := f.env.resolved(context.Background(), cfg, nil, resource.KindVM); unchecked != 1 || len(asked) != 0 ||
 		!strings.Contains(f.out.String(), "only root's podman has the images spawnah builds from") {
 		t.Errorf("not as root: unchecked %d, asked %q\n%s", unchecked, asked, f.out)
 	}

@@ -440,11 +440,16 @@ func (s *apiServer) planned(ctx context.Context, p specParams) (project string, 
 		return
 	}
 	var desired []resource.Resource
-	desired, unchecked = s.e.resolved(ctx, cfg, resource.KindVM)
-	if err = s.ceilings(ctx, project, desired); err != nil {
+	desired, unchecked = s.e.resolved(ctx, cfg, existing, resource.KindVM)
+	actions = plan.DiffReplacing(desired, existing, nil)
+	// A disk made afresh is as large as the spec says, whatever it was.
+	afresh := map[string]bool{}
+	for _, a := range actions {
+		afresh[a.ID()] = a.Op == plan.Create || a.Op == plan.Replace
+	}
+	if err = s.ceilings(ctx, project, desired, afresh); err != nil {
 		return
 	}
-	actions = plan.DiffReplacing(desired, existing, nil)
 	if check := s.e.vmspawnCheck(ctx, actions); check != nil {
 		for _, a := range actions {
 			if a.Desired != nil && a.Desired.VM != nil {
@@ -484,23 +489,41 @@ func (u *apiUsage) add(r resource.Resource) {
 }
 
 // ceilings refuses a spec that, with the client's other namespaces as they
-// are, would take more than the policy allows.
-func (s *apiServer) ceilings(ctx context.Context, project string, desired []resource.Resource) error {
+// are, would take more than the policy allows. afresh are the IDs of the VMs
+// that are given a new disk.
+func (s *apiServer) ceilings(ctx context.Context, project string, desired []resource.Resource, afresh map[string]bool) error {
 	var u apiUsage
-	// A VM's disk is as large as its import, if that is larger.
+	// A VM's disk is as large as its import, if that is larger, or as its file:
+	// an Apply that failed may have grown it for a unit that was taken back.
 	var serr error
-	counted := func(r resource.Resource) resource.Resource {
-		if r.VM != nil && r.VM.DiskImport != "" {
-			v := *r.VM
+	atLeast := func(size *uint64, path string) {
+		info, err := os.Stat(filepath.Join(s.e.dataRoot, path))
+		if err == nil {
+			*size = max(*size, uint64(info.Size())) //nolint:gosec // a size is never negative
+		} else if !errors.Is(err, os.ErrNotExist) {
+			serr = errors.Join(serr, err)
+		}
+	}
+	counted := func(project string, r resource.Resource, afresh bool) resource.Resource {
+		if r.VM == nil {
+			return r
+		}
+		v := *r.VM
+		if v.DiskImport != "" {
 			n, err := s.importSize(ctx, v.DiskImport)
 			serr = errors.Join(serr, err)
 			v.Disk = max(v.Disk, n)
-			r.VM = &v
 		}
+		if !afresh {
+			atLeast(&v.Disk, filepath.Join(resource.VMDir(project, r.Name), "disk.raw"))
+		}
+		// Kept whatever becomes of the disk, and by a spec that dropped it.
+		atLeast(&v.Data, resource.DataPath(project, r.Name))
+		r.VM = &v
 		return r
 	}
 	for _, r := range desired {
-		u.add(counted(r))
+		u.add(counted(project, r, afresh[r.ID()]))
 	}
 	_, records, err := s.apiProjects()
 	if err != nil {
@@ -515,7 +538,7 @@ func (s *apiServer) ceilings(ctx context.Context, project string, desired []reso
 			return err
 		}
 		for _, x := range existing {
-			u.add(counted(asMade(x)))
+			u.add(counted(other, asMade(x), false))
 		}
 	}
 	if serr != nil {
