@@ -83,6 +83,7 @@ Checked by hand on Fedora 45, systemd 262.1, bootc 1.17.1, with `quay.io/fedora/
 - A DHCP message names its client in a field of its own (`chaddr`, 36 bytes into the UDP header), which nothing ties to the frame's source MAC: a release in another client's name is otherwise accepted.
 - Frames between two ports of a bridge pass the bridge family's forward hook, the host's own traffic does not: a rule there that drops tap to tap (`iifname "vt-*" oifname "vt-*"`) keeps guests apart and leaves each its way to the host. Guests could still reach each other through the host's routing, out of the bridge they came in by, which a rule in the network's `inet` table has to stop.
 - A VM given `bridge = "virbr0"`, a bridge libvirt made for its `default` network, has its tap attached there, takes an address from libvirt's own DHCP server under its stable MAC (so a reservation in libvirt's network by MAC holds), and reaches the gateway and the outside. Destroying the VM leaves the bridge, libvirt's network and the host's nftables tables as they were. So VMs can move from libvirt to spawnah one at a time on the network they are already on.
+- NetworkManager 1.58.1 drops a tap it did not attach itself whenever it activates a bridge's connection again. `nmcli con up br0` on a bridge that is up keeps the bridge, with its index, and leaves the tap up with no master; `con down` or `dev disconnect`, then `con up`, removes the bridge and makes another. `nmcli dev reapply br0` leaves the tap where it is.
 
 ## Image digests
 

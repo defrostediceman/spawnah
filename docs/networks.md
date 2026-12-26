@@ -84,9 +84,17 @@ bridge = "br0"
 - The bridge must exist when `up` runs. When the VM starts, at boot for
   instance, it waits 30 seconds for the bridge and is then tried again a few
   times before it is left stopped; with `restart = "never"`, not at all.
-- A bridge that is removed and made again while the VM runs, as restarting
-  its connection in NetworkManager does, leaves the VM cut off until it is
-  restarted.
+- A running VM that comes off the bridge is put back within a few seconds,
+  each of its cards by itself, and the VM's journal says so. That is what
+  happens when the bridge is removed and made again, or its connection is
+  restarted in NetworkManager, with `nmcli con up` alone too. A VM started
+  before spawnah did this stays cut off until it is restarted, and so does a
+  container on a bridge of the host's.
+- So a card taken off with `ip link set TAP nomaster` does not stay off. To
+  keep a card off its network, set its tap down with `ip link set TAP down`,
+  which holds until the VM's next start, or stop the VM. Moving it to another
+  bridge is not enough: spawnah leaves it there, but puts it back on its own
+  if that bridge is removed or drops it.
 - The VM's MAC address is the same on every start, so an address can be
   reserved for it where that network's addresses come from. `status` shows
   it, and `mac` sets it. Left to spawnah it differs from host to host.

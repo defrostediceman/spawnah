@@ -110,6 +110,7 @@ From the same operators, moving their remaining VMs (17 made by hand, copied in 
 | Several host bridges on one VM | A VM's cards may each be on a network of the spec or a bridge the host owns, in a list. spawnah still only attaches to a host bridge |
 | A MAC for every card, in a stable order | The guest's DHCP reservations, firewall rules and network profiles hold today's MACs. The first card's `mac` already exists; this gives every card one |
 | A network that gives no default route | Built. `network.NAME.default_route = false`: DHCP sends no router or DNS servers, for a guest whose default route is on another card |
+| A running VM put back on a host bridge it has come off | Built. A bridge that is made again drops its VMs, and so does one NetworkManager activates again. The process that runs the VM looks every two seconds, so nothing restarts and the unit is as it was. It only attaches: the bridge stays the host's, and a card on another bridge, or set down, is left alone. A container on a host bridge has no such process and stays cut off |
 | A fixed PCI slot per card | Built. Every card, the first too, is at an address of spawnah's, so guest interface names stay the same across spawnah and systemd versions |
 
 ### A local API for a lab platform
@@ -135,7 +136,6 @@ In scope, not needed yet.
 |---|---|
 | A guest's kernel panic acted on for a VM that keeps its disk | QEMU ends with status 0 on one, so `Restart=on-failure` would leave the VM off. It needs something that reads QEMU's events |
 | DHCP classless static routes | A network with a way out already gives a VM a default route through the host, so there is nothing yet for such a route to add |
-| Reattaching a VM when the host's bridge is made again | Binding the VM's unit to the bridge's device unit would restart it; untested |
 | A limit on how much an ephemeral VM may write | Its throwaway layer grows with the guest's writes, up to the disk's size |
 | Ephemeral VMs sharing one disk instead of a copy each | vmspawn allows it; needs base-disk pruning to know about them first |
 | Container GPUs and seccomp changes | After containers on networks |

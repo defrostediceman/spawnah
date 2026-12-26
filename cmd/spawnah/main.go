@@ -194,6 +194,8 @@ type env struct {
 	consoleDir string
 	// netDown removes what a network's daemon may have left behind.
 	netDown func(bridge, owner string) error
+	// keepOnBridges puts a VM's cards back on the host's bridges.
+	keepOnBridges func(ctx context.Context, cards []network.Card, every time.Duration, logf func(format string, args ...any))
 	// failed, if set, is told of each action of a plan that fails.
 	failed    func(id string, err error)
 	onConsole func(ctx context.Context, socket, command string, out io.Writer) (int, error)
@@ -261,6 +263,7 @@ func main() {
 		journal:       runJournal,
 		installUpdate: installUpdate,
 		netDown:       network.Down,
+		keepOnBridges: network.KeepOnBridges,
 
 		stdoutTerminal: isTerminal(os.Stdout),
 	}
