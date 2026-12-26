@@ -269,3 +269,60 @@ One of these puts the container on a network the host is on, beside any
   must reach, or give the host a macvlan of its own on the NIC.
 - spawnah's firewall is not on these networks: the container is reached
   there as the network allows.
+
+### One container on a VLAN
+
+Name the host's interface for that VLAN in place of the NIC:
+
+```toml
+[container.camera]
+image   = "docker.io/library/busybox:1"
+command = ["httpd", "-f", "-p", "80", "-h", "/home"]
+macvlan = "enp1s0.20"
+address = "192.168.20.50/24"
+gateway = "192.168.20.1"
+```
+
+- The switch port has to carry the VLAN tagged. The container sees untagged
+  frames, and nothing of the NIC's own network or its other VLANs.
+- `ipvlan` and `interface` take such an interface as well, and `bridge` a
+  bridge of the host's with it as a port.
+- With no `networks` of the spec's, that VLAN is the only network it is on.
+
+spawnah does not make that interface: the host does, at boot, and a start
+waits for one that is late. With systemd-networkd, VLAN 20 on `enp1s0`, with
+no address for the host there, is three files:
+
+```ini
+# /etc/systemd/network/25-vlan20.netdev
+[NetDev]
+Name=enp1s0.20
+Kind=vlan
+
+[VLAN]
+Id=20
+```
+
+```ini
+# /etc/systemd/network/25-vlan20.network
+[Match]
+Name=enp1s0.20
+
+[Network]
+LinkLocalAddressing=no
+IPv6AcceptRA=no
+
+[Link]
+RequiredForOnline=no
+```
+
+```ini
+# /etc/systemd/network/10-uplink.network.d/vlan20.conf
+[Network]
+VLAN=enp1s0.20
+```
+
+The last adds the VLAN to the NIC: its directory is named after the
+`.network` file that `networkctl status enp1s0` shows for it. Without the
+second, the interface is made but stays down. `networkctl reload` applies
+them. A `.link` file cannot make a VLAN, but can give the NIC a fixed name.
