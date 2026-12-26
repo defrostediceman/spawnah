@@ -192,7 +192,7 @@ inject = { hostname = "web", root_ssh_keys = ["ssh-ed25519 AAAA one", "ssh-ed255
 	svc := files[UnitDir+"/vmspawn-lab-web.service"]
 	check(t, "unit", svc, []string{
 		"ExecStart=/usr/bin/systemd-vmspawn --machine=lab-web --image=/var/lib/vmspawn/lab-web/disk.raw --cpus=2 --ram=2147483648 --console=headless --keep-unit --ephemeral",
-		"--bind-volume=fs:spawnah-lab-web::read-only=no",
+		"--bind-volume=fs:spawnah-lab-web::read-only=no,create=open",
 		"--tpm=yes --tpm-state=/var/lib/vmspawn/lab-web/tpm",
 		"--set-credential=system.hostname:web",
 		`"--set-credential=ssh.authorized_keys.root:ssh-ed25519 AAAA one\\nssh-ed25519 AAAA two\\n"`,
