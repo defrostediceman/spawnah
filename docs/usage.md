@@ -316,11 +316,19 @@ restarts it, as for any VM; one that is stopped stays stopped.
 
 `status` shows each resource's state, how many times systemd has restarted it
 since it was last started by `up` or by hand, and its address. For an
-ephemeral VM the restarts are mostly its guest powering off. Under the table
-it says what is wrong with a VM that has credential commands and is not up,
-or whose guest has not reported its `healthy_status`, the same for the whole
-host as for one spec: for the whole host each is named with its project, as
-`lab/vm.run1`. As root, since when it has been in trouble and what last went wrong:
+ephemeral VM the restarts are mostly its guest powering off. The address of a
+VM or container is the one its network has leased it, or `no lease yet` while
+it runs without one. A container that is only on a network of the host's shows
+its fixed `address`, running or not. When spawnah knows none, as for a guest
+that is stopped or a VM that is only on a bridge of the host's, it is the MAC
+of its card, as `mac` and the MAC. `-` is for one with no card of its own. It
+is also for a VM that `up` has not made yet, if its first card is on a network
+of the spec's. For the whole host and for one spec it is what is installed: an
+edit of the spec shows once `up` has made it. Under the table it says what is
+wrong with a VM that has credential commands and is not up, or whose guest has
+not reported its `healthy_status`, the same for the whole host as for one
+spec: for the whole host each is named with its project, as `lab/vm.run1`. As
+root, since when it has been in trouble and what last went wrong:
 
 ```
 vm.run1 has been in trouble since 2026-12-05 11:26:19 (credential runner.token: /usr/local/bin/mint-token: took longer than 30s); it is tried again, more slowly the longer this lasts
@@ -333,7 +341,7 @@ said on stderr.
 
 ```
 RESOURCE  STATE       RESTARTS  ADDRESS
-vm.run1   activating  12        -
+vm.run1   activating  12        mac 52:54:00:12:34:56
 
 vm.run1: the command for credential runner.token failed (exit status 1) at Sat 2026-12-05 11:09:08 GMT; see why with: journalctl -e -u spawnah-lab-vm-run1.service
 ```

@@ -7,11 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"text/tabwriter"
 
+	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/resource"
 )
@@ -67,13 +69,7 @@ func cmdHostStatus(ctx context.Context, e env, runningOnly bool) (int, error) {
 // installedRows is what status shows of installed resources, from their units
 // alone.
 func (e env) installedRows(ctx context.Context, xs []host.Existing) []statusRow {
-	switches := map[string]bool{}
-	for _, x := range xs {
-		var n resource.Network
-		if x.Kind == resource.KindNetwork && json.Unmarshal([]byte(x.Spec), &n) == nil {
-			switches[x.Project+"\x00"+x.Name] = n.Mode == "switch"
-		}
-	}
+	switches := switchesOf(xs)
 	rows := make([]statusRow, 0, len(xs))
 	for _, x := range xs {
 		state := e.systemd.State(ctx, x.UnitName())
@@ -81,16 +77,37 @@ func (e env) installedRows(ctx context.Context, xs []host.Existing) []statusRow 
 			continue
 		}
 		row := statusRow{Project: x.Project, ID: x.ID(), Kind: kindWord(x.ID()), Name: x.Name, State: state}
-		n, failed := e.systemd.Health(ctx, x.UnitName())
-		if n >= 0 {
-			row.Restarts = &n
-		}
-		installedAddress(e, x, state, switches, &row)
-		e.unitNotes(&row, x, failed)
+		e.fillInstalled(ctx, &row, x, switches)
 		rows = append(rows, row)
 	}
 	return rows
 }
+
+// fillInstalled fills in what a row says of an installed resource besides its
+// state, the same for the whole host as for one spec. It goes by the unit,
+// which is what the resource runs as: a spec may have been edited since.
+func (e env) fillInstalled(ctx context.Context, row *statusRow, x host.Existing, switches map[string]bool) {
+	n, failed := e.systemd.Health(ctx, x.UnitName())
+	if n >= 0 {
+		row.Restarts = &n
+	}
+	e.fillAddress(row, x, switches)
+	e.unitNotes(row, x, failed)
+}
+
+// switchesOf is which of the networks among xs are switches, by switchKey.
+func switchesOf(xs []host.Existing) map[string]bool {
+	switches := map[string]bool{}
+	for _, x := range xs {
+		var n resource.Network
+		if x.Kind == resource.KindNetwork && json.Unmarshal([]byte(x.Spec), &n) == nil {
+			switches[switchKey(x.Project, x.Name)] = n.Mode == config.ModeSwitch
+		}
+	}
+	return switches
+}
+
+func switchKey(project, network string) string { return project + "\x00" + network }
 
 func statusAddress(row statusRow) string {
 	switch {
@@ -109,7 +126,10 @@ func statusAddress(row statusRow) string {
 	}
 }
 
-func installedAddress(e env, x host.Existing, state string, switches map[string]bool, row *statusRow) {
+// fillAddress fills in a network's subnet and bridge, or a guest's address and
+// MAC, from the spec x records.
+func (e env) fillAddress(row *statusRow, x host.Existing, switches map[string]bool) {
+	var cards []resource.NIC
 	switch x.Kind {
 	case resource.KindNetwork:
 		var n resource.Network
@@ -126,46 +146,31 @@ func installedAddress(e env, x host.Existing, state string, switches map[string]
 		}
 		if len(c.NICs) == 0 && c.HostLink != nil {
 			row.Address, _, _ = strings.Cut(c.HostLink.Address, "/")
-			return
 		}
-		if len(c.NICs) > 0 {
-			nic := c.NICs[0]
-			for _, candidate := range c.NICs {
-				if candidate.Network != "" && !switches[x.Project+"\x00"+candidate.Network] {
-					nic = candidate
-					break
-				}
-			}
-			row.MAC = nic.MAC
-			if state == "active" {
-				if nic.Network != "" && !switches[x.Project+"\x00"+nic.Network] {
-					row.awaited = e.leasedAddress(row, x.Project, nic.Network, row.MAC)
-				}
-			}
-		}
+		cards = c.NICs
 	case resource.KindVM:
 		var vm resource.VM
 		if json.Unmarshal([]byte(x.Spec), &vm) != nil {
 			return
 		}
-		network, mac := "", ""
-		if vm.Network != "" && !switches[x.Project+"\x00"+vm.Network] {
-			network, mac = vm.Network, vm.MAC
+		if vm.Network != "" || vm.HostBridge != "" {
+			cards = append(cards, resource.NIC{Network: vm.Network, HostBridge: vm.HostBridge, MAC: vm.MAC})
 		}
-		for _, nic := range vm.NICs {
-			if network == "" && nic.Network != "" && !switches[x.Project+"\x00"+nic.Network] {
-				network, mac = nic.Network, nic.MAC
-			}
-		}
-		if mac == "" {
-			network, mac = vm.Network, vm.MAC
-			if network == "" && len(vm.NICs) > 0 {
-				network, mac = vm.NICs[0].Network, vm.NICs[0].MAC
-			}
-		}
-		row.MAC = mac
-		if state == "active" && network != "" && !switches[x.Project+"\x00"+network] {
-			row.awaited = e.leasedAddress(row, x.Project, network, mac)
-		}
+		cards = append(cards, vm.NICs...)
+	}
+	if len(cards) == 0 {
+		return
+	}
+	// The first card on a network of the spec's that gives out addresses is
+	// the one with an address spawnah knows; a switch gives none to wait for.
+	// With none it is the first on any of them, and then the first of all.
+	leases := func(c resource.NIC) bool { return c.Network != "" && !switches[switchKey(x.Project, c.Network)] }
+	i := slices.IndexFunc(cards, leases)
+	if i < 0 {
+		i = max(0, slices.IndexFunc(cards, func(c resource.NIC) bool { return c.Network != "" }))
+	}
+	row.MAC = cards[i].MAC
+	if row.State == "active" && leases(cards[i]) {
+		row.awaited = e.leasedAddress(row, x.Project, cards[i].Network, cards[i].MAC)
 	}
 }

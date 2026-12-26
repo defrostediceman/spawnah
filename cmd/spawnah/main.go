@@ -1578,84 +1578,43 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 
 func (e env) statusRows(ctx context.Context, cfg *config.Config) []statusRow {
 	rows := []statusRow{}
-	// A running VM has the MAC its unit was installed with, which is not
-	// the spec's if that was edited since.
-	macs := map[string]string{}
 	installed := map[string]host.Existing{}
-	if existing, err := host.Discover(e.unitDir, cfg.Project); err == nil {
-		for _, x := range existing {
-			installed[x.ID()] = x
-			if vm, ok := recordedGuest(x); ok && x.Kind == resource.KindVM {
-				macs[x.Name] = vm.MAC
-			}
-		}
+	existing, _ := host.Discover(e.unitDir, cfg.Project)
+	for _, x := range existing {
+		installed[x.ID()] = x
 	}
-	for _, r := range resource.FromConfig(cfg) {
+	// A resource with no unit, or whose unit could not be read, is shown as
+	// the spec has it.
+	resources := resource.FromConfig(cfg)
+	planned := make([]host.Existing, 0, len(resources))
+	for _, r := range resources {
+		path := unit.Path(r.Project, r.Kind, r.Name, unit.Options{UnitDir: e.unitDir})
+		planned = append(planned, host.Existing{Project: r.Project, Kind: r.Kind, Name: r.Name, UnitPath: path, Spec: r.SpecJSON()})
+	}
+	installedSwitches, plannedSwitches := switchesOf(existing), switchesOf(planned)
+	for i, r := range resources {
 		if !e.picked(cfg, r.Kind, r.Name) || e.running && r.Kind == resource.KindNetwork {
 			continue
 		}
-		st := "absent"
-		row := statusRow{ID: r.ID(), Kind: kindWord(r.ID()), Name: r.Name}
-		path := unit.Path(r.Project, r.Kind, r.Name, unit.Options{UnitDir: e.unitDir})
-		if _, err := os.Stat(path); err == nil {
-			st = e.systemd.State(ctx, r.UnitName())
-			row.State = st
-			n, failed := e.systemd.Health(ctx, r.UnitName())
-			if n >= 0 {
-				row.Restarts = &n
-			}
-			x, ok := installed[r.ID()]
-			if !ok {
-				x = host.Existing{Project: r.Project, Kind: r.Kind, Name: r.Name, UnitPath: path, Spec: r.SpecJSON()}
-			}
-			e.unitNotes(&row, x, failed)
+		x, switches := planned[i], plannedSwitches
+		if was, ok := installed[r.ID()]; ok {
+			x, switches = was, installedSwitches
 		}
-		if e.running && st != "active" {
+		row := statusRow{ID: r.ID(), Kind: kindWord(r.ID()), Name: r.Name, State: "absent"}
+		_, err := os.Stat(x.UnitPath)
+		if err == nil {
+			row.State = e.systemd.State(ctx, x.UnitName())
+		}
+		if e.running && row.State != "active" {
 			continue
 		}
-		row.State = st
-		switch {
-		case r.Kind == resource.KindNetwork:
-			row.Bridge = r.Network.Bridge
-			if r.Network.Subnet.IsValid() {
-				row.Subnet = r.Network.Subnet.String()
-			}
-		case r.Kind == resource.KindContainer && len(r.Container.NICs) == 0:
-			if hl := r.Container.HostLink; hl != nil {
-				row.Address, _, _ = strings.Cut(hl.Address, "/")
-			}
-		case r.Kind == resource.KindContainer:
-			nic := r.Container.NICs[0]
-			row.MAC = nic.MAC
-			if st == "active" && cfg.Networks[nic.Network].Mode != config.ModeSwitch {
-				e.leasedAddress(&row, r.Project, nic.Network, nic.MAC)
-			}
-		default:
-			// The first card on a network of the spec's that gives out
-			// addresses is the one with an address spawnah knows; a switch
-			// gives none to wait for.
-			type card struct{ network, mac string }
-			var cards []card
-			if r.VM.Network != "" && st == "active" {
-				cards = append(cards, card{r.VM.Network, macs[r.Name]})
-			}
-			for _, n := range r.VM.NICs {
-				if n.Network != "" {
-					cards = append(cards, card{n.Network, n.MAC})
-				}
-			}
-			if r.VM.HostBridge != "" {
-				row.MAC = r.VM.MAC
-			}
-			i := slices.IndexFunc(cards, func(c card) bool { return cfg.Networks[c.network].Mode != config.ModeSwitch })
-			switch {
-			case i >= 0:
-				row.MAC = cards[i].mac
-				if st == "active" {
-					row.awaited = e.leasedAddress(&row, r.Project, cards[i].network, cards[i].mac)
-				}
-			case len(cards) > 0:
-				row.MAC = cards[0].mac
+		if err == nil {
+			e.fillInstalled(ctx, &row, x, switches)
+		} else {
+			e.fillAddress(&row, x, switches)
+			// The MAC of a VM on a network is shown once the VM is made.
+			if r.VM != nil && r.VM.Network != "" {
+				row.MAC = ""
 			}
 		}
 		rows = append(rows, row)
