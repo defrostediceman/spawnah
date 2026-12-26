@@ -76,7 +76,8 @@ type dhcpConn struct {
 	net.PacketConn // reads
 	out            net.PacketConn
 	// held keeps UDP port 67 bound on the gateway so the kernel does not
-	// answer a unicast renewal with "port unreachable".
+	// answer a unicast renewal with "port unreachable". It is bound to the
+	// bridge too: other DHCP servers of the host's have the port elsewhere.
 	held *net.UDPConn
 }
 
@@ -89,7 +90,7 @@ func (c *dhcpConn) Close() error {
 	return c.PacketConn.Close()
 }
 
-func newDHCPConn(bridge string, gateway net.IP) (*dhcpConn, error) {
+func newDHCPConn(bridge string, gateway net.IP, logf func(string, ...any)) (*dhcpConn, error) {
 	ifc, err := net.InterfaceByName(bridge)
 	if err != nil {
 		return nil, err
@@ -100,7 +101,10 @@ func newDHCPConn(bridge string, gateway net.IP) (*dhcpConn, error) {
 	}
 	// Best effort: without it renewals still work, the client just also gets
 	// an ICMP error it ignores.
-	held, _ := net.ListenUDP("udp4", &net.UDPAddr{IP: gateway, Port: dhcpv4.ServerPort})
+	held, err := server4.NewIPv4UDPConn(bridge, &net.UDPAddr{IP: gateway, Port: dhcpv4.ServerPort})
+	if err != nil {
+		logf("dhcp: port %d is not held on %s: %v", dhcpv4.ServerPort, bridge, err)
+	}
 	return &dhcpConn{
 		PacketConn: nclient4.NewBroadcastUDPConn(raw, &net.UDPAddr{Port: dhcpv4.ServerPort}),
 		out:        nclient4.NewBroadcastUDPConn(raw, &net.UDPAddr{IP: gateway, Port: dhcpv4.ServerPort}),
@@ -109,7 +113,7 @@ func newDHCPConn(bridge string, gateway net.IP) (*dhcpConn, error) {
 }
 
 func (s *dhcpServer) serve(bridge string) (srv *server4.Server, stopped <-chan error, err error) {
-	conn, err := newDHCPConn(bridge, net.IP(s.pool.Gateway().AsSlice()))
+	conn, err := newDHCPConn(bridge, net.IP(s.pool.Gateway().AsSlice()), s.logf)
 	if err != nil {
 		return nil, nil, err
 	}
