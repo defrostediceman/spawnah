@@ -227,10 +227,11 @@ VM that takes one job at a time. Nothing is stopped and nothing is asked,
 since such a VM keeps nothing on its disk. The TPM's state and the firmware's
 variables start afresh with the new disk.
 
-`spawnah refresh` does only that part of a plan, and the restart of a running
-container whose image is all that has moved, and leaves the rest to `up`, so
-it is safe to run unattended. A timer keeps the VMs and containers on the
-current image:
+`spawnah refresh` does only that part of a plan, the restart of a running
+container whose image is all that has moved, and the writing of a network's
+unit as a new version of spawnah has it, which restarts nothing. It leaves
+the rest to `up`, so it is safe to run unattended. A timer keeps the VMs and
+containers on the current image:
 
 ```ini
 # /etc/systemd/system/spawnah-refresh.service

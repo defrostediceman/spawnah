@@ -1193,8 +1193,8 @@ func superseded(actions []plan.Action) []string {
 	return names
 }
 
-// cmdRefresh applies the part of a plan that can be left to a timer: new
-// disks for ephemeral VMs whose image has moved.
+// cmdRefresh applies the part of a plan that can be left to a timer: see
+// refreshes.
 func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error) {
 	e.leaveStopped = true
 	existing, err := discover(ctx, e, cfg.Project)
@@ -1230,19 +1230,20 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 		}
 		plan.Render(e.stdout, actions)
 		fmt.Fprintln(e.stdout)
-		// The VMs' new disks first, then each container on its own: one that
-		// cannot be restarted holds up neither the VMs nor the others.
+		// The VMs' new disks first, then each of the rest on its own: a
+		// container that cannot be restarted holds up neither the VMs nor the
+		// others.
 		var vms []plan.Action
-		var cts [][]plan.Action
+		var others [][]plan.Action
 		for _, a := range actions {
 			if a.Op == plan.Refresh {
 				vms = append(vms, a)
 			} else {
-				cts = append(cts, []plan.Action{a})
+				others = append(others, []plan.Action{a})
 			}
 		}
 		var done []plan.Action
-		for _, batch := range append([][]plan.Action{vms}, cts...) {
+		for _, batch := range append([][]plan.Action{vms}, others...) {
 			if len(batch) == 0 {
 				continue
 			}
@@ -1287,16 +1288,18 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 }
 
 // refreshes reports whether a refresh does a, leaving the rest to up: a new
-// disk for an ephemeral VM, or the restart of a running container whose image
-// is all that moved. One that is stopped stays so. A container started by hand
-// is never enabled, so only one kept down by down reads as disabled.
+// disk for an ephemeral VM, the restart of a running container whose image is
+// all that moved, or a network's unit as this version writes it, as nothing
+// but refresh may ever run on a host. One that is stopped stays so. A
+// container started by hand is never enabled, so only one kept down by down
+// reads as disabled.
 func refreshes(a plan.Action) bool {
 	if a.Op == plan.Refresh {
 		// Its unit is written again, which would publish the spec's ports.
 		return a.Existing == nil || !a.Desired.PortsDiffer(a.Existing.Spec)
 	}
 	manual := a.Desired != nil && a.Desired.Container != nil && a.Desired.Container.Manual
-	return a.ImageOnly && a.Existing.Active && (manual || !a.Existing.Disabled)
+	return a.UnitOnly || a.ImageOnly && a.Existing.Active && (manual || !a.Existing.Disabled)
 }
 
 func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error) {
