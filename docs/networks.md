@@ -1,6 +1,8 @@
 # Networks
 
-spawnah serves DHCP on a packet socket, so a host firewall cannot block it.
+spawnah serves DHCP on a packet socket, so a host firewall cannot block it. It
+takes port 67 on its own bridges only, so another DHCP server, such as
+systemd-networkd's, can run on the host's other links.
 
 - On a `nat` network guests can open connections to the outside and to the
   host. Nothing outside can open one to a guest, but by a

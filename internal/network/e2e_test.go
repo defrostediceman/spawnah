@@ -7,6 +7,7 @@ package network
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -20,6 +21,7 @@ import (
 	"github.com/google/nftables"
 	"github.com/insomniacslk/dhcp/dhcpv4/nclient4"
 	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 )
 
 // A real network on this host: bridge, firewall table and a DHCP exchange
@@ -427,6 +429,65 @@ func hasTable(t *testing.T, name string) bool {
 		}
 	}
 	return false
+}
+
+// A network's DHCP server keeps port 67 on its own bridge and on no other: a
+// DHCP server of the host's, such as systemd-networkd's, still starts on
+// another.
+func TestE2EDHCPPort(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Fatal("needs root")
+	}
+	const own, other = "sp-e2edhcp1", "sp-e2edhcp2"
+	clean := func() {
+		for _, name := range []string{own, other} {
+			if l, err := netlink.LinkByName(name); err == nil {
+				_ = netlink.LinkDel(l)
+			}
+		}
+	}
+	clean()
+	t.Cleanup(clean)
+	for name, addr := range map[string]string{own: "10.213.78.1/24", other: "10.213.79.1/24"} {
+		br := &netlink.Bridge{LinkAttrs: netlink.LinkAttrs{Name: name}}
+		a, err := netlink.ParseAddr(addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, err := range []error{netlink.LinkAdd(br), netlink.AddrAdd(br, a), netlink.LinkSetUp(br)} {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	pool, err := NewPool(netip.MustParsePrefix("10.213.78.0/24"), filepath.Join(t.TempDir(), "leases"), t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, _, err := newDHCPServer(pool, false, false, t.Logf).serve(own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	// As networkd binds: to any address, on one interface.
+	bind := func(name string) error {
+		fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer unix.Close(fd)
+		if err := unix.BindToDevice(fd, name); err != nil {
+			t.Fatal(err)
+		}
+		return unix.Bind(fd, &unix.SockaddrInet4{Port: 67})
+	}
+	if err := bind(other); err != nil {
+		t.Errorf("port 67 on another bridge: %v", err)
+	}
+	if err := bind(own); !errors.Is(err, unix.EADDRINUSE) {
+		t.Errorf("port 67 on its own bridge is not held: %v", err)
+	}
 }
 
 // A bridge is labelled its network's. One labelled another's is refused, and
