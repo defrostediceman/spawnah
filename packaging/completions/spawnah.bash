@@ -27,7 +27,7 @@ _spawnah() {
     top) flags="-f -v -l -e --json" values="-f -l -e" fileflags="-f" ;;
     cp) flags="-f -v" values="-f" fileflags="-f" files="1" ;;
     config) flags="-f" values="-f" fileflags="-f" ;;
-    export) flags="-f -l -e -o --arch --base-dir --replace" values="-f -l -e -o --arch --base-dir" fileflags="-f" ;;
+    export) flags="-f -l -e -o --arch --base-dir" values="-f -l -e -o --arch --base-dir" fileflags="-f" ;;
     convert) flags="--project" values="--project" files="1" ;;
     inspect) flags="-f -v --format" values="-f --format" fileflags="-f" ;;
     stats) flags="-f -v -l -e --json --no-stream" values="-f -l -e" fileflags="-f" ;;

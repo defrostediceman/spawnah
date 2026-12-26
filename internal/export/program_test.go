@@ -65,7 +65,7 @@ func newSettingsHost(t *testing.T) settingsHost {
 	h := newHost(t)
 	s := settingsHost{fakeHost: h, in: filepath.Join(h.dir, "lab-web.nspawn.in"), config: filepath.Join(h.dir, "machines/.lab-web.image-config"),
 		root: filepath.Join(h.dir, "machines/lab-web"), out: filepath.Join(h.dir, "run/lab-web.nspawn"), etc: filepath.Join(h.dir, "lab-web.nspawn")}
-	write(t, s.in, "# Exported from container web of project lab.\n# Checksum: sha256:00\n[Exec]\nBoot=no\nProcessTwo=yes\n")
+	write(t, s.in, "# Exported from container web of project lab.\n[Exec]\nBoot=no\nProcessTwo=yes\n")
 	if err := os.MkdirAll(s.root, 0o755); err != nil {
 		t.Fatal(err)
 	}

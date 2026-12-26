@@ -133,9 +133,7 @@ var settingsScript = strings.Join([]string{
 	// program as root; a line ending in a backslash goes on to the next.
 	`[[ $usr != *[\"\'\\]* ]] || bad "the container's user, ${usr@Q}, has a quote or a backslash, which nspawn refuses, running the program as root in its place: give the container a user, or use up instead of export";`,
 	`[[ $dir != *\\ ]] || bad "the container's directory, ${dir@Q}, ends in a backslash, which a .nspawn file takes as going on to the next line: give the container a workdir, or use up instead of export";`,
-	// The .in file's checksum is of it alone: this one's first line says
-	// what it is made from instead.
-	`o=$(sed -e '/^# Checksum: /d' -e "1a # Made from $in, the image and the spec, at each start: a change here goes at the next." -- "$in");`,
+	`o=$(sed -e "1a # Made from $in, the image and the spec, at each start: a change here goes at the next." -- "$in");`,
 	`o+=$'\n\n# Made at the start, from the image and the spec.\n[Exec]\n';`,
 	`for i in "${!envs[@]}"; do v=${envs[i]}; word "$v" "the ${from[i]}'s environment variable ${v%%=*}" "set ${v%%=*} in the spec's env, which comes before it, or use up instead of export"; o+="Environment=$w"$'\n'; done;`,
 	// Not lists: nspawn takes each whole, quotes and all, as checked above.
