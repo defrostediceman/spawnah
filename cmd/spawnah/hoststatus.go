@@ -57,6 +57,7 @@ func cmdHostStatus(ctx context.Context, e env, runningOnly bool) error {
 		}
 		fmt.Fprintln(e.stdout, note)
 	}
+	e.noteUnread(rows)
 	return nil
 }
 
@@ -77,17 +78,12 @@ func (e env) installedRows(ctx context.Context, xs []host.Existing) []statusRow 
 			continue
 		}
 		row := statusRow{Project: x.Project, ID: x.ID(), Kind: kindWord(x.ID()), Name: x.Name, State: state}
-		n, _ := e.systemd.Health(ctx, x.UnitName())
+		n, failed := e.systemd.Health(ctx, x.UnitName())
 		if n >= 0 {
 			row.Restarts = &n
 		}
 		installedAddress(e, x, state, switches, &row)
-		switch state {
-		case "failed":
-			row.Notes = []string{fmt.Sprintf("%s/%s is not up; see why with: journalctl -e -u %s", x.Project, x.ID(), x.UnitName())}
-		case "activating":
-			row.Notes = []string{fmt.Sprintf("%s/%s is still starting; if it stays so, see why with: journalctl -e -u %s", x.Project, x.ID(), x.UnitName())}
-		}
+		e.unitNotes(&row, x, failed)
 		rows = append(rows, row)
 	}
 	return rows
@@ -140,8 +136,7 @@ func installedAddress(e env, x host.Existing, state string, switches map[string]
 			row.MAC = nic.MAC
 			if state == "active" {
 				if nic.Network != "" && !switches[x.Project+"\x00"+nic.Network] {
-					row.Address = e.leasedAddress(x.Project, nic.Network, row.MAC)
-					row.awaited = row.Address == ""
+					row.awaited = e.leasedAddress(row, x.Project, nic.Network, row.MAC)
 				}
 			}
 		}
@@ -167,8 +162,7 @@ func installedAddress(e env, x host.Existing, state string, switches map[string]
 		}
 		row.MAC = mac
 		if state == "active" && network != "" && !switches[x.Project+"\x00"+network] {
-			row.Address = e.leasedAddress(x.Project, network, mac)
-			row.awaited = row.Address == ""
+			row.awaited = e.leasedAddress(row, x.Project, network, mac)
 		}
 	}
 }
