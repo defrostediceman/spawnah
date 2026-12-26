@@ -75,14 +75,17 @@ type Container struct {
 	Ipvlan    string `toml:"ipvlan"`
 	Interface string `toml:"interface"`
 	// Address is that interface's, with its prefix length, such as
-	// 192.168.1.50/24.
+	// 192.168.1.50/24, or AddressDHCP.
 	Address string `toml:"address"`
 	// Gateway is the default route through that network, preferred to the
-	// spec's networks'.
+	// spec's networks'. A lease brings its own.
 	Gateway string `toml:"gateway"`
 	// HostMAC is the address derived for a veth's or a macvlan's end.
 	HostMAC string `toml:"-"`
 }
+
+// AddressDHCP has the host's network's DHCP server give the address.
+const AddressDHCP = "dhcp"
 
 // HostLink is the kind of host-network interface ("bridge", "macvlan",
 // "ipvlan", "interface" or "") and its parent.
@@ -149,8 +152,8 @@ func (ct *Container) validate(nets map[string]Network, b base) []error {
 	}
 	ports, perrs := checkPorts(ct.Ports, ct.portNetwork(), nets)
 	ct.Ports, errs = ports, append(errs, perrs...)
-	if len(ct.Ports) > 0 && ct.Gateway != "" {
-		errs = append(errs, errors.New("ports: with gateway its answers leave by the host's network, not the way the connection came"))
+	if len(ct.Ports) > 0 && (ct.Gateway != "" || ct.Address == AddressDHCP) {
+		errs = append(errs, errors.New(`ports: with gateway, or address "dhcp", its answers leave by the host's network, not the way the connection came`))
 	}
 	switch {
 	case ct.Image == "":
@@ -316,14 +319,21 @@ func (ct *Container) validateHostLink(nets map[string]Network) []error {
 	var prefix netip.Prefix
 	switch {
 	case ct.Address == "" && set > 0:
-		errs = append(errs, errors.New("address is required with bridge, macvlan, ipvlan or interface: such as 192.168.1.50/24"))
+		errs = append(errs, errors.New(`address is required with bridge, macvlan, ipvlan or interface: such as 192.168.1.50/24, or "dhcp"`))
 	case ct.Address == "":
 	case set == 0:
 		errs = append(errs, errors.New("address: is for the interface that bridge, macvlan, ipvlan or interface gives it"))
+	case ct.Address == AddressDHCP:
+		// Which network it is on, and so a clash with the spec's, is known only
+		// once there is a lease: see ctnet.StartDHCP.
+		if ct.Gateway != "" {
+			errs = append(errs, errors.New(`gateway: address "dhcp" brings its own; leave it out`))
+		}
+		return errs
 	default:
 		p, err := netip.ParsePrefix(ct.Address)
 		if err != nil || !p.Addr().Is4() || p.Bits() < 8 || p.Bits() > 30 || p.Masked().Addr() == p.Addr() || isBroadcast(p, p.Addr()) {
-			errs = append(errs, fmt.Errorf("address %q: an IPv4 address of a host and its prefix length, from /8 to /30, such as 192.168.1.50/24", ct.Address))
+			errs = append(errs, fmt.Errorf("address %q: an IPv4 address of a host and its prefix length, from /8 to /30, such as 192.168.1.50/24, or \"dhcp\"", ct.Address))
 		} else {
 			prefix = p
 			ct.Address = p.String()

@@ -55,6 +55,7 @@ func cmdInternal(e env, args []string) int {
 		"api":          internalAPI,
 		"cred-run":     internalCredRun,
 		"cred-wait":    internalCredWait,
+		"ct-dns":       internalCtDNS,
 		"ct-net-down":  internalCtNetDown,
 		"ct-net-up":    internalCtNetUp,
 		"ct-ready":     internalCtReady,
@@ -288,7 +289,7 @@ func ctNetFlags(fs *flag.FlagSet, args []string) (string, []ctnet.Link, error) {
 }
 
 func internalCtNetUp(e env, fs *flag.FlagSet, args []string) error {
-	timeout := fs.Duration("timeout", 30*time.Second, "how long to wait for the bridges and addresses")
+	timeout := fs.Duration("timeout", 30*time.Second, "how long to wait for the bridges and the networks' addresses")
 	name, links, err := ctNetFlags(fs, args)
 	if err != nil {
 		return err
@@ -299,7 +300,33 @@ func internalCtNetUp(e env, fs *flag.FlagSet, args []string) error {
 	if project, _, ok := strings.Cut(strings.TrimPrefix(name, "spawnah-"), "-"); ok {
 		e.leaveAlone(ctx, project)
 	}
-	return ctnet.Up(ctx, name, links, func(format string, a ...any) { fmt.Fprintf(e.stdout, format+"\n", a...) })
+	logf := func(format string, a ...any) { fmt.Fprintf(e.stdout, format+"\n", a...) }
+	if err := ctnet.StopDHCP(ctx, ctnet.Runner(e.run), name); err != nil {
+		return err
+	}
+	if err := ctnet.Up(ctx, name, links, logf); err != nil {
+		return err
+	}
+	// This has a time limit of its own.
+	return ctnet.StartDHCP(context.Background(), ctnet.Runner(e.run), e.bin, name, links, logf)
+}
+
+// internalCtDNS gives a container the DNS servers of its lease as it is now.
+func internalCtDNS(e env, fs *flag.FlagSet, args []string) error {
+	name := fs.String("netns", "", "network namespace name")
+	ifname := fs.String("interface", "", "the container's interface with the lease")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *name == "" || strings.ContainsAny(*name, "/.") || *ifname == "" {
+		return errors.New("--netns, a plain name, and --interface are required")
+	}
+	err := ctnet.UpdateDNS(context.Background(), *name, *ifname, func(format string, a ...any) { fmt.Fprintf(e.stdout, format+"\n", a...) })
+	// Its networkd has stopped, or is on its way back & notes the lease anew.
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
+		return nil
+	}
+	return err
 }
 
 // internalCtReady waits, after nspawn has said the container is up, for the
@@ -409,12 +436,14 @@ func internalCtRun(_ env, fs *flag.FlagSet, args []string) error {
 	return nil
 }
 
-func internalCtNetDown(_ env, fs *flag.FlagSet, args []string) error {
+func internalCtNetDown(e env, fs *flag.FlagSet, args []string) error {
 	name, links, err := ctNetFlags(fs, args)
 	if err != nil {
 		return err
 	}
-	return ctnet.Down(name, links)
+	// Whatever the unit says of the container now: up may have changed it while
+	// the container ran.
+	return errors.Join(ctnet.StopDHCP(context.Background(), ctnet.Runner(e.run), name), ctnet.Down(name, links))
 }
 
 func internalNetDown(_ env, fs *flag.FlagSet, args []string) error {

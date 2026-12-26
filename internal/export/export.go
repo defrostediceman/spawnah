@@ -520,6 +520,11 @@ func (x *exporter) container(r resource.Resource) {
 			"give the container credentials, which are exported, or name the other guests to export"))
 	}
 
+	if ct.HostLink.DHCP() {
+		x.fail(hint.New(r.ID()+": address: nothing asks a DHCP server for it without spawnah, as nspawn runs the program with no init of its own",
+			"give the container a fixed address, or name the other guests to export"))
+	}
+
 	var exec strings.Builder
 	exec.WriteString("[Exec]\nBoot=no\n# nspawn's small init is PID 1 and the program PID 2, so a stop reaches it.\nProcessTwo=yes\nKillSignal=SIGRTMIN+3\nPrivateUsers=pick\n")
 	switch {

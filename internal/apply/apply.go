@@ -739,7 +739,10 @@ func inRoot(root, path string) bool {
 // stand in for the host.
 var nicInUse = ctnet.HostNICHeld
 
-var uplinkResolvConf = "/run/systemd/resolve/resolv.conf"
+var (
+	uplinkResolvConf = "/run/systemd/resolve/resolv.conf"
+	networkd         = ctnet.Networkd
+)
 
 func sortedNames[V any](m map[string]V) []string {
 	names := make([]string, 0, len(m))

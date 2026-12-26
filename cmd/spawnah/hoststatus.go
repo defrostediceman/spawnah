@@ -14,6 +14,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/defrostediceman/spawnah/internal/config"
+	"github.com/defrostediceman/spawnah/internal/ctnet"
 	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/resource"
 )
@@ -91,7 +92,7 @@ func (e env) fillInstalled(ctx context.Context, row *statusRow, x host.Existing,
 	if n >= 0 {
 		row.Restarts = &n
 	}
-	e.fillAddress(row, x, switches)
+	e.fillAddress(ctx, row, x, switches)
 	e.unitNotes(row, x, failed)
 }
 
@@ -128,7 +129,7 @@ func statusAddress(row statusRow) string {
 
 // fillAddress fills in a network's subnet and bridge, or a guest's address and
 // MAC, from the spec x records.
-func (e env) fillAddress(row *statusRow, x host.Existing, switches map[string]bool) {
+func (e env) fillAddress(ctx context.Context, row *statusRow, x host.Existing, switches map[string]bool) {
 	var cards []resource.NIC
 	switch x.Kind {
 	case resource.KindNetwork:
@@ -144,7 +145,14 @@ func (e env) fillAddress(row *statusRow, x host.Existing, switches map[string]bo
 		if json.Unmarshal([]byte(x.Spec), &c) != nil {
 			return
 		}
-		if len(c.NICs) == 0 && c.HostLink != nil {
+		switch {
+		case len(c.NICs) > 0 || c.HostLink == nil:
+		case c.HostLink.DHCP():
+			row.MAC = c.HostLink.MAC
+			if row.State == "active" {
+				row.Address, row.awaited = e.dhcpAddress(ctx, c)
+			}
+		default:
 			row.Address, _, _ = strings.Cut(c.HostLink.Address, "/")
 		}
 		cards = c.NICs
@@ -173,4 +181,18 @@ func (e env) fillAddress(row *statusRow, x host.Existing, switches map[string]bo
 	if row.State == "active" && leases(cards[i]) {
 		row.awaited = e.leasedAddress(row, x.Project, cards[i].Network, cards[i].MAC)
 	}
+}
+
+// dhcpAddress is the address a running container's networkd holds, and whether
+// it has none.
+func (e env) dhcpAddress(ctx context.Context, c resource.Container) (address string, none bool) {
+	lease := e.lease
+	if lease == nil {
+		lease = ctnet.LeaseOf
+	}
+	l, err := lease(ctx, c.Netns(), c.HostInterface())
+	if err != nil || !l.Address.IsValid() {
+		return "", true
+	}
+	return l.Address.Addr().String(), false
 }

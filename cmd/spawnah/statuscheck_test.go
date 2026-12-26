@@ -4,13 +4,16 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/defrostediceman/spawnah/internal/ctnet"
 	"github.com/defrostediceman/spawnah/internal/resource"
 )
 
@@ -267,5 +270,55 @@ func TestStatusCheckJSON(t *testing.T) {
 	}
 	if code, r := check("-f", f.specPath, "-l", "role=db"); code != exitChanges || len(r.Resources) != 1 || r.Resources[0].ID != "vm.new" {
 		t.Errorf("with -l: code %d, %+v", code, r)
+	}
+}
+
+// A container that is to have an address from a DHCP server shows the one it
+// has now, and is wrong while it runs with none.
+func TestStatusOfALease(t *testing.T) {
+	f := newFixture(t)
+	f.writeSpec("project = \"lab\"\n[container.cam]\nimage = \"x\"\nmacvlan = \"eno1.20\"\naddress = \"dhcp\"\n")
+	f.install()
+	sd := f.env.systemd.(*fakeState)
+	const unit = "spawnah-lab-ct-cam.service"
+	sd.detail = map[string]string{unit: shownRunning}
+	var lease ctnet.Lease
+	var none error
+	f.env.lease = func(_ context.Context, netns, ifname string) (ctnet.Lease, error) {
+		if netns != "spawnah-lab-cam" || ifname != "eth0" {
+			t.Errorf("asked for %s of %s", ifname, netns)
+		}
+		return lease, none
+	}
+	row := func(want string) {
+		t.Helper()
+		if _, out, _ := f.do("status"); !strings.Contains(strings.Join(strings.Fields(out), " "), "container.cam "+want) {
+			t.Errorf("no %q in:\n%s", want, out)
+		}
+	}
+	check := func(want int) {
+		t.Helper()
+		code, out, _ := f.do("status", "--check")
+		if code != want || (want != exitOK) != strings.Contains(out, "lab/container.cam has no address from its DHCP server; see why with: journalctl -e -u spawnah-dhcp@lab-cam.service") {
+			t.Errorf("code %d, not %d:\n%s", code, want, out)
+		}
+	}
+	row("active - no lease yet")
+	check(exitChanges)
+	none = os.ErrNotExist
+	row("active - no lease yet")
+	check(exitChanges)
+	lease.Address, none = netip.MustParsePrefix("192.168.20.7/24"), nil
+	row("active - 192.168.20.7")
+	check(exitOK)
+	if code, out := f.plan(); code != exitOK {
+		t.Errorf("a plan after up: code %d\n%s", code, out)
+	}
+	sd.detail[unit], sd.stopped = shownStopped, map[string]bool{unit: true}
+	row("inactive - mac ")
+	check(exitOK)
+
+	if _, out, _ := f.do("config", "-f", f.specPath); !strings.Contains(out, `address = "dhcp"`) {
+		t.Errorf("config:\n%s", out)
 	}
 }

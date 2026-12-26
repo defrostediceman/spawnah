@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/defrostediceman/spawnah/internal/config"
+	"github.com/defrostediceman/spawnah/internal/ctnet"
 	"github.com/defrostediceman/spawnah/internal/hint"
 )
 
@@ -166,6 +167,16 @@ type HostLink struct {
 	Gateway string `json:"gateway,omitempty"`
 }
 
+// DHCP reports whether its address is the network's DHCP server's to give.
+func (l *HostLink) DHCP() bool { return l != nil && l.Address == config.AddressDHCP }
+
+// HostInterface is what the container calls its interface on a network of the
+// host's: a NIC moved in keeps its name, and any other comes after those on
+// the spec's networks.
+func (ct *Container) HostInterface() string {
+	return ctnet.Link{Kind: ct.HostLink.Kind, Parent: ct.HostLink.Parent}.Name(len(ct.NICs))
+}
+
 // OwnNetwork reports whether it has a network namespace of its own.
 func (ct *Container) OwnNetwork() bool { return len(ct.NICs) > 0 || ct.HostLink != nil }
 
@@ -209,8 +220,9 @@ func containerResource(c *config.Config, name string, ct config.Container) Resou
 			spec.HostLink.Tap = ExtraTap(c.Project, name, "container bridge "+parent)
 		}
 	}
-	// No way out: no network with one, and no gateway on the host's.
-	spec.Isolated = (len(ct.Networks) > 0 || spec.HostLink != nil) && ct.Gateway == ""
+	// No way out: no network with one, and no gateway on the host's, nor a
+	// lease that may bring one.
+	spec.Isolated = (len(ct.Networks) > 0 || spec.HostLink != nil) && ct.Gateway == "" && !spec.HostLink.DHCP()
 	for _, n := range ct.Networks {
 		nw := c.Networks[n]
 		noRoute := nw.DefaultRoute != nil && !*nw.DefaultRoute

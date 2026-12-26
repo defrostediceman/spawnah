@@ -1252,3 +1252,25 @@ func TestRespec(t *testing.T) {
 		t.Error("a unit that is not spawnah's is taken")
 	}
 }
+
+func TestContainerByDHCPUnit(t *testing.T) {
+	for _, c := range []struct{ keys, link, resolv string }{
+		{"macvlan = \"eno1.20\"\n", "kind=macvlan,parent=eno1.20,mac=MAC,address=dhcp\n", " --bind-ro=/run/systemd/network/spawnah/lab-web/resolv.conf:/etc/resolv.conf "},
+		{"ipvlan = \"eno1\"\nnetworks = [\"lan\"]\n", "kind=ipvlan,parent=eno1,address=dhcp\n", " --bind-ro=/run/systemd/network/spawnah/lab-web/resolv.conf:/etc/resolv.conf "},
+		// One of its own is left to it.
+		{"interface = \"eno2\"\nbinds = [\"/srv/resolv:/etc/resolv.conf:ro\"]\n", "kind=interface,parent=eno2,address=dhcp\n", " --bind-ro=/srv/resolv:/etc/resolv.conf "},
+	} {
+		cfg, err := config.Parse("project = \"lab\"\n[network.lan]\nsubnet = \"10.9.0.0/24\"\nmode = \"isolated\"\n[container.web]\nimage = \"x\"\n"+
+			"command = [\"/bin/httpd\"]\naddress = \"dhcp\"\n"+c.keys, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		rs := resource.FromConfig(cfg)
+		ct := rs[len(rs)-1]
+		got := render(ct, opts(t)).Content
+		wantAll(t, c.keys, got, strings.Replace(c.link, "MAC", ct.Container.HostLink.MAC, 1), " --resolv-conf=off", c.resolv, "\nTimeoutStartSec=150\n")
+		if n := strings.Count(got, ":/etc/resolv.conf "); n != 1 {
+			t.Errorf("%s%d files for its resolv.conf:\n%s", c.keys, n, got)
+		}
+	}
+}

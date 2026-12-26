@@ -5,10 +5,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/defrostediceman/spawnah/internal/ctnet"
 	"github.com/defrostediceman/spawnah/internal/hint"
 	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/resource"
@@ -102,6 +104,11 @@ func (e env) wrong(ctx context.Context, row statusRow, installed []host.Existing
 		return []string{fmt.Sprintf("%s keeps ending (%d restarts since it was last started) and is held back before it is started again%s", id, d.restarts, why)}, true
 	case d.neverUp() && x.Kind != resource.KindNetwork:
 		return []string{fmt.Sprintf("%s keeps failing to start (%d restarts since it was last started)%s", id, d.restarts, why)}, true
+	case d.active == "active":
+		if unit := e.leaseless(ctx, x); unit != "" {
+			return []string{fmt.Sprintf("%s has no address from its DHCP server; see why with: journalctl -e -u %s", id, unit)}, true
+		}
+		return nil, true
 	case d.active != "inactive" || d.queued:
 		return nil, true
 	case x.Kind == resource.KindNetwork:
@@ -147,4 +154,17 @@ func (e env) inNeed(ctx context.Context, network host.Existing, installed []host
 		}
 	}
 	return on
+}
+
+// leaseless is the unit that asks for a running container's address, when it
+// is to have one from a DHCP server and has none.
+func (e env) leaseless(ctx context.Context, x host.Existing) string {
+	var c resource.Container
+	if x.Kind != resource.KindContainer || json.Unmarshal([]byte(x.Spec), &c) != nil || !c.HostLink.DHCP() {
+		return ""
+	}
+	if _, none := e.dhcpAddress(ctx, c); !none {
+		return ""
+	}
+	return ctnet.DHCPUnit(c.Netns())
 }

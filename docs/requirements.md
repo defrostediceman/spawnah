@@ -22,9 +22,11 @@ no rootless mode.
 - For a VM with `uki`, `virtiofsd`, through which vmspawn gives it its empty
   root file system. The RPM recommends it too, and without it such a VM does
   not start
+- For a container with `address = "dhcp"`, systemd-networkd, installed. The host
+  itself need not run it. `up` refuses such a container without it
 
-`spawnah check` reports each of these but the graphics card, `pvpanic` and
-`virtiofsd` as ok or failed, and the two others that only some VMs need (Secure Boot firmware
+`spawnah check` reports each of these but the graphics card, `pvpanic`,
+`virtiofsd` and systemd-networkd as ok or failed, and the two others that only some VMs need (Secure Boot firmware
 and `swtpm`) as ok or missing. Where firewalld runs, it also says which zone
 each `nat` or `routed` network's bridge is in, and warns of one in none, whose
 guests firewalld cuts off.

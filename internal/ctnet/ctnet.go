@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -65,7 +66,16 @@ type Link struct {
 	// valid, their default route.
 	Address netip.Prefix
 	Gateway netip.Addr
+	// DHCP is set for one of them that has neither: see StartDHCP.
+	DHCP bool
 }
+
+// dhcp is given as the address of a link with DHCP.
+const dhcp = "dhcp"
+
+// hostMetric has the default route through the host's network preferred to the
+// spec's networks'.
+const hostMetric = 50
 
 // ParseLink reads a link given as String writes it.
 func ParseLink(s string) (Link, error) {
@@ -91,7 +101,9 @@ func ParseLink(s string) (Link, error) {
 		case "ip":
 			l.IP, err = netip.ParseAddr(value)
 		case "address":
-			l.Address, err = netip.ParsePrefix(value)
+			if l.DHCP = value == dhcp; !l.DHCP {
+				l.Address, err = netip.ParsePrefix(value)
+			}
 		case "gateway":
 			l.Gateway, err = netip.ParseAddr(value)
 		default:
@@ -102,17 +114,18 @@ func ParseLink(s string) (Link, error) {
 		}
 	}
 	var missing bool
+	addressed := l.Address.IsValid() || l.DHCP && !l.Gateway.IsValid()
 	switch l.Kind {
 	case KindNetwork:
 		missing = l.Tap == "" || l.Bridge == "" || l.MAC == ""
 	case KindSwitch:
 		missing = l.Tap == "" || l.Bridge == "" || l.MAC == "" || l.IP.IsValid()
 	case KindBridge:
-		missing = l.Tap == "" || l.Bridge == "" || l.MAC == "" || !l.Address.IsValid()
+		missing = l.Tap == "" || l.Bridge == "" || l.MAC == "" || !addressed
 	case KindMacvlan:
-		missing = l.Parent == "" || l.MAC == "" || !l.Address.IsValid()
+		missing = l.Parent == "" || l.MAC == "" || !addressed
 	case KindIpvlan, KindInterface:
-		missing = l.Parent == "" || !l.Address.IsValid()
+		missing = l.Parent == "" || !addressed
 	default:
 		return Link{}, fmt.Errorf("link %q: unknown kind %q", s, l.Kind)
 	}
@@ -140,6 +153,9 @@ func (l Link) String() string {
 	if l.Address.IsValid() {
 		add("address", l.Address.String())
 	}
+	if l.DHCP {
+		add("address", dhcp)
+	}
 	if l.Gateway.IsValid() {
 		add("gateway", l.Gateway.String())
 	}
@@ -155,7 +171,7 @@ func (l Link) Name(i int) string {
 }
 
 // Up makes the namespace with the links, replacing any leftover, and waits for
-// each link's address.
+// each link's address, but for a DHCP one's.
 func Up(ctx context.Context, name string, links []Link, logf func(string, ...any)) (err error) {
 	if err := Down(name, links); err != nil {
 		return err
@@ -343,12 +359,14 @@ func HostNICHeld(name string) string {
 	if err != nil {
 		return ""
 	}
-	for _, r := range routes {
-		if r.Dst == nil || r.Dst.IP.IsUnspecified() && maskZero(r.Dst.Mask) {
-			return "the host's default route goes through it"
-		}
+	if slices.ContainsFunc(routes, isDefault) {
+		return "the host's default route goes through it"
 	}
 	return ""
+}
+
+func isDefault(r netlink.Route) bool {
+	return r.Dst == nil || r.Dst.IP.IsUnspecified() && maskZero(r.Dst.Mask)
 }
 
 func maskZero(mask net.IPMask) bool {
@@ -386,6 +404,9 @@ func waitLink(ctx context.Context, name, typ string) error {
 func configure(ctx context.Context, h *netlink.Handle, ns netns.NsHandle, i int, l Link, logf func(string, ...any)) error {
 	if l.Kind == KindSwitch {
 		logf("%s: on switch %s, with no address", l.Name(i), l.Bridge)
+		return nil
+	}
+	if l.DHCP {
 		return nil
 	}
 	if l.Kind != KindNetwork {
@@ -437,7 +458,7 @@ func configureFixed(ctx context.Context, h *netlink.Handle, i int, l Link, logf 
 	} else {
 		logf("%s: %s, %s on %s", l.Name(i), l.Address, l.Kind, where)
 	}
-	return setAddress(ctx, h, l.Name(i), l.Address, l.Gateway, 50)
+	return setAddress(ctx, h, l.Name(i), l.Address, l.Gateway, hostMetric)
 }
 
 func setAddress(ctx context.Context, h *netlink.Handle, name string, addr netip.Prefix, gw netip.Addr, metric int) error {

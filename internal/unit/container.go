@@ -6,6 +6,7 @@ package unit
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/defrostediceman/spawnah/internal/ctnet"
@@ -46,7 +47,9 @@ func containerService(r resource.Resource, o Options) string {
 			} else {
 				link.Parent = hl.Parent
 			}
-			link.Address, _ = netip.ParsePrefix(hl.Address)
+			if link.DHCP = hl.DHCP(); !link.DHCP {
+				link.Address, _ = netip.ParsePrefix(hl.Address)
+			}
 			if hl.Gateway != "" {
 				link.Gateway, _ = netip.ParseAddr(hl.Gateway)
 			}
@@ -54,11 +57,21 @@ func containerService(r resource.Resource, o Options) string {
 		}
 		netPre = "ExecStartPre=" + quoteArgs(append([]string{o.Bin, "internal", "ct-net-up"}, netArgs...)...) + "\n"
 		args = append(args, "--network-namespace-path="+ctnet.Path(ct.Netns()))
-		if ct.Isolated {
+		switch {
+		case ct.HostLink.DHCP():
+			// ct-net-up may wait for a bridge, its spanning tree and then a
+			// lease: longer than a unit may take to start by default.
+			netPre = "TimeoutStartSec=150\n" + netPre
+			// The lease's servers, in a file that follows it as it changes.
+			args = append(args, "--resolv-conf=off")
+			if !slices.ContainsFunc(ct.Binds, func(b string) bool { return strings.HasSuffix(strings.TrimSuffix(b, ":ro"), ":/etc/resolv.conf") }) {
+				args = append(args, "--bind-ro="+ctnet.ResolvConf(ct.Netns())+":/etc/resolv.conf")
+			}
+		case ct.Isolated:
 			// Without one, a lookup fails at once rather than waiting on a
 			// server it cannot reach.
 			args = append(args, "--resolv-conf=off")
-		} else {
+		default:
 			args = append(args, "--resolv-conf=copy-uplink")
 		}
 	} else {
