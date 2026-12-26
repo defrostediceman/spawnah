@@ -52,20 +52,19 @@ func cmdInternal(e env, args []string) int {
 		return exitError
 	}
 	cmds := map[string]func(env, *flag.FlagSet, []string) error{
-		"api":            internalAPI,
-		"cred-run":       internalCredRun,
-		"cred-wait":      internalCredWait,
-		"ct-net-down":    internalCtNetDown,
-		"ct-net-up":      internalCtNetUp,
-		"ct-ready":       internalCtReady,
-		"ct-run":         internalCtRun,
-		"install-update": internalInstallUpdate,
-		"mounts-ready":   internalMountsReady,
-		"netd":           internalNetd,
-		"net-down":       internalNetDown,
-		"tap-attach":     internalTapAttach,
-		"vm-poweroff":    internalVMPowerOff,
-		"vm-run":         internalVMRun,
+		"api":          internalAPI,
+		"cred-run":     internalCredRun,
+		"cred-wait":    internalCredWait,
+		"ct-net-down":  internalCtNetDown,
+		"ct-net-up":    internalCtNetUp,
+		"ct-ready":     internalCtReady,
+		"ct-run":       internalCtRun,
+		"mounts-ready": internalMountsReady,
+		"netd":         internalNetd,
+		"net-down":     internalNetDown,
+		"tap-attach":   internalTapAttach,
+		"vm-poweroff":  internalVMPowerOff,
+		"vm-run":       internalVMRun,
 	}
 	cmd, ok := cmds[name]
 	if !ok {
@@ -84,24 +83,6 @@ func cmdInternal(e env, args []string) int {
 		return exitError
 	}
 	return exitOK
-}
-
-func internalInstallUpdate(e env, fs *flag.FlagSet, args []string) error {
-	source := fs.String("source", "", "verified binary")
-	checksum := fs.String("sha256", "", "verified SHA-256")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() != 0 || *source == "" || *checksum == "" {
-		return errors.New("invalid install-update arguments")
-	}
-	if e.checkBin == nil {
-		return errors.New("cannot validate the installed binary")
-	}
-	if err := e.checkBin(e.bin); err != nil {
-		return err
-	}
-	return replaceBinary(*source, e.bin, *checksum)
 }
 
 // internalNetd is a network's service: it runs until systemd stops it.

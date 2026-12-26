@@ -115,8 +115,7 @@ sudo systemd-sysext refresh
 ```
 
 Keep one spawnah image in `/var/lib/extensions`: two would both be merged. A
-newer image is installed the same way. `spawnah update` updates only a copy
-outside `/usr`: one from an RPM or an extension is updated as it came.
+newer image is installed the same way.
 
 systemd-sysupdate can keep it up to date instead, with `Verify=yes`: from
 v0.13.0, each release's `SHA256SUMS` is also signed as `SHA256SUMS.gpg` by
@@ -148,11 +147,41 @@ It keeps two versions in `/var/lib/extensions.d`, and points
 `/var/lib/extensions/spawnah.raw` at the newest, so only that one merges;
 `systemd-sysext refresh` then takes it up. `latest` skips prereleases.
 
-To update an installed copy with the same checks:
+### Updating
+
+Update spawnah the way it was installed. That restarts no guest or network;
+`spawnah plan` then shows any that the new version runs differently. Install
+nothing if a check below fails.
+
+An RPM is updated with the newer one, downloaded: there is no repository for
+`dnf upgrade` to find it in. With the RPM key imported as above (before
+Fedora 45, check the RPM with Cosign instead, as the binary below):
 
 ```bash
-spawnah update
-spawnah update --tag v0.1.0
+v=0.20.0  # the new release's version
+gh release download "v$v" -R defrostediceman/spawnah -p "spawnah-$v-1.x86_64.rpm*" -p SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
+sudo dnf install --setopt=localpkg_gpgcheck=1 "./spawnah-$v-1.x86_64.rpm"
+```
+
+A system extension is replaced by the newer image, with the commands above
+that installed it, or by systemd-sysupdate.
+
+The binary alone, in `/usr/local/bin` or a directory of your own, is updated
+by `just install-release`, which makes every check, or by hand:
+
+```bash
+v=0.20.0 bin=spawnah-linux-amd64  # or spawnah-linux-arm64
+gh release download "v$v" -R defrostediceman/spawnah -p "$bin*" -p SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
+cosign verify-blob --bundle "$bin.sigstore.json" \
+    --certificate-identity https://github.com/defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+    --certificate-github-workflow-repository defrostediceman/spawnah \
+    --certificate-github-workflow-ref "refs/tags/v$v" "$bin"
+# beside the old one first, so that a unit never finds half a binary
+sudo install -m 0755 "$bin" /usr/local/bin/.spawnah.new
+sudo mv -fT /usr/local/bin/.spawnah.new /usr/local/bin/spawnah
 ```
 
 ### Container image

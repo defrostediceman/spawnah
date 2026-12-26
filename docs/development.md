@@ -94,14 +94,9 @@ long-lived release-signing secret is stored in the repository.
 
 `just install-release [TAG] [DIRECTORY]` performs those checks and installs only
 after they pass. It runs `gh` and Cosign as the invoking user, then uses sudo
-only for an atomic move into the install directory. `spawnah update [--tag
-TAG]` applies the same policy to the running architecture and rechecks the
-downloaded bytes in its small privileged installation step. Both accept either
+only for an atomic move into the install directory. It accepts either
 signer, and only with this repository and the selected tag as the source and
-GitHub's Actions OIDC issuer; neither accepts a caller-supplied repository or
-signer. A spawnah older than v0.7.0, the first that accepts both, cannot verify
-releases after v0.9.1: update to v0.9.1 first with `spawnah update --tag v0.9.1`,
-or reinstall with `just install-release`.
+GitHub's Actions OIDC issuer; it takes no other repository or signer.
 
 ## Layout
 
