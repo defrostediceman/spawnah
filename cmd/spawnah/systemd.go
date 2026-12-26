@@ -28,7 +28,7 @@ func (c *commandError) Error() string { return fmt.Sprintf("%s %s: %v", c.name, 
 func (c *commandError) Unwrap() error { return c.err }
 
 func runCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
-	// Only systemctl, podman and systemd-vmspawn are run; arguments come from
+	// Only systemctl, udevadm, podman and systemd-vmspawn are run; arguments come from
 	// a validated spec or are fixed.
 	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // see above
 	// Interrupted, a command gets SIGTERM first: podman passes it on to the
@@ -42,6 +42,11 @@ func runCommand(ctx context.Context, name string, args ...string) ([]byte, error
 		return out, &commandError{name: name, action: args[0], err: err, output: strings.TrimSpace(stderr.String())}
 	}
 	return out, nil
+}
+
+func udevadm(ctx context.Context, args ...string) error {
+	_, err := runCommand(ctx, "udevadm", args...)
+	return err
 }
 
 type systemctl struct {

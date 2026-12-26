@@ -707,4 +707,38 @@ func TestE2ERejoin(t *testing.T) {
 	bridge(two)
 	stop = keep()
 	expect("made again before the first look", one, two, back(two, tapB))
+
+	// As systemd-networkd does to a tap it was not told to leave alone.
+	stop()
+	addr := func(name string, want int) {
+		t.Helper()
+		addrs, err := netlink.AddrList(link(name), netlink.FAMILY_V4)
+		must(err)
+		if len(addrs) != want {
+			t.Errorf("%s has %v, want %d of them", name, addrs, want)
+		}
+	}
+	for name, ip := range map[string]string{tapA: "192.168.213.1/28", tapB: "192.168.213.17/28"} {
+		a, err := netlink.ParseAddr(ip)
+		must(err)
+		must(netlink.AddrAdd(link(name), a))
+		must(netlink.LinkSetNoMaster(link(name)))
+	}
+	must(netlink.LinkSetDown(link(tapB)))
+	updates, done := make(chan netlink.LinkUpdate, 100), make(chan struct{})
+	defer close(done)
+	must(netlink.LinkSubscribe(updates, done))
+	Repair([]Card{{Tap: tapA, Bridge: one}, {Tap: tapB, Bridge: two}, {Tap: "sp-e2erjx", Bridge: one}}, func(format string, a ...any) { lines <- fmt.Sprintf(format, a...) })
+	expect("repaired, but for one that was set down", one, "", back(one, tapA))
+	addr(tapA, 0)
+	addr(tapB, 1)
+	// Until the link goes down, networkd goes on serving DHCP there.
+	down := false
+	for len(updates) > 0 {
+		u := <-updates
+		down = down || u.Attrs().Name == tapA && u.Attrs().Flags&net.FlagUp == 0
+	}
+	if flags := link(tapA).Attrs().Flags; !down || flags&net.FlagUp == 0 {
+		t.Errorf("the tap went down: %v; it is now %v", down, flags)
+	}
 }

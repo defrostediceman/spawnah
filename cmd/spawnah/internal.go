@@ -123,6 +123,9 @@ func internalNetd(e env, fs *flag.FlagSet, args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	if *project != "" {
+		e.leaveAlone(ctx, *project)
+	}
 	return network.Run(ctx, network.Config{
 		Bridge:    *bridge,
 		Owner:     owner(*project, *name),
@@ -292,6 +295,10 @@ func internalCtNetUp(e env, fs *flag.FlagSet, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
+	// A namespace's name is that of the container's machine: see vmOfSocket.
+	if project, _, ok := strings.Cut(strings.TrimPrefix(name, "spawnah-"), "-"); ok {
+		e.leaveAlone(ctx, project)
+	}
 	return ctnet.Up(ctx, name, links, func(format string, a ...any) { fmt.Fprintf(e.stdout, format+"\n", a...) })
 }
 
@@ -645,11 +652,12 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 	}
 	logf := func(format string, a ...any) { fmt.Fprintf(e.stderr, format+"\n", a...) }
 	if project, name, ok := vmOfSocket(*socket); ok {
-		cards, err := hostCards(e.unitDir, project, name)
+		cards, err := vmCards(e.unitDir, project, name)
 		if err != nil {
-			logf("spawnah: the VM will not be put back on a bridge of the host's that it comes off: %v", err)
+			logf("spawnah: the VM will not be put back on a bridge that it comes off: %v", err)
 		}
 		if len(cards) > 0 {
+			e.leaveAlone(ctx, project)
 			watch, done := context.WithCancel(ctx)
 			defer done()
 			go e.keepOnBridges(watch, cards, 2*time.Second, func(format string, a ...any) { logf("spawnah: "+format, a...) })
@@ -759,29 +767,18 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 	return exitCode(code)
 }
 
-// hostCards are the VM's cards on bridges of the host's, as its unit records
-// them.
-func hostCards(unitDir, project, name string) ([]network.Card, error) {
+// vmCards are the VM's cards, as its unit records them.
+func vmCards(unitDir, project, name string) ([]network.Card, error) {
 	existing, err := host.Discover(unitDir, project)
 	if err != nil {
 		return nil, err
 	}
-	var out []network.Card
 	for _, x := range existing {
-		var vm resource.VM
-		if x.Kind != resource.KindVM || x.Name != name || json.Unmarshal([]byte(x.Spec), &vm) != nil {
-			continue
-		}
-		if vm.HostBridge != "" {
-			out = append(out, network.Card{Tap: unit.TapName(vm.Machine), Bridge: vm.HostBridge})
-		}
-		for _, n := range vm.NICs {
-			if n.HostBridge != "" {
-				out = append(out, network.Card{Tap: n.Tap, Bridge: n.HostBridge})
-			}
+		if x.Kind == resource.KindVM && x.Name == name {
+			return bridgeCards(x), nil
 		}
 	}
-	return out, nil
+	return nil, nil
 }
 
 const guestStatus = "STATUS=VM running: "
