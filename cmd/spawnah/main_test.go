@@ -262,10 +262,10 @@ func TestStatusOfASwitch(t *testing.T) {
 
 func TestChangingCommandsNeedRoot(t *testing.T) {
 	f := newFixture(t)
-	for _, cmd := range []string{"up", "refresh", "down", "destroy", "console"} {
+	for _, cmd := range []string{"up", "refresh", "down", "destroy", "exec"} {
 		f.out.Reset()
 		args := []string{cmd, "-f", f.specPath}
-		if cmd == "console" {
+		if cmd == "exec" {
 			args = append(args, "web")
 		}
 		if code := run(f.env, args); code != exitError || !strings.Contains(f.out.String(), "must be run as root") {
@@ -406,10 +406,6 @@ func TestConsoleArguments(t *testing.T) {
 	f := newFixture(t)
 	f.env.root = true
 	for args, want := range map[string]string{
-		"console":                       "console takes one VM name\nhint: usage: spawnah console",
-		"console nope":                  "no VM \"nope\" in the spec\nhint: the spec's VMs are: web",
-		"console web":                   "console is now: spawnah exec --console web\nspawnah: the console needs a terminal",
-		"console --escape x web":        "--escape: \"x\" is not a control key",
 		"exec --console web":            "the console needs a terminal",
 		"exec --console --escape x web": "--escape: \"x\" is not a control key",
 		"exec --console web ls":         "it takes no command, -u, -i or -t",
@@ -529,6 +525,9 @@ func TestCommands(t *testing.T) {
 		{[]string{"version"}, exitOK, "spawnah dev"},
 		{[]string{"help"}, exitOK, "Usage:"},
 		{[]string{"nope"}, exitError, "unknown command"},
+		{[]string{"console", "web"}, exitError, "spawnah: console is gone; use spawnah exec --console VM\n"},
+		{[]string{"image", "ls"}, exitError, "spawnah: image is gone; use spawnah images, "},
+		{[]string{"rmi", "-f", "abcd"}, exitError, "spawnah: rmi is gone; use spawnah images rm NAME\n"},
 		{[]string{"internal", "cred-run"}, exitError, "must be run as root"},
 		{[]string{"plan", "extra"}, exitError, "unexpected argument"},
 		{[]string{"update", "--tag", "v1.2.3"}, exitError, "spawnah: update is gone; use just install-release, dnf install or a newer system extension"},
@@ -1751,56 +1750,6 @@ func TestImageTrees(t *testing.T) {
 		if _, err := os.Stat(dir); (err == nil) != want {
 			t.Errorf("%s: there %t, want %t", dir, err == nil, want)
 		}
-	}
-}
-
-func TestPodmanImages(t *testing.T) {
-	for _, c := range []struct {
-		args []string
-		want string // the images arguments, or the start of the error
-	}{
-		{[]string{"image", "ls"}, ""},
-		{[]string{"image", "list", "-a"}, ""},
-		{[]string{"image", "rm", "abcd", "ef01"}, "rm abcd ef01"},
-		{[]string{"rmi", "abcd"}, "rm abcd"},
-		{[]string{"image", "prune", "-a"}, "prune"},
-		{[]string{"image", "prune", "-f", "--all"}, "prune"},
-		{[]string{"image", "prune", "-af"}, "prune"},
-		{[]string{"image", "ls", "prune"}, "error: image ls: unexpected argument"},
-		{[]string{"image", "list", "rm", "abcd"}, "error: image list: unexpected argument"},
-		{[]string{"image", "prune"}, "error: image prune removes every"},
-		{[]string{"image", "prune", "-f"}, "error: image prune removes every"},
-		{[]string{"rmi", "-f", "abcd"}, "error: rmi -f: spawnah never removes"},
-		{[]string{"image", "rm", "abcd", "--force"}, "error: image rm --force: spawnah never removes"},
-		{[]string{"rmi", "-q"}, "error: rmi: unexpected flag"},
-		{[]string{"rmi"}, "error: rmi needs"},
-		{[]string{"image"}, "error: image needs a command"},
-		{[]string{"image", "rm"}, "error: image rm needs"},
-		{[]string{"image", "prune", "--filter"}, "error: image prune: unexpected argument"},
-		{[]string{"image", "pull", "x"}, "error: unknown image command"},
-	} {
-		got, err := podmanImages(c.args)
-		s := strings.Join(got, " ")
-		if err != nil {
-			s = "error: " + err.Error()
-		}
-		if !strings.HasPrefix(s, c.want) || (err == nil && s != c.want) {
-			t.Errorf("%v: got %q, want %q", c.args, s, c.want)
-		}
-	}
-	f := newFixture(t)
-	f.env.root = true
-	f.env.cacheDir = filepath.Join(f.dir, "images")
-	if code := run(f.env, []string{"image", "ls"}); code != exitOK || !strings.Contains(f.out.String(), "No disks are cached") {
-		t.Errorf("image ls: code %d\n%s", code, f.out)
-	}
-	f.out.Reset()
-	if code := run(f.env, []string{"image", "prune", "-a"}); code != exitOK {
-		t.Errorf("image prune -a: code %d\n%s", code, f.out)
-	}
-	f.out.Reset()
-	if code := run(f.env, []string{"rmi", "abcd"}); code != exitError || !strings.Contains(f.out.String(), "no cached disk, unpacked image or import is named abcd") {
-		t.Errorf("rmi: code %d\n%s", code, f.out)
 	}
 }
 

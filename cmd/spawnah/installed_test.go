@@ -206,8 +206,8 @@ func TestInsideWithoutSpec(t *testing.T) {
 		{[]string{"cp", "/a", "/b"}, "cp needs a container's path on one side"},
 		{[]string{"cp", "nope:/a", "/b"}, `no VM or container "nope" is installed`},
 		{[]string{"cp", "/a", "manual:/b"}, "cp into or out of VM manual is not supported yet"},
-		{[]string{"console", "web"}, "a container has no console"},
-		{[]string{"console", "nope"}, `no VM or container "nope" is installed`},
+		{[]string{"exec", "--console", "web"}, "a container has no console"},
+		{[]string{"exec", "--console", "nope"}, `no VM or container "nope" is installed`},
 		{[]string{"top", "db"}, "name the one meant"},
 	} {
 		if code, out, _ := f.do(c.args...); code != exitError || !strings.Contains(out, c.want) {

@@ -76,8 +76,7 @@ func TestCompletionFlags(t *testing.T) {
 	}
 }
 
-// The table has every command of the usage text, and only podman's names
-// and help besides.
+// The table has every command of the usage text, and only help besides.
 func TestCompletionCommands(t *testing.T) {
 	var table, listed []string
 	for _, c := range cliCommands {
@@ -98,7 +97,7 @@ func TestCompletionCommands(t *testing.T) {
 		}
 	}
 	for _, name := range table {
-		if !slices.Contains(listed, name) && !slices.Contains([]string{"image", "rmi", "help"}, name) {
+		if !slices.Contains(listed, name) && name != "help" {
 			t.Errorf("%s is in the table but not the usage text", name)
 		}
 	}
