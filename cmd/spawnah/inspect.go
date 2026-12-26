@@ -119,7 +119,12 @@ func cmdInspect(ctx context.Context, e env, cfg *config.Config, names []string, 
 	if err != nil {
 		return err
 	}
-	rows := e.statusRows(ctx, cfg)
+	var rows []statusRow
+	if e.installed {
+		rows = e.installedRows(ctx, existing)
+	} else {
+		rows = e.statusRows(ctx, cfg)
+	}
 	out := []inspectInfo{}
 	var missing []string
 	for _, name := range names {

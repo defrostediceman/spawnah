@@ -87,6 +87,14 @@ From the same operators, once their runners were on spawnah.
 | A VM's console kept on the host | Built. `vm.NAME.log_console` copies it to the journal under the VM's unit, so a boot that failed can be read after the VM has cycled |
 | VMs that share most of their keys | Built. `vm_template.NAME`, and `template = "NAME"` on a VM, with `{name}` in its strings. Filled in when the spec is read, so nothing else sees a template; `spawnah config` prints the result |
 
+### Looking after what is installed
+
+Found lacking when a host has to be looked after with no spec at hand.
+
+| Item | State |
+|---|---|
+| Commands that take names, without a spec | Built. `logs`, `start`, `stop`, `restart`, `inspect`, `stats`, `cp`, `ps` and `top` find an installed VM or container by the name `ps` shows, as `exec` does. `start` and `restart` read `autostart` from the unit. The commands that act on a whole project still need its spec |
+
 ### Moving the rest of a libvirt host
 
 From the same operators, moving their remaining VMs (17 made by hand, copied in with `disk_from`). Accepted.

@@ -285,8 +285,8 @@ networks = ["vm-lan"]
 	if err := json.Unmarshal(f.out.Bytes(), &st); err != nil || len(st.Resources) != 2 {
 		t.Errorf("host status has %d rows, not 2: %v %s", len(st.Resources), err, f.out)
 	}
-	if _, name, err := installedTarget(f.env, "ct-a"); err != nil || name != "ct-a" {
-		t.Errorf("exec's target: %q %v", name, err)
+	if cfg, err := installedTargets(f.env, []string{"ct-a"}, false); err != nil || len(cfg.VMs) != 1 || len(cfg.Containers) != 0 {
+		t.Errorf("exec's target: %+v %v", cfg, err)
 	}
 }
 

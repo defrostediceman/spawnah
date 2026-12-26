@@ -97,8 +97,6 @@ Commands:
             spawnah stats [-f FILE] [--no-stream] [--json] [NAME...]
   exec      Run a command, or a shell, in a running VM or container:
             spawnah exec [-f FILE] [-u USER] [-it] NAME [COMMAND [ARG...]];
-            NAME as spawnah ps shows it, such as vm.web or lab/vm.web,
-            found among what is installed when there is no spec;
             with --console, attach this terminal to a VM's console, which
             --escape '^A' changes the key to detach from (default ^])
   logs      Show what a container's program, or a VM, has printed, from
@@ -122,7 +120,9 @@ Commands:
   version   Print the version
 
 Flags:
-  -f FILE   Spec file (default "spawnah.toml")
+  -f FILE   Spec file (default "spawnah.toml"). With no spec there and no
+            -f, the commands that take names find them among what is
+            installed, as spawnah ps shows them: web, vm.web or lab/vm.web
   --json    plan, status, ps, stats: print JSON, for a program to read
   --replace VM
             plan, up: build the VM's disk again from its image, losing
@@ -185,9 +185,12 @@ type env struct {
 	// netDown removes what a network's daemon may have left behind.
 	netDown func(bridge, owner string) error
 	// failed, if set, is told of each action of a plan that fails.
-	failed         func(id string, err error)
-	onConsole      func(ctx context.Context, socket, command string, out io.Writer) (int, error)
-	running        bool
+	failed    func(id string, err error)
+	onConsole func(ctx context.Context, socket, command string, out io.Writer) (int, error)
+	running   bool
+	// installed is for a command run without a spec: its config is only what
+	// installedTargets found.
+	installed      bool
 	statsEvery     time.Duration
 	statsRounds    int
 	stdoutTerminal bool
@@ -472,27 +475,39 @@ func cmdSpec(e env, name string, args []string) int {
 	defer stop()
 
 	cfg, err := config.Load(*file)
-	target := fs.Arg(0)
+	// The VMs, containers and networks named, or cp's two sides. No command
+	// that acts on all of a spec takes an argument.
+	named := slices.Clone(fs.Args())
+	if name == "exec" {
+		named = named[:1]
+	}
 	// Only the spec file itself being missing: a file the spec names, such
 	// as a key, can be missing too.
 	var missing *os.PathError
-	if errors.As(err, &missing) && missing.Path == *file && errors.Is(missing, os.ErrNotExist) && !fileSet && name == "exec" {
-		// What is installed says which project the name is in, as ps lists it.
-		if cfg, target, err = installedTarget(e, target); err != nil {
+	noSpec := errors.As(err, &missing) && missing.Path == *file && errors.Is(missing, os.ErrNotExist)
+	switch {
+	case !noSpec:
+	case fileSet || len(named) == 0 && name != "status" && name != "ps":
+		return e.fail(hint.Wrap(err, "name the spec file with -f FILE"))
+	case len(e.selector) > 0:
+		return e.fail(hint.New("labels and environments need a spec", "name the spec file with -f FILE, or omit -l and -e to show every installed project"))
+	case len(named) == 0:
+		if err := cmdHostStatus(ctx, e, name == "ps"); err != nil {
 			return e.fail(err)
 		}
-	}
-	if errors.As(err, &missing) && missing.Path == *file && errors.Is(missing, os.ErrNotExist) {
-		if !fileSet && (name == "status" || name == "ps" && fs.NArg() == 0) {
-			if len(e.selector) > 0 {
-				return e.fail(hint.New("labels and environments need a spec", "name the spec file with -f FILE, or omit -l and -e to show every installed project"))
-			}
-			if err := cmdHostStatus(ctx, e, name == "ps"); err != nil {
-				return e.fail(err)
-			}
-			return exitOK
+		return exitOK
+	default:
+		// What is installed says which project the names are in, as ps lists
+		// them.
+		e.installed = true
+		if name == "cp" {
+			cfg, err = installedCp(e, named)
+		} else {
+			cfg, err = installedTargets(e, named, name == "inspect")
 		}
-		return e.fail(hint.Wrap(err, "name the spec file with -f FILE"))
+		if err != nil {
+			return e.fail(err)
+		}
 	}
 	if err != nil {
 		return e.fail(specError(*file, err))
@@ -519,19 +534,29 @@ func cmdSpec(e env, name string, args []string) int {
 	if err := e.checkSelector(cfg); err != nil {
 		return e.fail(err)
 	}
-	if name == "console" {
-		fmt.Fprintf(e.stderr, "spawnah: console is now: spawnah exec --console %s\n", fs.Arg(0))
-		if _, ok := cfg.VMs[fs.Arg(0)]; !ok {
-			return e.fail(hint.New(fmt.Sprintf("no VM %q in the spec", fs.Arg(0)), "the spec's VMs are: %s", strings.Join(vmNames(cfg), ", ")))
+	target := ""
+	if name != "cp" && len(named) > 0 {
+		for i := range named {
+			named[i] = specName(cfg, named[i])
 		}
-		code, err := e.attach(cfg, fs.Arg(0), *escape)
+		target = named[0]
+	}
+	if name == "console" {
+		fmt.Fprintf(e.stderr, "spawnah: console is now: spawnah exec --console %s\n", target)
+		if _, ok := cfg.Containers[target]; ok {
+			return e.fail(noConsole(target))
+		}
+		if _, ok := cfg.VMs[target]; !ok {
+			return e.fail(hint.New(fmt.Sprintf("no VM %q in the spec", target), "the spec's VMs are: %s", strings.Join(vmNames(cfg), ", ")))
+		}
+		code, err := e.attach(cfg, target, *escape)
 		if err != nil {
 			return e.fail(err)
 		}
 		return code
 	}
 	if name == "logs" {
-		code, err := cmdLogs(ctx, e, cfg, fs.Arg(0), logs)
+		code, err := cmdLogs(ctx, e, cfg, target, logs)
 		if err != nil {
 			return e.fail(err)
 		}
@@ -544,20 +569,20 @@ func cmdSpec(e env, name string, args []string) int {
 		return exitOK
 	}
 	if name == "inspect" {
-		if err := cmdInspect(ctx, e, cfg, fs.Args(), *format); err != nil {
+		if err := cmdInspect(ctx, e, cfg, named, *format); err != nil {
 			return e.fail(err)
 		}
 		return exitOK
 	}
 	if name == "stats" {
 		// JSON is one sample: a program asks again when it wants another.
-		if err := cmdStats(ctx, e, cfg, fs.Args(), !*noStream && !e.json); err != nil {
+		if err := cmdStats(ctx, e, cfg, named, !*noStream && !e.json); err != nil {
 			return e.fail(err)
 		}
 		return exitOK
 	}
 	if name == "ps" {
-		if err := cmdPs(ctx, e, cfg, fs.Arg(0)); err != nil {
+		if err := cmdPs(ctx, e, cfg, target); err != nil {
 			return e.fail(err)
 		}
 		return exitOK
@@ -596,7 +621,7 @@ func cmdSpec(e env, name string, args []string) int {
 		defer unlock()
 	}
 	if startStop(name) {
-		code, err := cmdStartStop(ctx, e, cfg, name, fs.Args())
+		code, err := cmdStartStop(ctx, e, cfg, name, named)
 		if err != nil {
 			return e.fail(err)
 		}

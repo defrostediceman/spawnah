@@ -71,7 +71,7 @@ All spawnah knows of the VMs, containers or networks named, as JSON, or each thr
 What the VMs and containers that are up, or those named, use of processor, memory and disk, refreshed until interrupted: spawnah stats [\-f FILE] [\-\-no\-stream] [\-\-json] [NAME...]
 .TP
 .B exec
-Run a command, or a shell, in a running VM or container: spawnah exec [\-f FILE] [\-u USER] [\-it] NAME [COMMAND [ARG...]]; NAME as spawnah ps shows it, such as vm.web or lab/vm.web, found among what is installed when there is no spec; with \-\-console, attach this terminal to a VM's console, which \-\-escape '^A' changes the key to detach from (default ^])
+Run a command, or a shell, in a running VM or container: spawnah exec [\-f FILE] [\-u USER] [\-it] NAME [COMMAND [ARG...]]; with \-\-console, attach this terminal to a VM's console, which \-\-escape '^A' changes the key to detach from (default ^])
 .TP
 .B logs
 Show what a container's program, or a VM, has printed, from the journal: spawnah logs [\-\-follow] [\-n LINES] [\-\-since TIME] NAME
@@ -99,7 +99,7 @@ Print the version
 .SH FLAGS
 .TP
 .BI "\-f " "FILE"
-Spec file (default "spawnah.toml")
+Spec file (default "spawnah.toml"). With no spec there and no \-f, the commands that take names find them among what is installed, as spawnah ps shows them: web, vm.web or lab/vm.web
 .TP
 .B \-\-json
 plan, status, ps, stats: print JSON, for a program to read
