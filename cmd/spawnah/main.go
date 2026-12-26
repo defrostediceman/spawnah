@@ -115,8 +115,6 @@ Commands:
   completion
             Print a shell's completion script: spawnah completion
             bash|zsh|fish
-  update    Download the latest release with gh, verify its provenance and
-            Sigstore signature, and replace this binary
   version   Print the version
 
 Flags:
@@ -176,18 +174,17 @@ type env struct {
 	policyOwner uint32
 	authPlain   string
 	// authErr is why the spec's auth_file could not be decrypted.
-	authErr       error
-	systemd       state
-	run           image.Runner
-	bin           string
-	checkBin      func(path string) error
-	digest        func(ctx context.Context, image, authFile string) (string, error)
-	root          bool
-	proc          string
-	cgroup        string
-	interact      func(args, environ []string, mode console.Mode) (int, error)
-	journal       func(ctx context.Context, args []string, stdout, stderr io.Writer) (int, error)
-	installUpdate func(source, target, checksum string) error
+	authErr  error
+	systemd  state
+	run      image.Runner
+	bin      string
+	checkBin func(path string) error
+	digest   func(ctx context.Context, image, authFile string) (string, error)
+	root     bool
+	proc     string
+	cgroup   string
+	interact func(args, environ []string, mode console.Mode) (int, error)
+	journal  func(ctx context.Context, args []string, stdout, stderr io.Writer) (int, error)
 	// consoleDir, if set, holds VMs' console sockets by machine name: tests.
 	consoleDir string
 	// netDown removes what a network's daemon may have left behind.
@@ -263,7 +260,6 @@ func main() {
 		interact:      interactive,
 		onConsole:     runOnConsole,
 		journal:       runJournal,
-		installUpdate: installUpdate,
 		netDown:       network.Down,
 		keepOnBridges: network.KeepOnBridges,
 		listening:     apply.Listening,
@@ -291,7 +287,7 @@ func run(e env, args []string) int {
 	case "convert":
 		return cmdConvert(e, args[1:])
 	case "update":
-		return cmdUpdate(e, args[1:])
+		return e.fail(errors.New("update is gone; use just install-release, dnf install or a newer system extension, as this copy came: https://github.com/defrostediceman/spawnah#updating"))
 	case "images":
 		return cmdImages(e, args[1:])
 	case "import":

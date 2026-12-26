@@ -531,6 +531,7 @@ func TestCommands(t *testing.T) {
 		{[]string{"nope"}, exitError, "unknown command"},
 		{[]string{"internal", "cred-run"}, exitError, "must be run as root"},
 		{[]string{"plan", "extra"}, exitError, "unexpected argument"},
+		{[]string{"update", "--tag", "v1.2.3"}, exitError, "spawnah: update is gone; use just install-release, dnf install or a newer system extension"},
 	}
 	for _, c := range cases {
 		f.out.Reset()

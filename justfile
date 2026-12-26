@@ -66,7 +66,7 @@ install-release tag="" dir="/usr/local/bin":
         actual=$(sha256sum "$file"); actual=${actual%% *}
         [[ "$actual" == "$expected" ]] || { echo "$file: checksum does not match $asset" >&2; return 1; }
         # the shared release workflow signs every repository's releases: so this one & the tag as
-        # the source too, with both checks passing for one signer (as spawnah update)
+        # the source too, with both checks passing for one signer
         local signer
         for signer in "https://github.com/defrostediceman/actions/.github/workflows/release.yaml@refs/heads/main" \
             "https://github.com/$repo/.github/workflows/release.yml@refs/tags/$release_tag"; do

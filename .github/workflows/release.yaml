@@ -1,8 +1,8 @@
 name: Release
 
 # Started by Tag on the tag it makes, or by a tag pushed by hand, such as a
-# prerelease. The shared workflow signs, so spawnah update & install-release
-# look for its name, & main's: see releaseSigners in cmd/spawnah/update.go.
+# prerelease. The shared workflow signs, so install-release looks for its name,
+# & main's: see verify in the justfile.
 on:
   push:
     tags: ["v*"]

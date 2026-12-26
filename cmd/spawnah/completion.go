@@ -92,8 +92,6 @@ var cliCommands = []cliCommand{
 		{"--json", "", "print JSON"}}},
 	{name: "api", about: "turn the local Varlink API on or off", subs: []string{"enable", "disable"}},
 	{name: "check", about: "check that this host has what spawnah needs"},
-	{name: "update", about: "download, verify and install the latest release", flags: []cliFlag{
-		{"--tag", "TAG", "install this release instead of the latest"}}},
 	{name: "completion", about: "print a shell's completion script", subs: []string{"bash", "zsh", "fish"}},
 	{name: "version", about: "print the version"},
 	{name: "help", about: "list the commands"},

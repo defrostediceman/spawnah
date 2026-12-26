@@ -91,9 +91,6 @@ Check that this host has what spawnah needs
 .B completion
 Print a shell's completion script: spawnah completion bash|zsh|fish
 .TP
-.B update
-Download the latest release with gh, verify its provenance and Sigstore signature, and replace this binary
-.TP
 .B version
 Print the version
 .SH FLAGS
@@ -185,9 +182,6 @@ The file's sha256, which must match.
 .TP
 .BI "import \-\-size " "BYTES"
 The file's size, which must match.
-.TP
-.BI "update \-\-tag " "TAG"
-Install this release instead of the latest.
 .SH EXIT STATUS
 .TP
 .B 0

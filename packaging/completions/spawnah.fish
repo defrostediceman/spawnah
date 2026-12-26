@@ -25,7 +25,6 @@ complete -c spawnah -n __fish_use_subcommand -a rmi -d 'remove cached disks, unp
 complete -c spawnah -n __fish_use_subcommand -a import -d 'take a disk file in, for a VM'\''s disk_import'
 complete -c spawnah -n __fish_use_subcommand -a api -d 'turn the local Varlink API on or off'
 complete -c spawnah -n __fish_use_subcommand -a check -d 'check that this host has what spawnah needs'
-complete -c spawnah -n __fish_use_subcommand -a update -d 'download, verify and install the latest release'
 complete -c spawnah -n __fish_use_subcommand -a completion -d 'print a shell'\''s completion script'
 complete -c spawnah -n __fish_use_subcommand -a version -d 'print the version'
 complete -c spawnah -n __fish_use_subcommand -a help -d 'list the commands'
@@ -122,5 +121,4 @@ complete -c spawnah -n '__fish_seen_subcommand_from import' -l size -x -d 'the f
 complete -c spawnah -n '__fish_seen_subcommand_from import' -l json -d 'print JSON'
 complete -c spawnah -n '__fish_seen_subcommand_from import' -F
 complete -c spawnah -n '__fish_seen_subcommand_from api; and not __fish_seen_subcommand_from enable disable' -a 'enable disable'
-complete -c spawnah -n '__fish_seen_subcommand_from update' -l tag -x -d 'install this release instead of the latest'
 complete -c spawnah -n '__fish_seen_subcommand_from completion; and not __fish_seen_subcommand_from bash zsh fish' -a 'bash zsh fish'

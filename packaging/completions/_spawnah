@@ -29,7 +29,6 @@ _spawnah() {
     'import:take a disk file in, for a VM'\''s disk_import'
     'api:turn the local Varlink API on or off'
     'check:check that this host has what spawnah needs'
-    'update:download, verify and install the latest release'
     'completion:print a shell'\''s completion script'
     'version:print the version'
     'help:list the commands'
@@ -65,7 +64,6 @@ _spawnah() {
     image) _arguments '1:command:(ls rm prune)' '*:name:' ;;
     import) _arguments '--digest[the file'\''s sha256, which must match]:sha256\:hex:' '--size[the file'\''s size, which must match]:bytes:' '--json[print JSON]' '*:file:_files' ;;
     api) _arguments '1:command:(enable disable)' '*:name:' ;;
-    update) _arguments '--tag[install this release instead of the latest]:tag:' ;;
     completion) _arguments '1:command:(bash zsh fish)' '*:name:' ;;
   esac
 }
