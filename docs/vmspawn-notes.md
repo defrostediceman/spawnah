@@ -115,6 +115,7 @@ Both are built. Measured on systemd 262.1 with Fedora Cloud Base 45, CentOS Stre
 - `--ephemeral` refuses `--extra-drive=`, but works with `--bind-volume=fs:NAME`. The root is overlaid and discarded at exit; the volume is attached raw, without an overlay, and is there from early boot, so the guest's fstab can use it.
 - The `fs` storage provider is socket-activated and serves `/var/lib/storage/NAME.volume`, which may be a file, a directory or a symlink to either.
 - Pass `:read-only=no` (`--bind-volume=fs:NAME::read-only=no`). With the default, a volume the provider cannot write to (SELinux denies it for files outside `var_lib_t`) is attached read-only without an error and the guest's writes are lost.
+- Pass `create=open` as well (`read-only=no,create=open`). By default the storage provider makes a volume that is not there, as a directory, which vmspawn then refuses. With it the provider answers `NoSuchVolume` and makes nothing.
 - The guest sees the volume as its second virtio disk with no serial number, so it has nothing to find the disk by until it has a filesystem label.
 - The provider makes `/var/lib/storage` if it is missing; a directory spawnah makes there first gets the same `var_lib_t` label and works.
 - A volume attached at boot cannot be removed while the VM runs.

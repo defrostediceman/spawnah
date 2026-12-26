@@ -600,8 +600,13 @@ func TestDataDiskUnit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantAll(t, "data", render(resource.FromConfig(c)[0], opts(t)).Content, " --bind-volume=fs:spawnah-lab-job::read-only=no ")
-	if plain := render(resources(t)["vm.solo"], opts(t)).Content; strings.Contains(plain, "--bind-volume") {
+	// Never made by systemd in place of one that is not there, and waited for
+	// if what holds it is late.
+	wantAll(t, "data", render(resource.FromConfig(c)[0], opts(t)).Content,
+		" --bind-volume=fs:spawnah-lab-job::read-only=no,create=open ",
+		`WantsMountsFor="/var/lib/storage/spawnah-lab-job.volume"`+"\n",
+		"\nExecStartPre=/usr/local/bin/spawnah internal mounts-ready --unit spawnah-lab-vm-job.service\n")
+	if plain := render(resources(t)["vm.solo"], opts(t)).Content; strings.Contains(plain, "--bind-volume") || strings.Contains(plain, "MountsFor") {
 		t.Errorf("a VM with no data disk has one:\n%s", plain)
 	}
 }
@@ -950,7 +955,7 @@ func TestUKIUnit(t *testing.T) {
 	wantAll(t, "uki", content,
 		"/usr/bin/systemd-vmspawn --machine=lab-appliance --linux="+filepath.Join(dir, "appliance.efi")+" --directory=/var/lib/spawnah/lab/vms/appliance/root --cpus=1",
 		" --console=interactive --keep-unit --console-transport=serial ",
-		"--bind-volume=fs:spawnah-lab-appliance::read-only=no",
+		"--bind-volume=fs:spawnah-lab-appliance::read-only=no,create=open",
 		"--load-credential="+CredSerialConsole+":")
 	if strings.Contains(content, "--image=") || strings.Contains(content, "serial-getty@hvc0") {
 		t.Errorf("a disk or the virtio console:\n%s", content)

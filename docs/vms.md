@@ -316,6 +316,10 @@ away with an ephemeral VM's root.
   `up` stops and says so. The usual cause is that what holds
   `/var/lib/storage` is not mounted, and an empty disk made in its place
   would be formatted and used by the guest.
+- If that mount is late when the host boots, the VM waits for it and tries
+  again, unless it has `restart = "never"`: start that one with
+  `spawnah start`. Nothing is made in place of a disk that is not there: the
+  VM does not start without it.
 - The disk is the file `/var/lib/storage/spawnah-PROJECT-NAME.volume`.
 
 ## UKIs

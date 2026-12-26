@@ -362,7 +362,7 @@ func (x *exporter) vm(r resource.Resource) {
 		args = append(args, "--ephemeral")
 	}
 	if v.Data > 0 {
-		args = append(args, "--bind-volume=fs:"+resource.DataVolume(r.Project, r.Name)+"::read-only=no")
+		args = append(args, "--bind-volume=fs:"+resource.DataVolume(r.Project, r.Name)+"::read-only=no,create=open")
 	}
 	if v.TPM {
 		args = append(args, "--tpm=yes", "--tpm-state="+filepath.Join(dir, "tpm"))

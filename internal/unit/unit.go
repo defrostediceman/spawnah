@@ -218,6 +218,9 @@ func vmService(r resource.Resource, o Options) string {
 		deps += "After=" + after + "\n"
 	}
 	reads := []string{v.UKI, v.SecureBootVars}
+	if v.Data > 0 {
+		reads = append(reads, resource.DataPath(r.Project, r.Name))
+	}
 	for _, from := range []map[string]string{v.Files, v.Credentials, v.Secrets} {
 		for _, path := range from {
 			reads = append(reads, path)
@@ -562,9 +565,10 @@ func vmSpawnArgs(v *resource.VM, dir, volume string) []string {
 		args = append(args, "--ephemeral")
 	}
 	// Writable said outright: otherwise vmspawn silently attaches a volume it
-	// cannot write read-only.
+	// cannot write read-only. And open: otherwise systemd makes a directory in
+	// place of a disk that is not there.
 	if v.Data > 0 && volume != "" {
-		args = append(args, "--bind-volume=fs:"+volume+"::read-only=no")
+		args = append(args, "--bind-volume=fs:"+volume+"::read-only=no,create=open")
 	}
 	if v.TPM {
 		args = append(args, "--tpm=yes", "--tpm-state="+filepath.Join(dir, "tpm"))
