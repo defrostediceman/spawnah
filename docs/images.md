@@ -225,11 +225,6 @@ by the name the listing gives or the start of it. It refuses a disk some VM
 is on record as copied from and an image a container runs from, and removes
 nothing if any of the names is wrong.
 
-podman's names work too: `spawnah image ls`, `spawnah image rm` and `spawnah
-rmi`, and `spawnah image prune -a`. Without `-a`, podman's prune removes far
-less, so spawnah's refuses and says what it would do. `rm` and `rmi` refuse
-podman's `-f`: spawnah never removes a disk or image in use.
-
 A private image needs a login for its registry. Root does not see a login made
 by your own `podman login`, so write one to a file that stays and name it in
 the spec:

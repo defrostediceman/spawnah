@@ -104,8 +104,7 @@ Commands:
   images    List the disks built from images and kept for making VMs;
             "spawnah images prune" removes those no VM was made from,
             "spawnah images rm NAME..." the disks, unpacked images or
-            imports named; podman's "image ls", "image rm", "rmi" and
-            "image prune -a" do the same. Imports go only with images rm
+            imports named. Imports go only with images rm
   import    Take a raw or qcow2 disk file in, by its sha256, for a VM's
             disk_import: spawnah import [--digest sha256:HEX]
             [--size BYTES] [--json] FILE
@@ -276,7 +275,7 @@ func run(e env, args []string) int {
 		return exitError
 	}
 	switch args[0] {
-	case "plan", "up", "refresh", "down", "destroy", "status", "ps", "console", "exec", "logs", "start", "stop", "restart", "stats", "inspect", "cp":
+	case "plan", "up", "refresh", "down", "destroy", "status", "ps", "exec", "logs", "start", "stop", "restart", "stats", "inspect", "cp":
 		return cmdSpec(e, args[0], args[1:])
 	case "check":
 		return cmdCheck(e)
@@ -296,12 +295,12 @@ func run(e env, args []string) int {
 		return cmdAPI(e, args[1:])
 	case "completion":
 		return cmdCompletion(e, args[1:])
-	case "image", "rmi":
-		images, err := podmanImages(args)
-		if err != nil {
-			return e.fail(err)
-		}
-		return cmdImages(e, images)
+	case "console":
+		return e.fail(errors.New("console is gone; use spawnah exec --console VM"))
+	case "image":
+		return e.fail(errors.New("image is gone; use spawnah images, spawnah images rm NAME... or spawnah images prune"))
+	case "rmi":
+		return e.fail(errors.New("rmi is gone; use spawnah images rm NAME"))
 	case "top":
 		return cmdSpec(e, "top", args[1:])
 	case "internal":
@@ -317,64 +316,6 @@ func run(e env, args []string) int {
 }
 
 func startStop(name string) bool { return name == "start" || name == "stop" || name == "restart" }
-
-// podmanImages turns podman's image commands, "image ls|list|rm|prune" and
-// "rmi", into the arguments spawnah images takes.
-func podmanImages(args []string) ([]string, error) {
-	const names = "name them as spawnah image ls lists them, or by the start of the name"
-	remove := func(cmd string, rest []string) ([]string, error) {
-		if len(rest) == 0 {
-			return nil, hint.New(cmd+" needs the disks or unpacked images to remove", names)
-		}
-		for _, a := range rest {
-			if a == "-f" || a == "--force" {
-				// podman's removes one that is in use, and what uses it.
-				return nil, hint.New(cmd+" "+a+": spawnah never removes a disk or image in use", "drop %s; spawnah image ls shows what uses each", a)
-			}
-			if strings.HasPrefix(a, "-") {
-				return nil, hint.New(fmt.Sprintf("%s: unexpected flag %q", cmd, a), names)
-			}
-		}
-		return append([]string{"rm"}, rest...), nil
-	}
-	if args[0] == "rmi" {
-		return remove("rmi", args[1:])
-	}
-	const commands = "spawnah image ls, spawnah image rm DISK..., or spawnah image prune -a"
-	if len(args) == 1 {
-		return nil, hint.New("image needs a command", commands)
-	}
-	switch sub, rest := args[1], args[2:]; sub {
-	case "ls", "list":
-		for _, a := range rest {
-			if a != "-a" && a != "--all" {
-				return nil, hint.New(fmt.Sprintf("image %s: unexpected argument %q", sub, a), "spawnah image ls lists every cached disk and unpacked image; it takes nothing else")
-			}
-		}
-		return nil, nil
-	case "rm":
-		return remove("image rm", rest)
-	case "prune":
-		// podman's plain prune removes only the images nothing is built on,
-		// and asks first; with -a, every one no container uses.
-		all := false
-		for _, a := range rest {
-			switch a {
-			case "-a", "--all", "-af", "-fa":
-				all = true
-			case "-f", "--force":
-			default:
-				return nil, hint.New(fmt.Sprintf("image prune: unexpected argument %q", a), "spawnah image prune -a removes every disk and unpacked image nothing uses; it takes nothing else")
-			}
-		}
-		if !all {
-			return nil, hint.New("image prune removes every cached disk and unpacked image nothing uses, without asking",
-				"say so with: spawnah image prune -a; spawnah image ls shows what each is used by")
-		}
-		return []string{"prune"}, nil
-	}
-	return nil, hint.New(fmt.Sprintf("unknown image command %q", args[1]), commands)
-}
 
 func cmdSpec(e env, name string, args []string) int {
 	top, typed := name == "top", name
@@ -408,7 +349,7 @@ func cmdSpec(e env, name string, args []string) int {
 	if name == "stats" {
 		noStream = fs.Bool("no-stream", false, "show the figures once, not refreshed until interrupted")
 	}
-	if name != "console" && name != "exec" && name != "logs" && name != "inspect" && name != "cp" && !startStop(name) {
+	if name != "exec" && name != "logs" && name != "inspect" && name != "cp" && !startStop(name) {
 		fs.Var((*names)(&e.selector), "l", "only the VMs with this label, as key=value; may be given more than once")
 		fs.Func("e", "only the VMs of this environment, as -l env=NAME", func(v string) error {
 			if v == "" || strings.Contains(v, "=") {
@@ -421,10 +362,6 @@ func cmdSpec(e env, name string, args []string) int {
 	if name == "plan" || name == "up" {
 		fs.Var((*names)(&e.replace), "replace", "a VM whose disk is built again, losing what is on it; may be given more than once")
 	}
-	escape := new(string)
-	if name == "console" || name == "exec" {
-		escape = fs.String("escape", "^]", "the key that detaches from a VM's console, as ^A or ^]")
-	}
 	var logs logsOpts
 	if name == "logs" {
 		fs.BoolVar(&logs.follow, "follow", false, "go on printing what comes")
@@ -436,9 +373,11 @@ func cmdSpec(e env, name string, args []string) int {
 		fs.BoolVar(&logs.timestamps, "timestamps", false, "the same as -t")
 	}
 	user := new(string)
+	escape := new(string)
 	pipes, terminal, attach := new(bool), new(bool), new(bool)
 	if name == "exec" {
 		attach = fs.Bool("console", false, "attach to a VM's console, whatever its guest answers")
+		escape = fs.String("escape", "^]", "the key that detaches from a VM's console, as ^A or ^]")
 		user = fs.String("u", "", "who to run as in the container: root, or a user number; default the program's user")
 		terminal = fs.Bool("t", false, "a terminal, even when this is not one")
 		pipes = fs.Bool("i", false, "pipes, even on a terminal, unless -t is given too")
@@ -452,11 +391,7 @@ func cmdSpec(e env, name string, args []string) int {
 	}
 	fileSet := false
 	fs.Visit(func(f *flag.Flag) { fileSet = fileSet || f.Name == "f" })
-	if name == "console" {
-		if fs.NArg() != 1 {
-			return e.fail(hint.New("console takes one VM name", "usage: spawnah console [-f FILE] [--escape '^A'] VM"))
-		}
-	} else if name == "exec" {
+	if name == "exec" {
 		if fs.NArg() == 0 {
 			return e.fail(hint.New("exec takes a VM or container name", execUsage))
 		}
@@ -568,20 +503,6 @@ func cmdSpec(e env, name string, args []string) int {
 			named[i] = specName(cfg, named[i])
 		}
 		target = named[0]
-	}
-	if name == "console" {
-		fmt.Fprintf(e.stderr, "spawnah: console is now: spawnah exec --console %s\n", target)
-		if _, ok := cfg.Containers[target]; ok {
-			return e.fail(noConsole(target))
-		}
-		if _, ok := cfg.VMs[target]; !ok {
-			return e.fail(hint.New(fmt.Sprintf("no VM %q in the spec", target), "the spec's VMs are: %s", strings.Join(vmNames(cfg), ", ")))
-		}
-		code, err := e.attach(cfg, target, *escape)
-		if err != nil {
-			return e.fail(err)
-		}
-		return code
 	}
 	if name == "logs" {
 		code, err := cmdLogs(ctx, e, cfg, target, logs)

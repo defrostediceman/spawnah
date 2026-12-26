@@ -77,7 +77,7 @@ Run a command, or a shell, in a running VM or container: spawnah exec [\-f FILE]
 Show what a container's program, or a VM, has printed, from the journal: spawnah logs [\-\-follow] [\-n LINES] [\-\-since TIME] NAME
 .TP
 .B images
-List the disks built from images and kept for making VMs; "spawnah images prune" removes those no VM was made from, "spawnah images rm NAME..." the disks, unpacked images or imports named; podman's "image ls", "image rm", "rmi" and "image prune \-a" do the same. Imports go only with images rm
+List the disks built from images and kept for making VMs; "spawnah images prune" removes those no VM was made from, "spawnah images rm NAME..." the disks, unpacked images or imports named. Imports go only with images rm
 .TP
 .B import
 Take a raw or qcow2 disk file in, by its sha256, for a VM's disk_import: spawnah import [\-\-digest sha256:HEX] [\-\-size BYTES] [\-\-json] FILE

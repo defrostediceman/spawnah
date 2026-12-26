@@ -84,8 +84,6 @@ var cliCommands = []cliCommand{
 		cliFlag{"-t", "", "show when each line came"},
 		cliFlag{"--timestamps", "", "the same as -t"})},
 	{name: "images", about: "the cached disks, unpacked images and imports", subs: []string{"prune", "rm"}},
-	{name: "image", about: "podman's image ls, rm and prune -a", subs: []string{"ls", "rm", "prune"}},
-	{name: "rmi", about: "remove cached disks, unpacked images or imports"},
 	{name: "import", about: "take a disk file in, for a VM's disk_import", files: true, flags: []cliFlag{
 		{"--digest", "sha256:HEX", "the file's sha256, which must match"},
 		{"--size", "BYTES", "the file's size, which must match"},

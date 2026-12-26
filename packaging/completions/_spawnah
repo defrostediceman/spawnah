@@ -24,8 +24,6 @@ _spawnah() {
     'exec:run a command, or a shell, in a VM or container'
     'logs:what a container'\''s program, or a VM, has printed'
     'images:the cached disks, unpacked images and imports'
-    'image:podman'\''s image ls, rm and prune -a'
-    'rmi:remove cached disks, unpacked images or imports'
     'import:take a disk file in, for a VM'\''s disk_import'
     'api:turn the local Varlink API on or off'
     'check:check that this host has what spawnah needs'
@@ -61,7 +59,6 @@ _spawnah() {
     exec) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '-u[who to run as in a container]:user:' '-i[pipes, even on a terminal]' '-t[a terminal, even when this is not one]' '--console[attach to a VM'\''s console]' '--escape[the key that detaches from the console, as ^A]:key:' ;;
     logs) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '--follow[go on printing what comes]' '-F[the same as --follow]' '-n[only the last this many lines, or all]:lines:' '--tail[the same as -n]:lines:' '--since[only what came since this time]:time:' '-t[show when each line came]' '--timestamps[the same as -t]' ;;
     images) _arguments '1:command:(prune rm)' '*:name:' ;;
-    image) _arguments '1:command:(ls rm prune)' '*:name:' ;;
     import) _arguments '--digest[the file'\''s sha256, which must match]:sha256\:hex:' '--size[the file'\''s size, which must match]:bytes:' '--json[print JSON]' '*:file:_files' ;;
     api) _arguments '1:command:(enable disable)' '*:name:' ;;
     completion) _arguments '1:command:(bash zsh fish)' '*:name:' ;;

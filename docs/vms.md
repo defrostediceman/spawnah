@@ -14,7 +14,6 @@ it is how to reach a guest that does not boot as far as SSH. Ctrl-] detaches
 and leaves the VM running; `--escape '^A'` makes it another key, for a
 terminal that keeps Ctrl-] to itself. Ctrl-] is never sent on to the guest,
 whichever key detaches. Only root on the host can reach a VM's console.
-`spawnah console web`, as it was, still works, and says what to use.
 
 The console is a virtio one, `hvc0` in the guest. `console = "serial"`
 makes it the guest's first serial port instead (`ttyS0`, or `ttyAMA0` on
@@ -86,7 +85,7 @@ runs. The VNC socket speaks plain RFB with no password, so it is never on a
 network port: whoever can open it has the screen and the keyboard. It is for
 a console in a tool that runs as root on the host, such as Cockpit with
 cockpit-machined, which looks for these two paths. The serial console and
-`spawnah console` are as they were.
+`spawnah exec --console` are as they were.
 
 ## Panics, watchdog & CPU
 
