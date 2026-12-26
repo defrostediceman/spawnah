@@ -16,7 +16,7 @@ spawnah stats   -f lab.toml           # processor, memory and disk each one uses
 spawnah inspect -f lab.toml web       # all spawnah knows of it, as JSON
 spawnah config  -f lab.toml           # the spec as spawnah reads it, templates filled in
 spawnah export  -f lab.toml           # the spec as plain systemd files, for a host without spawnah
-spawnah export  -f lab.toml -o DIR --replace   # write them under DIR, over an earlier export's
+spawnah export  -f lab.toml -o DIR    # write them under DIR, a new directory
 spawnah convert web.yaml > web.toml   # podman's kube YAML as a spec; - reads standard input
 spawnah cp      -f lab.toml FILE web:/etc/   # a file or directory, either way
 spawnah stop    -f lab.toml web       # also start and restart

@@ -31,7 +31,9 @@ systemctl start --no-block vmspawn-lab-web systemd-nspawn@lab-db
 ```
 
 With `-o DIR` the files are written under `DIR` at their paths on a host. A
-file that is there already is never written over, and then nothing is written.
+file that is there already, even the same one, is never written over: it is
+named, and nothing is written. [Exporting again](#exporting-again) has how to
+update an earlier export.
 Printed, a link is shown as the `ln -s` command that makes it.
 
 ## What the host needs
@@ -108,36 +110,47 @@ under `/work`, or the files go with the container.
 
 ## Exporting again
 
-`--replace`, with `-o`, brings the files up to date after a change to the
-spec:
+After a change to the spec, export to a new directory, then have rsync bring
+the last export up to date. `out` must hold nothing but the export, as
+`--delete` removes whatever else is in it. Export as you did for `out`, the
+whole project or the same names, `-l` and `-e`: the files of a guest left out
+are removed.
 
-- It writes only over files an earlier export wrote for the same project.
-  Each says on its first line what it was exported from, and on its second
-  has a checksum. Where a file was edited since, is another project's or is
-  not an export at all, nothing is written and the file is named. Remove it
-  first, or keep your changes in a drop-in of your own. Files written by
-  spawnah 0.15.0 have no checksum and count as edited: remove them once.
-  Files of older exports, whose first line named the tool, count as
-  export's still: the next export writes each again, with the first line
-  it writes now, so expect a daemon-reload after it.
-- When the whole project is exported, with no names, `-l` or `-e`, the files
-  of guests and networks the spec no longer has are removed. An edited one
-  is left, and named. Disks, roots and data disks are never removed. A
-  removed container's `/run/systemd/nspawn/PROJECT-NAME.nspawn`, from its
-  last start, goes too.
-- It says what it wrote, left unchanged and removed, and loads and restarts
-  nothing: `systemctl daemon-reload`, `networkctl reload` and restarting
-  what changed are yours to do, on the host.
-- A link is made, left or removed as a file is. One that leads elsewhere is
-  named, and nothing is written. A container's link for which nothing else
-  of export's is there may be yours: it is left, and named.
+```bash
+spawnah export -f lab.toml -o new
+rsync -rlcni --delete new/ out/            # what would change
+rsync -rlc --delete new/ out/ && rm -r new
+```
+
+An image built from `out` then has the new files, and none of a guest or
+network the spec no longer has. For a host that is there already, before that
+last command, while `out` is still what the host has:
+
+```bash
+comm -23 <(cd out && find etc ! -type d | sort) <(cd new && find etc ! -type d | sort) > gone
+ssh root@host 'cd / && xargs -rd "\n" rm -fv --' < gone
+rsync -rlc new/ root@host:/
+```
+
+`gone` lists what is in `out` and not in `new`: read it before those files are
+removed. Add `-ni` to rsync to see what it would write. **Never use `--delete`
+on a host's own `/etc`: it removes everything else there.**
+
+- rsync writes over a file that was edited on the host. Keep your changes in
+  a drop-in of your own.
+- With no `out` left, `grep -rlE '^# Exported (by spawnah )?from .* of project
+  lab\.$' /etc/systemd` on the host lists a project's files, those of older
+  versions too. The links in `multi-user.target.wants` are not among them.
+- Nothing is loaded or restarted: `systemctl daemon-reload`,
+  `networkctl reload`, restarting what changed and stopping what was removed
+  are yours to do, on the host.
+- Files of spawnah v0.20.0 and before have a `# Checksum:` line that later ones
+  do not, so the first update writes each again.
+- Disks, roots and data disks are never removed. Once a container that was
+  removed is stopped, remove `/run/systemd/nspawn/PROJECT-NAME.nspawn`, from
+  its last start, or it goes at the next boot.
 - A changed `image`, `disk`, `disk_from` or `data` does not change a disk or
   root that is there. To have one made again, stop the guest and remove it.
-- A container's `.nspawn` file, as an export before the image's own values
-  were read wrote, is removed even when the container alone is exported: it
-  would be read in place of the settings its start makes. The root that
-  export made has none of the image's values, and a note says so: stop the
-  container, remove its root and start it again to have them.
 
 ## The first start
 
@@ -211,8 +224,8 @@ so with `restart = "never"` it stays down.
   `/etc/systemd/nspawn`, then `/run/systemd/nspawn`, then beside the root,
   and takes the program from the file that gives its `Boot=` or
   `ProcessTwo=`. So an `/etc/systemd/nspawn/PROJECT-NAME.nspawn`, as an older
-  export wrote, stops the start, saying so: `--replace` removes the one it
-  wrote. To change a setting, edit the `.nspawn.in` file, or the spec.
+  export wrote, stops the start, saying so: remove it. To change a setting,
+  edit the `.nspawn.in` file, or the spec.
 - A value from the image or the spec that a `.nspawn` file cannot hold, with
   both kinds of quote, or a control character but a tab in an environment's
   value, stops the start, or the export, naming it and where it is from. Set

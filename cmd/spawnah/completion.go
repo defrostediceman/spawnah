@@ -62,8 +62,7 @@ var cliCommands = []cliCommand{
 	{name: "export", about: "the spec as plain systemd files, for a host without spawnah", flags: []cliFlag{flagSpec, flagLabel, flagEnv,
 		{"-o", "DIR", "write the files under this directory"},
 		{"--arch", "ARCH", "the architecture of the host they are for, amd64 or arm64"},
-		{"--base-dir", "DIR", "where relative paths in the spec start on the host they are for"},
-		{"--replace", "", "with -o, write over the files an earlier export wrote"}}},
+		{"--base-dir", "DIR", "where relative paths in the spec start on the host they are for"}}},
 	{name: "convert", about: "podman kube YAML as a spawnah spec", files: true, flags: []cliFlag{
 		{"--project", "NAME", "the spec's project, in place of the first pod's name"}}},
 	{name: "inspect", about: "all spawnah knows of what is named, as JSON", flags: specFlags(

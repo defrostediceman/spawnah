@@ -59,7 +59,7 @@ Copy a file or directory between the host and a running container: spawnah cp [\
 Print the spec as spawnah reads it, each VM's template filled in: spawnah config [\-f FILE]
 .TP
 .B export
-Print the spec as plain systemd files, to put on a host that does not have spawnah, or in its image: networkd's for networks, nspawn's for containers, a vmspawn service for each VM; with \-o DIR, write them under DIR: spawnah export [\-f FILE] [\-\-arch arm64] [\-\-base\-dir DIR] [\-o DIR [\-\-replace]] [NAME...]; \-\-base\-dir is where relative paths in the spec start on that host; \-\-replace writes over the files an earlier export wrote, and removes those of what the spec no longer has
+Print the spec as plain systemd files, to put on a host that does not have spawnah, or in its image: networkd's for networks, nspawn's for containers, a vmspawn service for each VM; with \-o DIR, write them under DIR: spawnah export [\-f FILE] [\-\-arch arm64] [\-\-base\-dir DIR] [\-o DIR] [NAME...]; \-\-base\-dir is where relative paths in the spec start on that host
 .TP
 .B convert
 Print podman kube YAML, as podman kube generate writes it, as a spawnah spec, and on standard error what is not converted: spawnah convert [\-\-project NAME] FILE|\-

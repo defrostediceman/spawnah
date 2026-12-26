@@ -84,10 +84,8 @@ Commands:
             nspawn's for containers, a vmspawn service for each VM; with
             -o DIR, write them under DIR:
             spawnah export [-f FILE] [--arch arm64] [--base-dir DIR]
-            [-o DIR [--replace]] [NAME...];
-            --base-dir is where relative paths in the spec start on that host;
-            --replace writes over the files an earlier export wrote, and
-            removes those of what the spec no longer has
+            [-o DIR] [NAME...];
+            --base-dir is where relative paths in the spec start on that host
   convert   Print podman kube YAML, as podman kube generate writes it, as
             a spawnah spec, and on standard error what is not converted:
             spawnah convert [--project NAME] FILE|-

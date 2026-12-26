@@ -108,11 +108,6 @@ func Render(all []resource.Resource, pick func(resource.Resource) bool, o Option
 	if x.err != nil {
 		return nil, x.warnings, x.err
 	}
-	for i := range x.files {
-		if x.files[i].Link == "" {
-			x.files[i].Content = seal(x.files[i].Content)
-		}
-	}
 	return x.files, x.warnings, nil
 }
 

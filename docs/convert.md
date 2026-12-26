@@ -82,9 +82,10 @@ unpacks. So a converted container with `args` and no `command`, such as
 podman's of postgres, runs after the image's entrypoint with the image's
 environment under either, and needs nothing added before an export.
 
-On a host with an older export, `spawnah export --replace` brings the files
-up to date. A root that older export made has none of the image's values:
-stop the container, remove its root and start it again to have them read.
+On a host with an older export, bring its files up to date as
+[Exporting again](export.md#exporting-again) says. A root that older export
+made has none of the image's values: stop the container, remove its root and
+start it again to have them read.
 
 ## Networks
 
