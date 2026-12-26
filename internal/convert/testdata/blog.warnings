@@ -2,8 +2,8 @@ deployment blog: init container migrate: not converted: spawnah runs no init con
 deployment blog: its containers are on the host's network, as they shared the pod's, with no networks: localhost still reaches one from another, and every port they listen on is reachable from the host, and from wherever can reach the host
 deployment blog, container web: readinessProbe: not converted: spawnah runs no probes
 deployment blog, container web: resources.requests memory: ignored: spawnah sets limits only
-deployment blog, container web: port 80: on the host's network a container cannot listen on a port below 1024; have it listen on another, or give it a network of the spec's
-deployment blog, container web: hostPort 8080: not converted: spawnah publishes no ports, so it is reached on its own port, 80, on the host
+deployment blog, container web: port 80: on the host's network a container cannot listen on a port below 1024; have it listen on another, or give it a network of the spec's, and there ports to be reached on from outside
+deployment blog, container web: hostPort 8080: not converted: on the host's network it is reached on its own port, 80; to have it on 8080, give it a nat network of the spec's, an ip there and ports = ["8080:80"]
 deployment blog, container web: volume html at /usr/share/nginx/html: /srv/blog/html is not made by spawnah: make it on the host
 deployment blog: volume shared: an emptyDir that web and cache share: is the host directory /var/lib/spawnah-volumes/blog/blog-shared, which spawnah does not make: make it, and give it to the user the containers run as. Unlike an emptyDir, it keeps what is in it when they stop
 deployment blog, container db: env POSTGRES_PASSWORD: Secret blog-secret, key password: not converted, as a secret is never written into the spec; put each value in a file on the host, and name the file by the variable in the container's env_files

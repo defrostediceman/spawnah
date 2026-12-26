@@ -154,6 +154,13 @@ func (x *exporter) warn(r resource.Resource, setting, format string, args ...any
 	x.warnings = append(x.warnings, fmt.Sprintf("%s: %s: %s", r.ID(), setting, fmt.Sprintf(format, args...)))
 }
 
+// portsLeft says what of a guest's ports is left to do.
+func (x *exporter) portsLeft(r resource.Resource) {
+	if ports, _, ip := r.Published(); len(ports) > 0 {
+		x.warn(r, "ports", "not carried over: networkd has no firewall; publish %s with DNAT rules of your own, to %s", strings.Join(ports, ", "), ip)
+	}
+}
+
 func header(r resource.Resource) string {
 	kind := map[resource.Kind]string{resource.KindNetwork: "network", resource.KindVM: "vm", resource.KindContainer: "container"}[r.Kind]
 	return fmt.Sprintf("# Exported from %s %s of project %s.\n", kind, r.Name, r.Project)
@@ -479,6 +486,7 @@ func (x *exporter) vm(r resource.Resource) {
 		x.enable(r, enableLink(name, filepath.Join(UnitDir, name)), "enable "+name)
 	}
 
+	x.portsLeft(r)
 	if len(v.CredentialCommands) > 0 {
 		x.warn(r, "inject.credential_commands", "not carried over: spawnah runs them before each start; load what they make with --load-credential")
 	}
@@ -537,6 +545,7 @@ func (x *exporter) container(r resource.Resource) {
 		}
 	}
 
+	x.portsLeft(r)
 	var ifaces []iface
 	var devices []string
 	var net strings.Builder

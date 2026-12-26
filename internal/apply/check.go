@@ -105,6 +105,7 @@ func (a *Applier) Check(ctx context.Context, actions []plan.Action) ([]Problem, 
 			c.vm(ctx, act)
 		}
 	}
+	c.ports(ctx, actions)
 	return c.problems, c.skipped
 }
 

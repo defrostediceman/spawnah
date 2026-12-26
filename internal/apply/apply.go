@@ -76,7 +76,12 @@ type Applier struct {
 	// VMSpawn, if set, reports an error unless this host's systemd-vmspawn
 	// takes every option the VM's unit would pass.
 	VMSpawn func(*resource.VM) error
-	Logf    func(format string, args ...any)
+	// Listening, if set, returns the ports programs on this host listen on.
+	Listening func() ([]Listener, error)
+	// Published, if set, waits for a network's daemon to publish the ports,
+	// each as the spec has it, of the guests at the addresses.
+	Published func(ctx context.Context, project, network string, ports map[string][]string) error
+	Logf      func(format string, args ...any)
 	// Failed, if set, is told of each action that fails, by its ID.
 	Failed func(id string, err error)
 }
@@ -127,6 +132,7 @@ func (a *Applier) Apply(ctx context.Context, actions []plan.Action) error {
 			a.Logf("%s: failed, going on with the rest: %v", act.ID(), err)
 		}
 	}
+	a.awaitPorts(ctx, actions, failed)
 	if len(failed) > 1 {
 		return fmt.Errorf("%d of the plan's actions failed (%s); the first: %w", len(failed), strings.Join(failed, ", "), first)
 	}
@@ -144,6 +150,9 @@ func verb(op plan.Op) string {
 func WritesVMUnit(act plan.Action) bool {
 	if act.Desired == nil || act.Desired.Kind != resource.KindVM || act.Op == plan.Delete {
 		return false
+	}
+	if act.PortsOnly {
+		return act.Starts()
 	}
 	return act.Op != plan.Start || act.Existing == nil || !act.Existing.Active
 }
@@ -174,6 +183,18 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 				return err
 			}
 		}
+	}
+	if act.PortsOnly {
+		if err := a.publish(ctx, *act.Desired); err != nil {
+			return err
+		}
+		switch {
+		case act.Enables():
+			return a.Systemd.Enable(ctx, act.Desired.UnitName())
+		case !act.Starts():
+			return nil
+		}
+		act.Op = plan.Start
 	}
 	switch act.Op {
 	case plan.Delete:

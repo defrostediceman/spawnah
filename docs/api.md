@@ -77,6 +77,7 @@ machine says it is, is the host's to say too. Refused:
 - containers, `project` and `auth_file`;
 - credentials, credential commands, secrets and files;
 - host bridges, `bridge` or a card's;
+- `ports`, which would take connections made to the host;
 - `disk_from`, `uki` and `secure_boot_vars`;
 - `smbios`;
 - an SSH key given as a file, not written out;

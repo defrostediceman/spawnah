@@ -196,6 +196,10 @@ type env struct {
 	netDown func(bridge, owner string) error
 	// keepOnBridges puts a VM's cards back on the host's bridges.
 	keepOnBridges func(ctx context.Context, cards []network.Card, every time.Duration, logf func(format string, args ...any))
+	// listening, if set, returns the ports programs on this host listen on.
+	listening func() ([]apply.Listener, error)
+	// published, if set, waits for a network to publish its guests' ports.
+	published func(ctx context.Context, project, network string, ports map[string][]string) error
 	// failed, if set, is told of each action of a plan that fails.
 	failed    func(id string, err error)
 	onConsole func(ctx context.Context, socket, command string, out io.Writer) (int, error)
@@ -264,6 +268,8 @@ func main() {
 		installUpdate: installUpdate,
 		netDown:       network.Down,
 		keepOnBridges: network.KeepOnBridges,
+		listening:     apply.Listening,
+		published:     awaitPublished,
 
 		stdoutTerminal: isTerminal(os.Stdout),
 	}
@@ -953,8 +959,10 @@ func (e env) applier(cfg *config.Config) *apply.Applier {
 			_, err := e.run(ctx, "qemu-img", "convert", "-q", "-f", format, "-O", "raw", src, dst)
 			return err
 		},
-		NetDown:  e.netDown,
-		IsBridge: network.IsBridge,
+		NetDown:   e.netDown,
+		IsBridge:  network.IsBridge,
+		Listening: e.listening,
+		Published: e.published,
 		SafeProgram: func(path string) error {
 			if e.checkBin == nil {
 				return nil
@@ -1361,7 +1369,8 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 // is never enabled, so only one kept down by down reads as disabled.
 func refreshes(a plan.Action) bool {
 	if a.Op == plan.Refresh {
-		return true
+		// Its unit is written again, which would publish the spec's ports.
+		return a.Existing == nil || !a.Desired.PortsDiffer(a.Existing.Spec)
 	}
 	manual := a.Desired != nil && a.Desired.Container != nil && a.Desired.Container.Manual
 	return a.ImageOnly && a.Existing.Active && (manual || !a.Existing.Disabled)

@@ -448,3 +448,53 @@ func TestDiffRenamedNetworkGoesFirst(t *testing.T) {
 		t.Errorf("got %s", got)
 	}
 }
+
+// New ports are published with no restart, and up starts a guest that is not
+// running, which one on its way up counts as. With any other change the guest
+// restarts.
+func TestDiffPorts(t *testing.T) {
+	guest := func(hash, ports string, manual bool) resource.Resource {
+		ct := &resource.Container{Image: "x", Manual: manual}
+		if ports != "" {
+			ct.Ports = []string{ports}
+		}
+		return resource.Resource{Project: "lab", Kind: resource.KindContainer, Name: "web", Hash: hash, Container: ct}
+	}
+	for _, tc := range []struct {
+		name                     string
+		want, was                resource.Resource
+		stopped, disabled, moved bool
+		only, enables, starts    bool
+	}{
+		{name: "added", want: guest("a", "80:80", false), was: guest("a", "", false), only: true},
+		{name: "changed", want: guest("a", "80:80", false), was: guest("a", "81:80", false), only: true},
+		{name: "removed", want: guest("a", "", false), was: guest("a", "80:80", false), only: true},
+		{name: "stopped", want: guest("a", "80:80", false), was: guest("a", "", false), stopped: true, only: true, starts: true},
+		{name: "stopped by down", want: guest("a", "80:80", false), was: guest("a", "", false), stopped: true, disabled: true, only: true, starts: true},
+		{name: "kept from boot", want: guest("a", "80:80", false), was: guest("a", "", false), disabled: true, only: true, enables: true},
+		{name: "by hand", want: guest("a", "80:80", true), was: guest("a", "", true), stopped: true, disabled: true, only: true},
+		{name: "with another change", want: guest("b", "80:80", false), was: guest("a", "", false)},
+		{name: "with a moved image", want: guest("a", "80:80", false), was: guest("a", "", false), moved: true},
+	} {
+		e := have(tc.was)
+		e.Active, e.Disabled, e.Spec = !tc.stopped, tc.disabled, tc.was.SpecJSON()
+		if tc.moved {
+			tc.want.ImageDigest, e.ImageDigest = "sha256:new", "sha256:old"
+		}
+		got := Diff([]resource.Resource{tc.want}, []host.Existing{e})
+		if len(got) != 1 || got[0].Op != Update || got[0].PortsOnly != tc.only || got[0].ImageOnly || !slices.Contains(got[0].Changes, "ports") {
+			t.Errorf("%s: got %+v", tc.name, got)
+			continue
+		}
+		if s := describe(got[0]); strings.Contains(s, "(nothing is restarted") != tc.only || strings.Contains(s, "is enabled") != tc.enables || got[0].Enables() != tc.enables ||
+			strings.Contains(s, "is started") != tc.starts || got[0].Starts() != tc.starts {
+			t.Errorf("%s: %s", tc.name, s)
+		}
+	}
+	same := guest("a", "80:80", false)
+	e := have(same)
+	e.Active, e.Spec = true, same.SpecJSON()
+	if got := Diff([]resource.Resource{same}, []host.Existing{e}); len(got) != 0 {
+		t.Errorf("the same ports: %+v", got)
+	}
+}

@@ -3,7 +3,8 @@
 spawnah serves DHCP on a packet socket, so a host firewall cannot block it.
 
 - On a `nat` network guests can open connections to the outside and to the
-  host. Nothing outside can open one to a guest.
+  host. Nothing outside can open one to a guest, but by a
+  [published port](#published-ports).
 - On a `routed` network the host forwards between the guests and the outside
   in both directions and changes no address. The outside needs a route to
   the subnet by way of the host, or a guest's packets leave and nothing
@@ -66,6 +67,76 @@ spawnah serves DHCP on a packet socket, so a host firewall cannot block it.
   keeps using it until it next renews, up to half an hour, unless restarted.
 - A subnet must not overlap any other network the host is on, another
   project's included.
+
+## Published ports
+
+A VM or container with an `ip` on a `nat` network can have ports of the
+host's lead to it:
+
+```toml
+[container.web]
+image    = "docker.io/library/nginx:stable"
+networks = ["lan"]
+ip       = "10.50.0.20"
+ports    = ["8443:443", "192.0.2.1:5353:53/udp"]
+```
+
+Each is `HOSTPORT:PORT`, for TCP, or with `/udp` after it, and with an
+address of the host's before it to be on that address alone. Without one it
+is on every address the host has.
+
+- Only that port of the guest's is opened, and only to connections that came
+  by the host's port: its other ports, and its own address, stay shut to the
+  outside. The guest sees the address the connection came from.
+- They go to the guest's first `ip`. A `routed` network's guests are reached
+  at their own addresses, and an `isolated` or `switch` network's are not to
+  be reached: `ports` is refused there, and with `default_route = false`. A
+  VM on several networks must have its default route on that one, or its
+  answers leave another way.
+- The host reaches the ports at any address of its own but `127.0.0.1` and
+  the rest of its loopback ones: a program on the host uses the host's LAN
+  address, or the guest's own.
+- Guests on the same network use the guest's own address and port. With
+  `isolate_guests` they still cannot reach it, by the host's port or
+  otherwise. Guests on another `nat` or `routed` network can use the host's.
+- An edit of `ports` alone restarts nothing: the guest's unit records the
+  new ones, and its network, which looks at the units every second, puts the
+  rules in its nftables table. `plan` says so. `spawnah refresh` leaves the
+  edit to `up`, with anything else it would do to that guest. A running guest
+  that was kept from starting at boot is enabled again, as by any `up`, and one
+  that is stopped or still on its way up is started, never restarted.
+  Connections made already go on, by a port that was taken away too, until they
+  end. UDP has no end but a pause of the sender's, of up to two minutes. So
+  that one that sends on from the same port reaches the guest too, the host
+  forgets where such a sender's packets went when a port is published or given
+  to another guest, when its rules are put back, and when the network starts.
+  By a port that is only taken away they still go to the guest, for as long as
+  the sender does not pause.
+- A port is the guest's for as long as the guest is in the spec. One that is
+  stopped, or has not come up yet, still has it, and a connection fails.
+  Rules that something else removes are put back, as the network's others
+  are.
+- The kernel sends the connections on before any program on the host sees
+  them. So `up` refuses a port that a program on the host listens on, or
+  that another project's guest has published, and `plan`
+  [says so](usage.md#what-up-would-refuse). That goes for an edit that takes
+  more of the host's addresses, and for a port whose network was down
+  meanwhile. A program in a container on the host's network counts until the
+  container has left it: stop the container before the `up` that moves it. A program started later gets
+  nothing on it from outside. A port on every address is taken on the host's
+  addresses on its other bridges too: publish 53 on one address, or a
+  libvirt network made later has no DNS server its guests can reach.
+- A firewall of the host's sees these as forwarded connections and not as
+  connections to the host, so opening or shutting the port there does
+  nothing. firewalld lets them through, unless it has `StrictForwardPorts`
+  set; one that drops what is forwarded, as Docker's rules do, drops these.
+- IPv4 only, no ranges, and at most 128 on one network, all its guests' taken
+  together.
+- A network that was started by a spawnah from before `ports` does not know
+  of them. `up` waits a few seconds for the rules, and says how to have the
+  network's daemon changed over without a restart of the guests.
+
+## A network the host has
 
 A VM can join a network the host already has instead, by naming its bridge:
 

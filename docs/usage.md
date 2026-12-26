@@ -74,7 +74,9 @@ hint: only this host was checked, as it is now; plan a spec for another host the
   and that encrypted ones decrypt; `inject.files`; that the program
   of a credential command is there and only root can change it; the data
   disk's size; imported disks; host bridges; a container's binds, NIC and
-  DNS; that no other network has a network's bridge name. So are the spec's
+  DNS; that no other guest has a [published port](networks.md#published-ports)
+  and no program on the host listens on it; that no other network has a
+  network's bridge name. So are the spec's
   `auth_file`, a spec with nothing in it, and that only root can change
   spawnah itself, which the units run.
 - No credential command is run, and nothing in a credential or a variable's
@@ -387,6 +389,8 @@ moment, so there are things it cannot tell:
 - Whether what runs in a guest works. `healthy_status` has an ephemeral VM's
   guest say so, but one in its first start is not in trouble before it has
   stopped without saying it.
+- Whether a network could publish its guests' [ports](networks.md#published-ports):
+  one that could not runs without them, and says so in its journal.
 - Whether the host still matches the spec, or a unit was edited: that is what
   `plan` is for.
 

@@ -214,6 +214,9 @@ type VM struct {
 	ExtraMACs []string `toml:"-"`
 	// IP is the address the VM's network always leases to it.
 	IP string `toml:"ip"`
+	// Ports are ports of the host's whose connections go to the VM, at its
+	// first ip, each [ADDRESS:]HOSTPORT:PORT[/udp].
+	Ports []string `toml:"ports"`
 	// Cards are the VM's network cards in the guest's order, in place of
 	// networks, bridge, mac and ip.
 	Cards []Card `toml:"cards"`
@@ -653,6 +656,8 @@ func parse(data string, b base) (*Config, error) {
 	}
 	errs = append(errs, addressClashes(c.VMs, c.Containers)...)
 	errs = append(errs, hostLinkClashes(c.VMs, c.Containers)...)
+	errs = append(errs, portClashes(c.VMs, c.Containers)...)
+	errs = append(errs, tooManyPorts(c.VMs, c.Containers)...)
 	deps, kinds := map[string][]string{}, map[string]string{}
 	for name, v := range c.VMs {
 		deps[name], kinds[name] = v.DependsOn, "vm"
@@ -972,6 +977,8 @@ func (v *VM) validate(nets map[string]Network, b base) []error {
 	if v.IP != "" && (v.Bridge == "" || len(v.Networks) > 0) {
 		errs = append(errs, v.validateIP(nets)...)
 	}
+	ports, perrs := checkPorts(v.Ports, v.portNetwork(), nets)
+	v.Ports, errs = ports, append(errs, perrs...)
 	if h := v.Inject.Hostname; h != "" && !hostnameRe.MatchString(h) {
 		errs = append(errs, fmt.Errorf("inject.hostname %q: not a valid hostname", h))
 	}

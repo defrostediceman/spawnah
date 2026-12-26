@@ -4,11 +4,13 @@
 package main
 
 import (
+	"context"
 	"net/netip"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/defrostediceman/spawnah/internal/apply"
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/network"
 )
@@ -37,7 +39,7 @@ func TestCardsOnNetworks(t *testing.T) {
 			t.Errorf("%s guards %v, %v", name, list, err)
 		}
 	}
-	if list, _ := guests(f.env.unitDir, "lab", "lan"); slices.Contains(list, network.Guest{Port: "vt-lab-web", MAC: "52:54:00:00:00:01"}) {
+	if list, _ := guests(f.env.unitDir, "lab", "lan"); slices.ContainsFunc(list, func(g network.Guest) bool { return g.MAC == "52:54:00:00:00:01" }) {
 		t.Error("the card on the host's bridge is guarded as lan's")
 	}
 
@@ -95,5 +97,78 @@ func TestStatusSkipsSwitchCards(t *testing.T) {
 		if r := rows[name]; r.MAC != want.mac || r.awaited != want.awaited {
 			t.Errorf("%s: %+v, want %+v", name, r, want)
 		}
+	}
+}
+
+// A network learns its guests' ports from their units, and only those that go
+// to an address on it.
+func TestGuestsForwards(t *testing.T) {
+	f := newFixture(t)
+	f.writeSpec("project = \"lab\"\n[network.lan]\nsubnet = \"10.50.0.0/24\"\n[network.san]\nsubnet = \"10.60.0.0/24\"\n" +
+		"[vm.web]\nimage = \"x\"\nports = [\"8443:443\", \"192.0.2.1:53:5353/udp\"]\n" +
+		"[[vm.web.cards]]\nnetwork = \"san\"\n" +
+		"[[vm.web.cards]]\nnetwork = \"lan\"\nip = \"10.50.0.20\"\n" +
+		"[vm.plain]\nimage = \"x\"\nnetworks = [\"lan\"]\n" +
+		"[container.dns]\nimage = \"x\"\nnetworks = [\"san\", \"lan\"]\nip = \"10.60.0.30\"\nports = [\"80:80\"]\n")
+	f.install()
+	for name, want := range map[string][]string{
+		"lan": {"192.0.2.1:53/udp to 10.50.0.20:5353", "*:8443/tcp to 10.50.0.20:443"},
+		"san": {"*:80/tcp to 10.60.0.30:80"},
+	} {
+		list, err := guests(f.env.unitDir, "lab", name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, g := range list {
+			for _, p := range g.Forwards {
+				got = append(got, p.String())
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s publishes %q, want %q", name, got, want)
+		}
+	}
+}
+
+// A plan shows an edit of ports, and that it restarts nothing.
+func TestPlanPorts(t *testing.T) {
+	f := newFixture(t)
+	const spec = "project = \"lab\"\n[network.lan]\nsubnet = \"10.50.0.0/24\"\n[vm.web]\nimage = \"x\"\nnetworks = [\"lan\"]\nip = \"10.50.0.20\"\n"
+	f.writeSpec(spec)
+	f.install()
+	const ports = "ports = [\"8443:443\"]\n"
+	f.writeSpec(spec + ports)
+	if code, out := f.plan(); code != exitChanges || !strings.Contains(out, "vm.web  update: ports (nothing is restarted)") || !strings.Contains(out, "Plan: 1 to update.") {
+		t.Errorf("code %d\n%s", code, out)
+	}
+	sd := f.env.systemd.(*fakeState)
+	sd.activating = map[string]bool{"spawnah-lab-vm-web.service": true}
+	if code, out := f.plan(); code != exitChanges || !strings.Contains(out, "vm.web  update: ports (nothing is restarted; it is not running yet, and is started)") {
+		t.Errorf("activating: code %d\n%s", code, out)
+	}
+	sd.activating = nil
+	// What up refuses a port for, plan says.
+	f.env.listening = func() ([]apply.Listener, error) { return []apply.Listener{{Port: 8443}}, nil }
+	const taken = "vm.web: ports: a program on the host listens on 8443/tcp, and the guest would take its connections\nhint: publish another port"
+	if code, out := f.plan(); code != exitError || !strings.Contains(out, "(nothing is restarted)") || !strings.Contains(out, taken) || !strings.Contains(out, "up would refuse this plan") {
+		t.Errorf("taken: code %d\n%s", code, out)
+	}
+	f.env.listening = nil
+
+	// An image that has moved and a larger disk are said as without ports: the
+	// move is still the guest's, and the disk is kept.
+	was, now := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	f.writeSpec(spec)
+	f.installAs(was)
+	f.env.digest = func(context.Context, string, string) (string, error) { return now, nil }
+	f.writeSpec(spec + ports)
+	const moved = "note: vm.web: x has moved, sha256:aaaaaaaaaaaa to sha256:bbbbbbbbbbbb; the guest upgrades itself"
+	if code, out := f.plan(); code != exitChanges || !strings.Contains(out, "vm.web  update: ports (nothing is restarted)") || !strings.Contains(out, moved) {
+		t.Errorf("moved: code %d\n%s", code, out)
+	}
+	f.writeSpec(spec + ports + "disk = \"40G\"\n")
+	if code, out := f.plan(); code != exitChanges || !strings.Contains(out, "vm.web  update: disk (10G to 40G), ports (restarts the VM, disk kept)") || !strings.Contains(out, moved) {
+		t.Errorf("a larger disk: code %d\n%s", code, out)
 	}
 }

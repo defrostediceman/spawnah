@@ -129,10 +129,13 @@ type VM struct {
 	NICs []NIC `json:"nics,omitempty"`
 	// MAC is set for every VM with a network card: the spec's, or one
 	// derived from the project and VM names.
-	MAC        string `json:"mac,omitempty"`
-	IP         string `json:"ip,omitempty"`
-	TPM        bool   `json:"tpm"`
-	SecureBoot bool   `json:"secure_boot"`
+	MAC string `json:"mac,omitempty"`
+	IP  string `json:"ip,omitempty"`
+	// Ports are the ports of the host's published for it, which its network's
+	// daemon reads from here. They are no part of its hash: see PortsDiffer.
+	Ports      []string `json:"ports,omitempty"`
+	TPM        bool     `json:"tpm"`
+	SecureBoot bool     `json:"secure_boot"`
 	// SecureBootVars is the file the VM's firmware variables start from, and
 	// SecureBootVarsSum its sum.
 	SecureBootVars    string `json:"secure_boot_vars,omitempty"`
@@ -251,6 +254,53 @@ func (r Resource) SpecJSON() string {
 		panic(err) // specs are plain data
 	}
 	return string(data)
+}
+
+// PortsDiffer reports whether the ports published for a guest are not those
+// in spec, recorded in its unit. They are no part of its Hash, as they change
+// nothing of how it runs: only its network's daemon reads them.
+func (r Resource) PortsDiffer(spec string) bool {
+	want, _, _ := r.Published()
+	return !slices.Equal(want, PortsIn(spec))
+}
+
+// PortsIn are the ports in a guest's spec as its unit records it.
+func PortsIn(spec string) []string {
+	var have struct {
+		Ports []string `json:"ports"`
+	}
+	if json.Unmarshal([]byte(spec), &have) != nil {
+		return nil
+	}
+	return have.Ports
+}
+
+// PortNetwork is the network a VM's ports are published on, and the address
+// they go to: those of its first card that has an ip.
+func (v *VM) PortNetwork() (network, ip string) {
+	if v.IP != "" {
+		return v.Network, v.IP
+	}
+	for _, n := range v.NICs {
+		if n.IP != "" {
+			return n.Network, n.IP
+		}
+	}
+	return "", ""
+}
+
+// Published are the guest's ports, the network they are published on and the
+// address they go to.
+func (r Resource) Published() (ports []string, network, ip string) {
+	switch {
+	case r.VM != nil:
+		network, ip = r.VM.PortNetwork()
+		return r.VM.Ports, network, ip
+	case r.Container != nil:
+		network, ip = r.Container.PortNetwork()
+		return r.Container.Ports, network, ip
+	}
+	return nil, "", ""
 }
 
 func (r Resource) UnitName() string { return UnitName(r.Project, r.Kind, r.Name) }
@@ -399,6 +449,7 @@ func FromConfig(c *config.Config) []Resource {
 			HealthyStatus:      v.HealthyStatus,
 			MaxUptime:          uint64(time.Duration(v.MaxUptime) / time.Second), //nolint:gosec // config refuses a negative one
 			Data:               uint64(v.Data),
+			Ports:              v.Ports,
 			Credentials:        v.Inject.Credentials,
 			CredentialCommands: v.Inject.CredentialCommands,
 			CredentialEnv:      v.Inject.CredentialEnv,
@@ -434,9 +485,11 @@ func FromConfig(c *config.Config) []Resource {
 					MAC: card.MAC, IP: card.IP, Tap: ExtraTap(c.Project, name, "network "+card.Network)})
 			}
 		}
+		unpublished := *spec
+		unpublished.Ports = nil
 		out = append(out, Resource{
 			Project: c.Project, Kind: KindVM, Name: name,
-			Hash:     hash(vmVersion(spec), spec),
+			Hash:     hash(vmVersion(spec), &unpublished),
 			DiskHash: spec.DiskHash(),
 			VM:       spec,
 		})

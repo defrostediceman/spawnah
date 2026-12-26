@@ -86,6 +86,7 @@ From the same operators, once their runners were on spawnah.
 | Containers under `systemd-nspawn` | Built. `container.NAME` runs an OCI image as podman would, pulled and unpacked by `up`, with its program, environment, directory and user unless the spec says otherwise. Writes go to a throwaway layer, except in binds, which are mapped and not chowned. `spawnah exec` runs a shell or command in one |
 | A container's environment variables from files | Built. `container.NAME.env_files`, encrypted files too. Many images take a password only as a variable, and `env` puts it in a unit every user of the host can read |
 | Containers on the spec's networks | Built. A network namespace per container, made before it starts: a veth on each network's bridge, addressed from the network's DHCP server and held by its firewall as a VM's card is |
+| Ports published from a container or VM on a `nat` network | Built. `ports`, as `podman run -p` has them, to a guest with a fixed address. The network reads them from the guests' units, as it does reservations, so an edit restarts nothing. Not on the host's loopback addresses |
 | Containers on the host's networks | Built. One of a veth on the host's bridge, a macvlan, an ipvlan, or a NIC of the host's moved in, with a fixed address |
 | A VM that is only started by hand | Built. `vm.NAME.autostart = false` |
 | A VM's console kept on the host | Built. `vm.NAME.log_console` copies it to the journal under the VM's unit, so a boot that failed can be read after the VM has cycled |
@@ -141,7 +142,6 @@ In scope, not needed yet.
 | Ephemeral VMs sharing one disk instead of a copy each | vmspawn allows it; needs base-disk pruning to know about them first |
 | Container GPUs and seccomp changes | After containers on networks |
 | DHCP on a container's interface on a network of the host's | Needs something to renew the lease for as long as the container runs |
-| Ports published from a container or VM on a `nat` network | Forwards from the host's ports to its address, as `podman run -p` does |
 | An image's `VOLUME`s made for it | Each needs a bind for now |
 | Networks rendered as systemd-networkd files | An alternative to the built-in netlink path, for hosts that already run networkd. Netlink stays the default |
 | Units generated at boot from a spec shipped in the host image | For image-based hosts. A generator cannot build disks, so that work would move into the units |

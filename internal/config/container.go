@@ -64,6 +64,9 @@ type Container struct {
 	ExtraMACs []string `toml:"-"`
 	// IP is an address reserved for it on the first network.
 	IP string `toml:"ip"`
+	// Ports are ports of the host's whose connections go to it at that
+	// address, as a VM's are.
+	Ports []string `toml:"ports"`
 
 	// At most one of these gives it an interface on a network of the host's,
 	// with Address on it.
@@ -143,6 +146,11 @@ func (ct *Container) validate(nets map[string]Network, b base) []error {
 			errs = append(errs, errors.New("ip: the container is on none of the spec's networks"))
 		}
 		ct.IP = ip
+	}
+	ports, perrs := checkPorts(ct.Ports, ct.portNetwork(), nets)
+	ct.Ports, errs = ports, append(errs, perrs...)
+	if len(ct.Ports) > 0 && ct.Gateway != "" {
+		errs = append(errs, errors.New("ports: with gateway its answers leave by the host's network, not the way the connection came"))
 	}
 	switch {
 	case ct.Image == "":

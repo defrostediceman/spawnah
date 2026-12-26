@@ -26,6 +26,8 @@ import (
 type Guest struct {
 	Port string
 	MAC  string
+	// Forwards are the ports of the host's published for it on this network.
+	Forwards []Forward
 }
 
 // guardChain holds each guest to its own addresses; apartChain, on networks

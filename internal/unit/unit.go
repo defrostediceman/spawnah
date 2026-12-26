@@ -61,6 +61,31 @@ func Render(r resource.Resource, o Options) File {
 	return File{Path: Path(r.Project, r.Kind, r.Name, o), Content: content + "Sum=" + host.Sum(content) + "\n"}
 }
 
+// Respec returns a unit's content with the spec it records replaced, and
+// nothing else: for a change that is no part of how the unit runs.
+func Respec(content, spec string) (string, error) {
+	head, section, ok := strings.Cut(content, "\n["+host.Section+"]\n")
+	if !ok {
+		return "", fmt.Errorf("no [%s] section", host.Section)
+	}
+	var out []string
+	found := false
+	for line := range strings.Lines(section) {
+		switch {
+		case strings.HasPrefix(line, "Sum="):
+			continue
+		case strings.HasPrefix(line, "Spec="):
+			line, found = "Spec="+spec+"\n", true
+		}
+		out = append(out, line)
+	}
+	if !found {
+		return "", fmt.Errorf("its [%s] section records no spec", host.Section)
+	}
+	content = head + "\n[" + host.Section + "]\n" + strings.Join(out, "")
+	return content + "Sum=" + host.Sum(content) + "\n", nil
+}
+
 // Path is where a resource's unit lives.
 func Path(project string, kind resource.Kind, name string, o Options) string {
 	return filepath.Join(o.unitDir(), resource.UnitName(project, kind, name))
