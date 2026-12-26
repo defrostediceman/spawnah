@@ -4,6 +4,8 @@
 package unit
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -568,6 +570,29 @@ func TestEphemeralVMUnit(t *testing.T) {
 		}
 	}
 	wantAll(t, "plain", plain, "Restart=on-failure\n")
+}
+
+// The hashes and units of ephemeral VMs are those of v0.19.22, before vm-run gave
+// them the device a guest reports a kernel panic to: an upgrade is no change.
+func TestEphemeralVMUnitIsUnchanged(t *testing.T) {
+	for name, want := range map[string]struct{ rest, hash, unit string }{
+		"plain": {"", "4cf83e576b929540", "8dff948f6c9d19af3653c63f199f23e16dc548e7fa8f9dbde562f59aaee57763"},
+		"cards": {`
+bridge = "br0"
+mac = "52:54:00:00:00:11"
+smbios = { product = "a b" }
+`, "f992c89460832c50", "1725fe92eb4294aef9ae9b732a644becd32fa97666bdbd7b73ee7a35a1d61e9f"},
+	} {
+		c, err := config.Parse("project = \"lab\"\n[vm.job]\nimage = \"x\"\nephemeral = true\n"+want.rest, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := resource.FromConfig(c)[0]
+		content := render(r, opts(t)).Content
+		if sum := fmt.Sprintf("%x", sha256.Sum256([]byte(content))); r.Hash != want.hash || sum != want.unit {
+			t.Errorf("%s: hash %s, unit's sum %s; want %s and %s:\n%s", name, r.Hash, sum, want.hash, want.unit, content)
+		}
+	}
 }
 
 func TestDataDiskUnit(t *testing.T) {

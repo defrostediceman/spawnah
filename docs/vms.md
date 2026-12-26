@@ -94,6 +94,14 @@ A guest whose kernel panics normally halts, and the VM then stays running and
 unreachable. `reboot_on_panic = true` under `[vm.NAME.inject]` makes the guest
 reboot ten seconds after a panic instead.
 
+An ephemeral VM on an x86 host ends when its guest's kernel panics, and is
+started again with a new root, whether or not `reboot_on_panic` is set. The
+guest reports the panic to a device of QEMU's, `pvpanic`, so one that panics
+before it has loaded that device's driver (`pvpanic-mmio`) halts as any other
+does. A VM an older spawnah started has the device from its next start.
+Nothing in the VM's journal says it was a panic: `log_console = true` keeps
+what the kernel printed. Any other VM, and every VM on aarch64, is as above.
+
 A guest has a watchdog, `iTCO_wdt` at `/dev/watchdog0`, which resets the VM
 when the guest stops feeding it: twice its timeout later, a minute by
 default. Nothing uses it unless the guest does, with `RuntimeWatchdogSec` in
@@ -156,12 +164,13 @@ must not see what the last one left: a CI runner, for instance.
   VM last left it.
 - Project and VM name together may be 32 characters at most. It takes disk space while the VM
   runs, as much as the guest has written.
-- A guest that powers itself off is started again, with a new root.
+- A guest that powers itself off is started again, with a new root, and on
+  x86 so is one whose [kernel panics](#panics-watchdog--cpu).
   `spawnah down` and `systemctl stop` stop it and it stays stopped.
-- A reboot inside the guest keeps what was written: only a power-off, or a
-  stop from the host, gives a new root. A reset by the guest's watchdog is
-  such a reboot: the guest comes back with the root, and the credentials, it
-  had.
+- A reboot inside the guest keeps what was written: only a power-off, a stop
+  from the host or, on x86, a kernel panic that ends the VM as above gives a
+  new root. A reset by the guest's watchdog is such a reboot: the guest comes
+  back with the root, and the credentials, it had.
 - `max_uptime = "7h"` has the host stop a VM that has run that long from one
   start, as `systemctl stop` would, and start it again with a new root. A data
   disk is kept, as at any stop. It is for a guest that is stuck where nothing
@@ -178,7 +187,9 @@ must not see what the last one left: a CI runner, for instance.
   It is for a guest that boots, fails at what it is for and powers off, over
   and over: a runner that cannot register, say, which would otherwise be
   given a new token every half minute. A guest that works is never slowed,
-  however short its jobs.
+  however short its jobs. A guest whose kernel panics before it has reported
+  is slowed the same way; without `healthy_status`, one that panics at every
+  boot is started again each time, as one that powers off is.
 
   The guest reports it by writing the line `STATUS=runner registered` to the
   socket systemd names in the credential `vmm.notify_socket`

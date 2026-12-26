@@ -441,7 +441,11 @@ func (x *exporter) vm(r resource.Resource) {
 		fmt.Fprintf(&service, "RuntimeDirectory=%s\nRuntimeDirectoryMode=0700\n", strings.TrimSuffix(name, ".service"))
 	}
 	vnc := filepath.Join("/run", strings.TrimSuffix(name, ".service"), "vnc")
-	if extra := unit.QEMUExtra(v, vnc, x.opts.Arch); len(extra) > 0 {
+	extra := unit.QEMUExtra(v, vnc, x.opts.Arch)
+	if v.Ephemeral && x.opts.Arch == "amd64" {
+		extra = append(extra, unit.PanicDevice)
+	}
+	if len(extra) > 0 {
 		fmt.Fprintf(&service, "Environment=\"SYSTEMD_VMSPAWN_QEMU_EXTRA=%s\"\n", strings.Join(extra, " "))
 	}
 	// vmspawn copies credentials to /var/tmp for QEMU, and a killed vmspawn

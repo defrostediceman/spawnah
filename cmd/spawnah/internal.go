@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -428,6 +429,45 @@ func writeTmpfiles(path string, files map[string]string) error {
 	return os.Rename(tmp.Name(), path) //nolint:gosec // checked above to be a VM's, under spawnah's own directory
 }
 
+const qemuExtra = "SYSTEMD_VMSPAWN_QEMU_EXTRA"
+
+// addPanicDevice has vmspawn ask QEMU for the device a guest reports a kernel
+// panic to, after whatever the unit asks for. It is not in the unit, so that
+// a VM gets it at its next start and no unit changes. A QEMU asked for a
+// device it lacks, or for this one twice, ends at once, so it is asked first
+// what it has: that starts no machine.
+func addPanicDevice(ctx context.Context, run image.Runner) error {
+	extra := os.Getenv(qemuExtra)
+	if runtime.GOARCH != "amd64" || strings.Contains(extra, "pvpanic") {
+		return nil
+	}
+	qemu, err := vmspawnQEMU()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	// It exits 0 for a device it lacks too, and lists nothing.
+	out, err := run(ctx, qemu, "-device", "pvpanic,help")
+	if err != nil {
+		return fmt.Errorf("asking %s for its pvpanic device: %w", qemu, err)
+	}
+	if !strings.Contains(string(out), "pvpanic") {
+		return fmt.Errorf("%s has no pvpanic device", qemu)
+	}
+	return os.Setenv(qemuExtra, strings.TrimSpace(extra+" "+unit.PanicDevice))
+}
+
+// vmspawnQEMU is the QEMU systemd-vmspawn runs on x86, looked for as it does.
+func vmspawnQEMU() (string, error) {
+	for _, name := range []string{"qemu", "qemu-kvm", "/usr/libexec/qemu-kvm", "qemu-system-x86_64"} {
+		if path, err := exec.LookPath(name); err == nil {
+			return path, nil
+		}
+	}
+	return "", errors.New("no QEMU binary found")
+}
+
 func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 	socket := fs.String("socket", "", "unix socket to serve the console on")
 	logConsole := fs.Bool("log-console", false, "copy what the VM prints on its console to stderr, a line at a time")
@@ -473,9 +513,10 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 		if !strings.HasPrefix(*runtime, resource.DataDir+"/") || filepath.Base(*runtime) != "run" || filepath.Clean(*runtime) != *runtime {
 			return fmt.Errorf("--runtime %s: not a VM's run directory under %s", *runtime, resource.DataDir)
 		}
-		err := os.RemoveAll(*runtime) //nolint:gosec // checked above
+		dir := e.dataRoot + *runtime
+		err := os.RemoveAll(dir) //nolint:gosec // checked above
 		if err == nil {
-			err = os.MkdirAll(*runtime, 0o700) //nolint:gosec // checked above
+			err = os.MkdirAll(dir, 0o700) //nolint:gosec // checked above
 		}
 		if err != nil {
 			if *state != "" {
@@ -484,7 +525,7 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 			return err
 		}
 		// vmspawn makes its throwaway layer under $RUNTIME_DIRECTORY.
-		if err := os.Setenv("RUNTIME_DIRECTORY", *runtime); err != nil {
+		if err := os.Setenv("RUNTIME_DIRECTORY", dir); err != nil {
 			return err
 		}
 	}
@@ -506,6 +547,12 @@ func internalVMRun(e env, fs *flag.FlagSet, args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	// Only an ephemeral VM's unit gives --runtime.
+	if *runtime != "" {
+		if err := addPanicDevice(ctx, e.run); err != nil {
+			fmt.Fprintf(e.stderr, "spawnah: the VM will go on running if its guest's kernel panics: %v\n", err)
+		}
+	}
 	s := &console.Server{
 		Socket: *socket,
 		Argv:   fs.Args(),
