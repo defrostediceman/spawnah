@@ -66,6 +66,7 @@ complete -c spawnah -n '__fish_seen_subcommand_from status' -s v -d 'show the ou
 complete -c spawnah -n '__fish_seen_subcommand_from status' -s l -x -d 'only the VMs with this label'
 complete -c spawnah -n '__fish_seen_subcommand_from status' -s e -x -d 'only the VMs of this environment'
 complete -c spawnah -n '__fish_seen_subcommand_from status' -l json -d 'print JSON, for a program to read'
+complete -c spawnah -n '__fish_seen_subcommand_from status' -l check -d 'print only what is wrong, and exit 2 if anything is'
 complete -c spawnah -n '__fish_seen_subcommand_from ps' -s f -r -F -d 'spec file'
 complete -c spawnah -n '__fish_seen_subcommand_from ps' -s v -d 'show the output of a command that failed'
 complete -c spawnah -n '__fish_seen_subcommand_from ps' -s l -x -d 'only the VMs with this label'

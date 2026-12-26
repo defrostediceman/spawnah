@@ -22,7 +22,7 @@ _spawnah() {
     start) flags="-f -v" values="-f" fileflags="-f" ;;
     stop) flags="-f -v" values="-f" fileflags="-f" ;;
     restart) flags="-f -v" values="-f" fileflags="-f" ;;
-    status) flags="-f -v -l -e --json" values="-f -l -e" fileflags="-f" ;;
+    status) flags="-f -v -l -e --json --check" values="-f -l -e" fileflags="-f" ;;
     ps) flags="-f -v -l -e --json" values="-f -l -e" fileflags="-f" ;;
     top) flags="-f -v -l -e --json" values="-f -l -e" fileflags="-f" ;;
     cp) flags="-f -v" values="-f" fileflags="-f" files="1" ;;

@@ -6,6 +6,7 @@ spawnah up      -f lab.toml           # make the host match the spec
 spawnah refresh -f lab.toml           # only ephemeral VMs & running containers whose image has moved
 spawnah status                        # every installed project's state and addresses
 spawnah status  -f lab.toml           # one spec, including absent resources
+spawnah status --check                # only what is wrong, for a timer; also with -f
 spawnah ps                            # every installed VM and container that is up
 spawnah ps      -f lab.toml [web]     # one spec, or the processes in one; also top
 spawnah exec    -f lab.toml -it web   # a shell in a VM or container, or a command after its name
@@ -32,7 +33,8 @@ Installed otherwise, load a shell's from `spawnah completion`, as
 `source <(spawnah completion bash)` in `~/.bashrc`.
 
 `plan` exits 0 when the host matches the spec, 2 when it does not and 1 on
-error. Everything but `plan`, `status`, `logs`, `stats`, `inspect`, `config`, `export`, `convert`, `check` and `ps`
+error, and `status --check` likewise 2 when something is
+[wrong](#checking-for-trouble). Everything but `plan`, `status`, `logs`, `stats`, `inspect`, `config`, `export`, `convert`, `check` and `ps`
 without a name needs root. `export` is described in [Export](export.md), and
 `convert` in [Convert](convert.md). `up` and
 `destroy` ask before anything that loses data (replacing or deleting a VM's
@@ -279,6 +281,83 @@ vm.run1   activating  12        -
 
 vm.run1: the command for credential runner.token failed (exit status 1) at Sat 2026-12-05 11:09:08 GMT; see why with: journalctl -e -u spawnah-lab-vm-run1.service
 ```
+
+## Checking for trouble
+
+`status --check` prints only what is wrong, a line for each, and nothing
+when all is well: for the whole host, or with `-f` and `-l` for one spec or a
+part of it. It exits 0 with nothing wrong, 2 with something wrong and 1 when
+it could not look. Run it as root: whether a VM is in trouble is not another
+user's to read, and with nothing else wrong that is exit 1, not 0. With
+`--json` it prints what `status --json` does, only the resources something is
+wrong with, their `notes` saying what, and `unchecked`, those it could not
+look at.
+
+Wrong is:
+
+- a unit that has failed, whatever it is of;
+- a VM in trouble, as above, or one that is not up because a credential
+  command failed;
+- a VM, container or network whose last run failed and that is waiting to be
+  started again;
+- one whose restart systemd could not carry out, most often because its
+  network was not up. systemd does not try it again, nor does `refresh`, even
+  once the network is up: `start` or `up` starts it;
+- a container that keeps ending, however well, once the wait before it is
+  started again is over ten seconds, as it is from its sixth restart;
+- a network that is down while a VM or container on it is up or starts at
+  boot;
+- a VM or container that starts at boot and has not been started since the
+  host was;
+- a VM that powered itself off, unless it has `restart = "never"`. An
+  ephemeral one, or one with `restart = "always"`, is started again, so when
+  it is down someone stopped it;
+- with `-f`, a resource of the spec that `up` has not made.
+
+Not wrong is a VM or container stopped with `stop`, `down` or `systemctl
+stop`, one with `autostart = false` that is not running, an ephemeral VM
+between two runs, `max_uptime` ending one included, one that is starting, and
+a container that ended well where its `restart` is `on-failure` or `never`,
+or that has not been restarted often.
+
+It goes by what systemd and the VM's own note of its trouble say at that
+moment, so there are things it cannot tell:
+
+- Who powered a VM off. One shut down from the inside on purpose is told of
+  until it is started, or `spawnah stop` says that it is to stay down. One
+  stopped with `systemctl stop` is taken to be down on purpose, though it
+  starts again at the next boot.
+- A VM or container that keeps failing, in the moments that it is up. A VM
+  with a credential command or `healthy_status` keeps a note of its trouble,
+  and is told of all the same.
+- Whether what runs in a guest works. `healthy_status` has an ephemeral VM's
+  guest say so, but one in its first start is not in trouble before it has
+  stopped without saying it.
+- Whether the host still matches the spec, or a unit was edited: that is what
+  `plan` is for.
+
+A timer runs it, and the service's own `OnFailure=` sends the alert, by a
+unit of yours. What it printed is in the journal, under the service:
+
+```ini
+# /etc/systemd/system/guests-check.service
+[Unit]
+OnFailure=my-alert@%n.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/spawnah status --check
+
+# /etc/systemd/system/guests-check.timer
+[Timer]
+OnCalendar=*:0/5
+[Install]
+WantedBy=timers.target
+```
+
+`systemctl enable --now guests-check.timer` turns it on. A service starts in
+`/`, so with no `spawnah.toml` there it is the whole host that is checked.
+
+## Errors
 
 An error is one line for the cause and one `hint:` line for what to do. When a
 command spawnah ran is what failed, `-v` adds that command's own output.

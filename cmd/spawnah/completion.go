@@ -52,7 +52,8 @@ var cliCommands = []cliCommand{
 	{name: "start", about: "start the VMs and containers named", flags: specFlags()},
 	{name: "stop", about: "stop the VMs and containers named", flags: specFlags()},
 	{name: "restart", about: "restart the VMs and containers named", flags: specFlags()},
-	{name: "status", about: "installed resources, their state and addresses; -f scopes to a spec", flags: specFlags(flagLabel, flagEnv, flagJSON)},
+	{name: "status", about: "installed resources, their state and addresses; -f scopes to a spec", flags: specFlags(flagLabel, flagEnv, flagJSON,
+		cliFlag{"--check", "", "print only what is wrong, and exit 2 if anything is"})},
 	{name: "ps", about: "installed VMs and containers that are up, or one's processes", flags: specFlags(flagLabel, flagEnv, flagJSON)},
 	{name: "top", about: "the processes running in a VM or container", flags: specFlags(flagLabel, flagEnv, flagJSON)},
 	{name: "cp", about: "copy between the host and a running container", flags: specFlags(), files: true},
@@ -349,7 +350,7 @@ compares those with the spec.
 		fmt.Fprintf(w, ".TP\n%s\n%s\n", manTerm(name, arg), roff(f[1]))
 	}
 	fmt.Fprint(w, ".SS Flags of one command\n")
-	general := []string{"-f", "-v", "-l", "-e", "--json", "-y", "--replace"}
+	general := []string{"-f", "-v", "-l", "-e", "--json", "--check", "-y", "--replace"}
 	for _, c := range cliCommands {
 		for _, f := range c.flags {
 			if slices.Contains(general, f.name) {
@@ -371,7 +372,9 @@ An error.
 .TP
 .B 2
 .B plan
-found changes to make.
+found changes to make, or
+.B status \-\-check
+something wrong.
 .PP
 .B exec
 exits as the command it ran did, and

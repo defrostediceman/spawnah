@@ -99,6 +99,55 @@ func (s systemctl) Disabled(ctx context.Context, unit string) bool {
 	return strings.TrimSpace(string(out)) == "disabled"
 }
 
+// unitDetail is what a unit's state alone does not say.
+type unitDetail struct {
+	active, sub string // empty if systemd could not be asked
+	result      string // how its last run ended
+	// restarts is how often systemd has started it again by itself.
+	restarts int64
+	// queued is whether systemd has yet to act on it, as at boot.
+	queued bool
+	// started is whether it has been since the host booted.
+	started bool
+	// endedItself is whether its program ended before systemd set about
+	// stopping it, and not after.
+	endedItself bool
+}
+
+// waits reports whether the unit is between a stop and its next start.
+func (d unitDetail) waits() bool {
+	return d.active == "activating" && strings.HasPrefix(d.sub, "auto-restart")
+}
+
+// stranded reports whether the unit's next start came to nothing, as one does
+// whose network fails to start: systemd leaves the unit waiting for good.
+func (d unitDetail) stranded() bool {
+	return d.sub == "auto-restart-queued" && !d.queued
+}
+
+func (s systemctl) Detail(ctx context.Context, unit string) unitDetail {
+	out, _ := s.run(ctx, "systemctl", "show", "--property=ActiveState,SubState,Result,NRestarts,Job,"+
+		"InactiveExitTimestampMonotonic,ActiveExitTimestampMonotonic,ExecMainExitTimestampMonotonic", unit)
+	return parseDetail(string(out))
+}
+
+func parseDetail(shown string) unitDetail {
+	props := map[string]string{}
+	for _, line := range strings.Split(shown, "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok {
+			props[k] = v
+		}
+	}
+	ended, stopped := number(props["ExecMainExitTimestampMonotonic"]), number(props["ActiveExitTimestampMonotonic"])
+	return unitDetail{
+		active: props["ActiveState"], sub: props["SubState"], result: props["Result"],
+		restarts:    number(props["NRestarts"]),
+		queued:      number(props["Job"]) > 0,
+		started:     number(props["InactiveExitTimestampMonotonic"]) > 0,
+		endedItself: ended > 0 && ended <= stopped,
+	}
+}
+
 type credFailure struct {
 	// index is the command's place among the unit's credential commands,
 	// which are in the order of their credentials' names.

@@ -19,10 +19,10 @@ import (
 // cmdHostStatus reports what spawnah has installed, when there is no spec in
 // the current directory. The unit files are the durable inventory: each one
 // records its project, identity and realised spec.
-func cmdHostStatus(ctx context.Context, e env, runningOnly bool) error {
+func cmdHostStatus(ctx context.Context, e env, runningOnly bool) (int, error) {
 	xs, err := host.DiscoverAll(e.unitDir)
 	if err != nil {
-		return err
+		return exitError, err
 	}
 	e.running = runningOnly
 	rows := e.installedRows(ctx, xs)
@@ -32,8 +32,11 @@ func cmdHostStatus(ctx context.Context, e env, runningOnly bool) error {
 		}
 		return rows[i].ID < rows[j].ID
 	})
+	if e.check {
+		return e.checkStatus(ctx, "", rows, xs)
+	}
 	if e.json {
-		return writeJSON(e.stdout, struct {
+		return exitOK, writeJSON(e.stdout, struct {
 			Resources []statusRow `json:"resources"`
 		}{rows})
 	}
@@ -49,7 +52,7 @@ func cmdHostStatus(ctx context.Context, e env, runningOnly bool) error {
 		notes = append(notes, row.Notes...)
 	}
 	if err := w.Flush(); err != nil {
-		return err
+		return exitError, err
 	}
 	for i, note := range notes {
 		if i == 0 {
@@ -58,7 +61,7 @@ func cmdHostStatus(ctx context.Context, e env, runningOnly bool) error {
 		fmt.Fprintln(e.stdout, note)
 	}
 	e.noteUnread(rows)
-	return nil
+	return exitOK, nil
 }
 
 // installedRows is what status shows of installed resources, from their units

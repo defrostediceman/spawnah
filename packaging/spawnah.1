@@ -104,6 +104,9 @@ Spec file (default "spawnah.toml"). With no spec there and no \-f, the commands 
 .B \-\-json
 plan, status, ps, stats: print JSON, for a program to read
 .TP
+.B \-\-check
+status: print only what is wrong, and exit 2 if anything is
+.TP
 .BI "\-\-replace " "VM"
 plan, up: build the VM's disk again from its image, losing what is on it; may be given more than once
 .TP
@@ -194,7 +197,9 @@ An error.
 .TP
 .B 2
 .B plan
-found changes to make.
+found changes to make, or
+.B status \-\-check
+something wrong.
 .PP
 .B exec
 exits as the command it ran did, and

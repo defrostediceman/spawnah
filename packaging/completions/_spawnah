@@ -50,7 +50,7 @@ _spawnah() {
     start) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' ;;
     stop) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' ;;
     restart) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' ;;
-    status) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '*-e[only the VMs of this environment]:env:' '--json[print JSON, for a program to read]' ;;
+    status) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '*-e[only the VMs of this environment]:env:' '--json[print JSON, for a program to read]' '--check[print only what is wrong, and exit 2 if anything is]' ;;
     ps) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '*-e[only the VMs of this environment]:env:' '--json[print JSON, for a program to read]' ;;
     top) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '*-e[only the VMs of this environment]:env:' '--json[print JSON, for a program to read]' ;;
     cp) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*:file:_files' ;;

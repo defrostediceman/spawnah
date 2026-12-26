@@ -36,6 +36,7 @@ func (r statusRow) label() string {
 // resource: x as its unit records it, and failed what systemd remembers of its
 // credential commands.
 func (e env) unitNotes(row *statusRow, x host.Existing, failed []credFailure) {
+	row.unit = x
 	id, st := row.label(), row.State
 	was, _ := recordedGuest(x)
 	commands := slices.Sorted(maps.Keys(was.CredentialCommands))
@@ -71,6 +72,7 @@ func (e env) unitNotes(row *statusRow, x host.Existing, failed []credFailure) {
 				id, t.Since.Local().Format("2006-01-02 15:04:05"), t.Error, again)}
 		}
 	}
+	row.bad = len(said) > 0 || st == "failed"
 	// systemd forgets its outcomes when it reloads its units, which
 	// any `up` makes it do.
 	switch {

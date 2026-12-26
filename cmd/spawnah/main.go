@@ -124,6 +124,7 @@ Flags:
             -f, the commands that take names find them among what is
             installed, as spawnah ps shows them: web, vm.web or lab/vm.web
   --json    plan, status, ps, stats: print JSON, for a program to read
+  --check   status: print only what is wrong, and exit 2 if anything is
   --replace VM
             plan, up: build the VM's disk again from its image, losing
             what is on it; may be given more than once
@@ -142,13 +143,16 @@ type state interface {
 	// Health is how often systemd has restarted the unit (-1 if unknown), and
 	// the credential commands whose last run failed.
 	Health(ctx context.Context, unit string) (restarts int, failed []credFailure)
+	Detail(ctx context.Context, unit string) unitDetail
 }
 
 type env struct {
 	stdin          io.Reader
 	stdout, stderr io.Writer
 	json           bool
-	replace        []string
+	// check has status show only what is wrong.
+	check   bool
+	replace []string
 	// selector, each key=value, limits a command to the VMs with all of
 	// those labels.
 	selector []string
@@ -375,6 +379,9 @@ func cmdSpec(e env, name string, args []string) int {
 	if name == "plan" || name == "status" || name == "ps" || name == "stats" {
 		fs.BoolVar(&e.json, "json", false, "print JSON, for a program to read")
 	}
+	if name == "status" {
+		fs.BoolVar(&e.check, "check", false, "print only what is wrong, and exit 2 if anything is")
+	}
 	format := new(string)
 	if name == "inspect" {
 		format = fs.String("format", "", "print each through this Go template, such as '{{.state}}'")
@@ -492,10 +499,11 @@ func cmdSpec(e env, name string, args []string) int {
 	case len(e.selector) > 0:
 		return e.fail(hint.New("labels and environments need a spec", "name the spec file with -f FILE, or omit -l and -e to show every installed project"))
 	case len(named) == 0:
-		if err := cmdHostStatus(ctx, e, name == "ps"); err != nil {
+		code, err := cmdHostStatus(ctx, e, name == "ps")
+		if err != nil {
 			return e.fail(err)
 		}
-		return exitOK
+		return code
 	default:
 		// What is installed says which project the names are in, as ps lists
 		// them.
@@ -1395,6 +1403,13 @@ func confirm(e env, actions []plan.Action, yes bool, volumes ...string) bool {
 
 func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error) {
 	rows := e.statusRows(ctx, cfg)
+	if e.check {
+		installed, err := host.Discover(e.unitDir, cfg.Project)
+		if err != nil {
+			return exitError, err
+		}
+		return e.checkStatus(ctx, cfg.Project, rows, installed)
+	}
 	if e.json {
 		return exitOK, writeJSON(e.stdout, struct {
 			Project   string      `json:"project"`
@@ -1528,6 +1543,10 @@ type statusRow struct {
 	// "address" or "trouble".
 	Unread  []string `json:"unread,omitempty"`
 	awaited bool
+	// unit is what is installed, and bad whether Notes say that something is
+	// wrong with it.
+	unit host.Existing
+	bad  bool
 }
 
 func kindWord(id string) string {
