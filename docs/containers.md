@@ -39,7 +39,7 @@ memory   = "256M"
 | `container.NAME.ip`, `mac` | none, derived | As for a VM: the first interface's |
 | `container.NAME.ports` | none | Ports of the host's that lead to it, as for a VM. Needs `ip`, on a `nat` network. See [published ports](networks.md#published-ports) |
 | `container.NAME.bridge`, `macvlan`, `ipvlan`, `interface` | none | At most one: an interface on a network of the host's. See [the host's networks](#containers-on-the-hosts-networks) |
-| `container.NAME.address`, `gateway` | | That interface's address, such as `192.168.1.50/24`, required, and its default route |
+| `container.NAME.address`, `gateway` | | That interface's address, such as `192.168.1.50/24`, or `"dhcp"`; required. And its default route, which DHCP brings itself. See [an address by DHCP](#an-address-by-dhcp) |
 
 - The image is pulled and unpacked once per digest, under
   `/var/lib/spawnah/images/trees`, and containers of the same image share
@@ -251,10 +251,9 @@ One of these puts the container on a network the host is on, beside any
 | `interface = "enp5s0"` | The host's NIC itself, taken from the host while the container runs and given back, down, when it stops |
 
 - It has the fixed `address` and, with `gateway`, a default route through
-  it, which is preferred to the spec's networks'. Nothing gives it an
-  address there: a lease from that network's DHCP server would have to be
-  renewed, and nothing in a container that runs one program does that.
-  Choose an address that network's DHCP server does not give out.
+  it, which is preferred to the spec's networks'. Choose an address that
+  network's DHCP server does not give out, or have that server give it one
+  with [`address = "dhcp"`](#an-address-by-dhcp).
 - Its interface is `eth0` after the spec's networks, `eth1` after one, and
   so on; a NIC moved in keeps its name, which must not be one of those.
 - `up` refuses to take a NIC the host's default route goes through, or one
@@ -269,6 +268,59 @@ One of these puts the container on a network the host is on, beside any
   must reach, or give the host a macvlan of its own on the NIC.
 - spawnah's firewall is not on these networks: the container is reached
   there as the network allows.
+
+### An address by DHCP
+
+```toml
+[container.camera]
+image   = "docker.io/library/busybox:1"
+command = ["httpd", "-f", "-p", "80", "-h", "/home"]
+macvlan = "enp1s0"
+address = "dhcp"
+```
+
+The network's DHCP server, often the router, gives the container its address,
+default route and DNS servers. A small systemd-networkd in the container's
+network namespace asks for them before the program starts, and renews them
+while it runs. It works with `bridge`, `macvlan`, `ipvlan` and `interface`.
+
+- The host needs `/usr/lib/systemd/systemd-networkd`, from the
+  systemd-networkd package. The host's own need not run, and it is not
+  touched: the container's sees only that namespace and its own settings.
+- `gateway` is refused with it, as the lease brings its own, and so is
+  `ports`, as with `gateway`.
+- The server sees the name `PROJECT-NAME`. It knows the container by its MAC,
+  or an ipvlan, which has its NIC's MAC, by a client ID made from the names
+  and the host. Both stay the same, and a stop does not give the lease up, so
+  the container has the same address at each start for as long as the server
+  keeps it. To be sure of one, reserve it on the server.
+- `spawnah status` shows the address it has now. For a container that has
+  `networks` too it shows only the one on the first of those. The container's
+  log has this one at each start.
+- A start waits up to 30 seconds for an address. With none it fails, says "no
+  DHCP server on enp1s0 gave it an address", and is tried again as `restart`
+  says: with `restart = "never"` it stays down until it is started.
+- With spanning tree on, a bridge passes nothing from the container at first,
+  for twice its forward delay: 30 seconds by default. Each start waits for
+  that before it asks. Turn spanning tree off on a bridge that needs none, or
+  give it a short delay, such as `ForwardDelaySec=2` in its `.netdev` file.
+- With `interface` a start waits up to 75 seconds, as the switch may hold the
+  NIC's port back in the same way each time it comes up.
+- If the server goes away the container keeps its address until the lease
+  ends. It then has none, as the address may be given to another, but keeps
+  running and gets one again once a server answers. Meanwhile `status --check`
+  says so, and `spawnah status` says `no lease yet` where it shows this
+  address.
+- Its `/etc/resolv.conf` has the lease's DNS servers and follows them when
+  they change. Many programs read it only as they start. With none in the
+  lease it has the host's, if it has a default route. The lease's search
+  domain is not used. A file you bind to `/etc/resolv.conf` is used instead.
+- Its address must not be in the subnet of one of the container's `networks`.
+  That is known only once there is a lease, so a start then fails and says so.
+- Its networkd is `spawnah-dhcp@PROJECT-NAME.service`, which starts and stops
+  with the container. `journalctl -u spawnah-dhcp@PROJECT-NAME` shows what
+  the server gave it. If it dies it is back within seconds and asks again. The
+  container keeps its address if the server answers.
 
 ### One container on a VLAN
 
@@ -288,6 +340,8 @@ gateway = "192.168.20.1"
 - `ipvlan` and `interface` take such an interface as well, and `bridge` a
   bridge of the host's with it as a port.
 - With no `networks` of the spec's, that VLAN is the only network it is on.
+- `address = "dhcp"` in place of `address` and `gateway` asks the VLAN's own
+  DHCP server.
 
 spawnah does not make that interface: the host does, at boot, and a start
 waits for one that is late. With systemd-networkd, VLAN 20 on `enp1s0`, with

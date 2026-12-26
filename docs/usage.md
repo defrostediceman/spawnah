@@ -329,7 +329,8 @@ since it was last started by `up` or by hand, and its address. For an
 ephemeral VM the restarts are mostly its guest powering off. The address of a
 VM or container is the one its network has leased it, or `no lease yet` while
 it runs without one. A container that is only on a network of the host's shows
-its fixed `address`, running or not. When spawnah knows none, as for a guest
+its fixed `address`, running or not; with `address = "dhcp"`, the one it has
+now. When spawnah knows none, as for a guest
 that is stopped or a VM that is only on a bridge of the host's, it is the MAC
 of its card, as `mac` and the MAC. `-` is for one with no card of its own. It
 is also for a VM that `up` has not made yet, if its first card is on a network

@@ -477,3 +477,17 @@ func TestPortsWarned(t *testing.T) {
 		}
 	}
 }
+
+// Nothing on a host without spawnah would ask for the address, so such a
+// container is refused, and the others are exported without it.
+func TestContainerByDHCPRefused(t *testing.T) {
+	spec := "[container.cam]\nimage = \"x\"\nmacvlan = \"eno1\"\naddress = \"dhcp\"\n[container.web]\nimage = \"x\"\n"
+	c, _ := load(t, spec)
+	files, _, err := Render(resource.FromConfig(c), func(resource.Resource) bool { return true }, Options{})
+	if err == nil || files != nil || !strings.HasPrefix(err.Error(), "container.cam: address: ") {
+		t.Errorf("files %v, err %v", files, err)
+	}
+	if files, _ := render(t, spec, "web"); len(files) == 0 {
+		t.Error("the other container is not exported by itself")
+	}
+}

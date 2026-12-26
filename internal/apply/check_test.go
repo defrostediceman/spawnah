@@ -174,3 +174,27 @@ env_files = { KEY = "`+hidden+`/key", MOTD = "`+dir+`/motd", PW = "`+dir+`/seale
 		}
 	}
 }
+
+// The host's own networkd and resolved need not run for a container that asks
+// DHCP for its address, but networkd has to be installed.
+func TestCheckContainerByDHCP(t *testing.T) {
+	f := newFixture(t)
+	was := []string{networkd, uplinkResolvConf}
+	t.Cleanup(func() { networkd, uplinkResolvConf = was[0], was[1] })
+	networkd, uplinkResolvConf = filepath.Join(t.TempDir(), "systemd-networkd"), filepath.Join(t.TempDir(), "resolv.conf")
+	c, err := config.Parse("project = \"lab\"\n[container.app]\nimage = \"x\"\nmacvlan = \"eno1\"\naddress = \"dhcp\"\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	actions := plan.Diff(resource.FromConfig(c), nil)
+	problems, _ := f.a.Check(context.Background(), actions)
+	if len(problems) != 1 || !strings.HasPrefix(problems[0].Error(), "container.app: "+networkd+" is not there") || !strings.Contains(hint.Of(problems[0]), "install systemd-networkd") {
+		t.Errorf("problems = %v", problems)
+	}
+	if err := os.WriteFile(networkd, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if problems, _ := f.a.Check(context.Background(), actions); len(problems) != 0 {
+		t.Errorf("problems = %v", problems)
+	}
+}

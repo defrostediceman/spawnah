@@ -30,6 +30,7 @@ import (
 	"github.com/defrostediceman/spawnah/internal/apply"
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/console"
+	"github.com/defrostediceman/spawnah/internal/ctnet"
 	"github.com/defrostediceman/spawnah/internal/hint"
 	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/image"
@@ -195,6 +196,8 @@ type env struct {
 	repair func(cards []network.Card, logf func(format string, args ...any))
 	// keepOnBridges puts a VM's cards back on their bridges.
 	keepOnBridges func(ctx context.Context, cards []network.Card, every time.Duration, logf func(format string, args ...any))
+	// lease, if set, stands in for ctnet.LeaseOf: tests.
+	lease func(ctx context.Context, netns, ifname string) (ctnet.Lease, error)
 	// listening, if set, returns the ports programs on this host listen on.
 	listening func() ([]apply.Listener, error)
 	// published, if set, waits for a network to publish its guests' ports.
@@ -1543,7 +1546,7 @@ func (e env) statusRows(ctx context.Context, cfg *config.Config) []statusRow {
 		if err == nil {
 			e.fillInstalled(ctx, &row, x, switches)
 		} else {
-			e.fillAddress(&row, x, switches)
+			e.fillAddress(ctx, &row, x, switches)
 			// The MAC of a VM on a network is shown once the VM is made.
 			if r.VM != nil && r.VM.Network != "" {
 				row.MAC = ""

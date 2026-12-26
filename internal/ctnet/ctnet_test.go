@@ -29,6 +29,8 @@ func TestParseLink(t *testing.T) {
 		"kind=macvlan,parent=eno1,mac=02:00:00:00:00:03,address=192.168.1.6/24",
 		"kind=ipvlan,parent=eno1,address=192.168.1.7/24",
 		"kind=interface,parent=enp5s0,address=10.1.0.2/16,gateway=10.1.0.1",
+		"kind=macvlan,parent=eno1.20,mac=02:00:00:00:00:03,address=dhcp",
+		"kind=interface,parent=enp5s0,address=dhcp",
 	} {
 		l, err := ParseLink(s)
 		if err != nil || l.String() != s {
@@ -43,6 +45,7 @@ func TestParseLink(t *testing.T) {
 		"kind=bridge,tap=vt-2,bridge=br0,mac=02:00:00:00:00:02",
 		"kind=switch,tap=vt-1,bridge=sp-1,mac=02:00:00:00:00:01,ip=10.0.0.5",
 		"kind=ipvlan,parent=eno1",
+		"kind=ipvlan,parent=eno1,address=dhcp,gateway=10.0.0.1",
 		"kind=tunnel,parent=eno1,address=10.0.0.1/24",
 		"kind=ipvlan,parent=eno1,address=10.0.0.1/24,colour=red",
 	} {

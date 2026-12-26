@@ -156,10 +156,25 @@ func TestContainerHostLinkErrors(t *testing.T) {
 		a + "macvlan = \"eno1\"\naddress = \"192.168.1.5/24\"\n" + b + "macvlan = \"eno1\"\naddress = \"192.168.1.5/24\"\n":   "address 192.168.1.5 is also container.a's",
 		a + "interface = \"eno1\"\naddress = \"192.168.1.5/24\"\n" + b + "macvlan = \"eno1\"\naddress = \"192.168.1.6/24\"\n": "interface takes it from everything else",
 		a + "ipvlan = \"eno1\"\naddress = \"192.168.1.5/24\"\n" + b + "macvlan = \"eno1\"\naddress = \"192.168.1.6/24\"\n":    "not both",
-		a + "interface = \"br0\"\naddress = \"192.168.1.5/24\"\n[vm.v]\nimage = \"x\"\nbridge = \"br0\"\n":                    "interface takes it from everything else",
+		a + "macvlan = \"eno1\"\n":                                                "or \"dhcp\"",
+		a + "macvlan = \"eno1\"\naddress = \"DHCP\"\n":                            "or \"dhcp\"",
+		a + "address = \"dhcp\"\n":                                                "address: is for the interface that",
+		a + "macvlan = \"eno1\"\naddress = \"dhcp\"\ngateway = \"192.168.1.1\"\n": "gateway: address \"dhcp\" brings its own",
+		a + "networks = [\"lan\"]\nip = \"10.9.0.5\"\nports = [\"80:80\"]\nmacvlan = \"eno1\"\naddress = \"dhcp\"\n": "its answers leave by the host's network",
+		a + "interface = \"br0\"\naddress = \"192.168.1.5/24\"\n[vm.v]\nimage = \"x\"\nbridge = \"br0\"\n":           "interface takes it from everything else",
 	} {
 		if _, err := Parse(nets+in, t.TempDir()); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: err = %v; want %q", in, err, want)
+		}
+	}
+	// So are two that ask DHCP, whose addresses nobody knows yet.
+	for _, kind := range []string{"macvlan = \"eno1.20\"", "ipvlan = \"eno1\"", "bridge = \"br0\""} {
+		dhcp := kind + "\naddress = \"dhcp\"\n"
+		c, err := Parse(nets+a+"networks = [\"lan\"]\n"+dhcp+b+dhcp, t.TempDir())
+		if err != nil {
+			t.Errorf("%s: %v", kind, err)
+		} else if ct := c.Containers["a"]; ct.Address != AddressDHCP || (ct.HostMAC == "") != (ct.Ipvlan != "") {
+			t.Errorf("%s: %+v", kind, ct)
 		}
 	}
 	// Two macvlans on one NIC, and interface eth1 beside one network, are fine.

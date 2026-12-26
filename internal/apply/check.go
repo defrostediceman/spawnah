@@ -125,7 +125,12 @@ func (c *checks) container(ctx context.Context, ct *resource.Container) {
 				"give the container a macvlan or ipvlan on it instead, or a NIC the host does not use"))
 		}
 	}
-	if ct.OwnNetwork() && !ct.Isolated {
+	if ct.HostLink.DHCP() {
+		if _, err := os.Stat(networkd); err != nil {
+			c.add(networkd, hint.Wrap(missing(err, fmt.Sprintf("%s is not there, which asks for the address of a container with address = %q", networkd, config.AddressDHCP)),
+				"install systemd-networkd, which the host itself need not run, or give the container a fixed address"))
+		}
+	} else if ct.OwnNetwork() && !ct.Isolated {
 		if _, err := os.Stat(uplinkResolvConf); err != nil {
 			c.add(uplinkResolvConf, hint.Wrap(missing(err, fmt.Sprintf("%s is not there, which a container with a network of its own takes its DNS servers from", uplinkResolvConf)),
 				"run systemd-resolved on the host, or leave its networks out to share the host's network"))

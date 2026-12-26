@@ -88,7 +88,7 @@ From the same operators, once their runners were on spawnah.
 | Containers on the spec's networks | Built. A network namespace per container, made before it starts: a veth on each network's bridge, addressed from the network's DHCP server and held by its firewall as a VM's card is |
 | Ports published from a container or VM on a `nat` network | Built. `ports`, as `podman run -p` has them, to a guest with a fixed address. The network reads them from the guests' units, as it does reservations, so an edit restarts nothing. Not on the host's loopback addresses |
 | Guests kept from the LAN and the host, with the internet still in reach | Built. `network.NAME.block`, for `nat` and `routed` networks: networks, `private` and `host`. `isolate_guests` keeps guests from each other and `isolated` from everything; there was nothing between, for a CI runner beside a NAS |
-| Containers on the host's networks | Built. One of a veth on the host's bridge, a macvlan, an ipvlan, or a NIC of the host's moved in, with a fixed address |
+| Containers on the host's networks | Built. One of a veth on the host's bridge, a macvlan, an ipvlan, or a NIC of the host's moved in, with a fixed address or one by DHCP, which a systemd-networkd in the container's namespace gets and renews |
 | A VM that is only started by hand | Built. `vm.NAME.autostart = false` |
 | A VM's console kept on the host | Built. `vm.NAME.log_console` copies it to the journal under the VM's unit, so a boot that failed can be read after the VM has cycled |
 | VMs that share most of their keys | Built. `vm_template.NAME`, and `template = "NAME"` on a VM, with `{name}` in its strings. Filled in when the spec is read, so nothing else sees a template; `spawnah config` prints the result |
@@ -142,7 +142,6 @@ In scope, not needed yet.
 | A limit on how much an ephemeral VM may write | Its throwaway layer grows with the guest's writes, up to the disk's size |
 | Ephemeral VMs sharing one disk instead of a copy each | vmspawn allows it; needs base-disk pruning to know about them first |
 | Container GPUs and seccomp changes | After containers on networks |
-| DHCP on a container's interface on a network of the host's | Needs something to renew the lease for as long as the container runs |
 | An image's `VOLUME`s made for it | Each needs a bind for now |
 | Networks rendered as systemd-networkd files | An alternative to the built-in netlink path, for hosts that already run networkd. Netlink stays the default |
 | Units generated at boot from a spec shipped in the host image | For image-based hosts. A generator cannot build disks, so that work would move into the units |

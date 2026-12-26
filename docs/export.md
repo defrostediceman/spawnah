@@ -76,6 +76,10 @@ A container with `env_files` is refused too: a `.nspawn` file could hold only
 the values. Give it `credentials`, which are exported, or name the other
 guests to export without it.
 
+A container with `address = "dhcp"` is refused as well: on a host without
+spawnah nothing asks for its address or renews it. Give it a fixed one, or name
+the other guests to export without it.
+
 `ports` are not carried over, as networkd has no firewall: a warning names
 each guest's, for DNAT rules of your own.
 
