@@ -111,6 +111,7 @@ func internalNetd(e env, fs *flag.FlagSet, args []string) error {
 	mode := fs.String("mode", config.ModeNAT, "nat, routed, isolated or switch")
 	leases := fs.String("leases", "", "DHCP lease file")
 	apart := fs.Bool("isolate-guests", false, "keep the VMs on the network from reaching each other")
+	block := fs.String("block", "", "what the guests may open no connection to, separated by commas, as the spec's block has it")
 	noRoute := fs.Bool("no-default-route", false, "offer no router in DHCP")
 	units := fs.String("units", "", "directory of the project's units, for reserved addresses")
 	project := fs.String("project", "", "project the network belongs to")
@@ -131,6 +132,14 @@ func internalNetd(e env, fs *flag.FlagSet, args []string) error {
 		}
 	}
 
+	var blocked network.Block
+	if *block != "" {
+		var err error
+		if blocked.Host, blocked.Nets, err = config.ParseBlock(strings.Split(*block, ",")); err != nil {
+			return fmt.Errorf("--block: %w", err)
+		}
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	return network.Run(ctx, network.Config{
@@ -143,6 +152,7 @@ func internalNetd(e env, fs *flag.FlagSet, args []string) error {
 		Guests:    func() ([]network.Guest, error) { return guests(*units, *project, *name) },
 
 		IsolateGuests:  *apart,
+		Block:          blocked,
 		NoDefaultRoute: *noRoute,
 		Logf:           func(format string, a ...any) { fmt.Fprintf(e.stderr, format+"\n", a...) },
 	})

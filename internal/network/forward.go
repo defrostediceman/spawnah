@@ -81,20 +81,22 @@ func portBytes(p uint16) []byte { return binary.BigEndian.AppendUint16(nil, p) }
 
 // to matches IPv4 packets to a port of an address, any if ip is unset.
 func to(ip netip.Addr, port uint16, udp bool) []expr.Any {
+	out := isIPv4()
+	if ip.IsValid() {
+		out = append(out, field(expr.PayloadBaseNetworkHeader, 16, expr.CmpOpEq, ip.AsSlice())...)
+	}
+	return rule(out, l4proto(udp), field(expr.PayloadBaseTransportHeader, 2, expr.CmpOpEq, portBytes(port)))
+}
+
+func l4proto(udp bool) []expr.Any {
 	proto := byte(unix.IPPROTO_TCP)
 	if udp {
 		proto = unix.IPPROTO_UDP
 	}
-	out := []expr.Any{
-		&expr.Meta{Key: expr.MetaKeyNFPROTO, Register: 1},
-		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.NFPROTO_IPV4}},
+	return []expr.Any{
+		&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{proto}},
 	}
-	if ip.IsValid() {
-		out = append(out, field(expr.PayloadBaseNetworkHeader, 16, expr.CmpOpEq, ip.AsSlice())...)
-	}
-	out = append(out, &expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
-		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{proto}})
-	return append(out, field(expr.PayloadBaseTransportHeader, 2, expr.CmpOpEq, portBytes(port))...)
 }
 
 // dnat are the rules that send connections to a port of the host's to the
@@ -122,14 +124,7 @@ func (f Forward) dnat(bridge string) (prerouting, output []expr.Any) {
 func (f Forward) accept(bridge string) []expr.Any {
 	return rule(
 		matchIf(expr.MetaKeyOIFNAME, expr.CmpOpEq, bridge), matchIf(expr.MetaKeyIIFNAME, expr.CmpOpNeq, bridge),
-		[]expr.Any{
-			&expr.Ct{Register: 1, Key: expr.CtKeySTATUS},
-			&expr.Bitwise{
-				SourceRegister: 1, DestRegister: 1, Len: 4,
-				Mask: binaryutil.NativeEndian.PutUint32(ctStatusDNAT), Xor: []byte{0, 0, 0, 0},
-			},
-			&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: []byte{0, 0, 0, 0}},
-		},
+		redirected(),
 		to(f.Guest, f.GuestPort, f.UDP), []expr.Any{&expr.Verdict{Kind: expr.VerdictAccept}})
 }
 

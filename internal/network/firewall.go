@@ -54,12 +54,24 @@ func established(want bool) []expr.Any {
 	}
 }
 
-func sourceIn(op expr.CmpOp, subnet netip.Prefix) []expr.Any {
+// Where an IPv4 header has its addresses.
+const (
+	sourceAddr = 12
+	destAddr   = 16
+)
+
+func sourceIn(op expr.CmpOp, subnet netip.Prefix) []expr.Any { return addrIn(sourceAddr, op, subnet) }
+
+func addrIn(offset uint32, op expr.CmpOp, subnet netip.Prefix) []expr.Any {
+	return rule(isIPv4(), []expr.Any{
+		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: offset, Len: 4},
+	}, inPrefix(op, subnet))
+}
+
+// inPrefix matches the address in the register.
+func inPrefix(op expr.CmpOp, subnet netip.Prefix) []expr.Any {
 	network := subnet.Masked().Addr().As4()
 	return []expr.Any{
-		&expr.Meta{Key: expr.MetaKeyNFPROTO, Register: 1},
-		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.NFPROTO_IPV4}},
-		&expr.Payload{DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: 12, Len: 4},
 		&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: 4, Mask: net.CIDRMask(subnet.Bits(), 32), Xor: []byte{0, 0, 0, 0}},
 		&expr.Cmp{Op: op, Register: 1, Data: network[:]},
 	}
@@ -89,6 +101,10 @@ type firewall struct {
 	// apart keeps the guests from each other.
 	apart    bool
 	forwards []Forward
+	// block is what the guests may open no connection to, but for dns, on
+	// port 53.
+	block Block
+	dns   []netip.Addr
 }
 
 // planFirewall is the rules a network installs. Applying and checking both
@@ -102,7 +118,8 @@ func planFirewall(fw firewall) []fwChain {
 	notFromBridge := matchIf(expr.MetaKeyIIFNAME, expr.CmpOpNeq, bridge)
 	notToBridge := matchIf(expr.MetaKeyOIFNAME, expr.CmpOpNeq, bridge)
 
-	var forward, post, input [][]expr.Any
+	var forward, post [][]expr.Any
+	opened, blocked, input := fw.block.rules(bridge, fw.dns)
 	add := func(dst *[][]expr.Any, parts ...[]expr.Any) {
 		*dst = append(*dst, rule(parts...))
 	}
@@ -115,12 +132,14 @@ func planFirewall(fw firewall) []fwChain {
 	case NAT:
 		add(&post, sourceIn(expr.CmpOpEq, subnet), notToBridge, []expr.Any{&expr.Masq{}})
 		add(&forward, fromBridge, notToBridge, sourceIn(expr.CmpOpNeq, subnet), drop)
+		forward = append(forward, blocked...)
 		for _, f := range fw.forwards {
 			add(&forward, f.accept(bridge))
 		}
 		add(&forward, toBridge, notFromBridge, established(false), drop)
 	case Routed:
 		add(&forward, fromBridge, notToBridge, sourceIn(expr.CmpOpNeq, subnet), drop)
+		forward = append(forward, blocked...)
 	case Switch:
 		add(&forward, fromBridge, notToBridge, drop)
 		add(&forward, toBridge, notFromBridge, drop)
@@ -142,7 +161,13 @@ func planFirewall(fw firewall) []fwChain {
 		})
 		chains = append(chains, forwardChains(bridge, fw.forwards)...)
 	}
-	if fw.mode != NAT && fw.mode != Routed {
+	if len(opened) > 0 {
+		chains = append(chains, fwChain{
+			name: "opened", hook: *nftables.ChainHookPrerouting, prio: *nftables.ChainPriorityMangle,
+			typ: nftables.ChainTypeFilter, rules: opened,
+		})
+	}
+	if len(input) > 0 {
 		chains = append(chains, fwChain{
 			name: "input", hook: *nftables.ChainHookInput, prio: *nftables.ChainPriorityFilter,
 			typ: nftables.ChainTypeFilter, rules: input,
@@ -388,14 +413,22 @@ func keepFirewall(done <-chan struct{}, have firewall, logf func(string, ...any)
 		if err := cutStale(got); err != nil {
 			logf("%v", err)
 		}
-		changed := !slices.Equal(got.forwards, have.forwards)
+		if err := cutBlocked(got); err != nil {
+			logf("%v", err)
+		}
+		ports, dns := !slices.Equal(got.forwards, have.forwards), !slices.Equal(got.dns, have.dns)
 		have = got
+		if dns {
+			logf("network %s: DNS servers its guests may reach: %v", want.bridge, want.dns)
+		}
 		if refused != nil {
 			continue
 		}
 		failed = ""
-		if changed {
+		if ports {
 			logf("network %s: published ports: %s", want.bridge, describeForwards(want.forwards))
+		}
+		if ports || dns {
 			continue
 		}
 		// Something that removes them over and over is said once a minute,

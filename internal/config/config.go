@@ -163,6 +163,9 @@ type Network struct {
 	// IsolateGuests keeps the VMs on the network from reaching each other:
 	// each still reaches the host, and through it whatever the mode allows.
 	IsolateGuests bool `toml:"isolate_guests"`
+	// Block is what the guests may open no connection to: IPv4 networks,
+	// "private" and "host". See ParseBlock.
+	Block []string `toml:"block"`
 	// DefaultRoute, unset meaning true, has DHCP offer the host as the guests'
 	// router.
 	DefaultRoute *bool `toml:"default_route"`
@@ -747,6 +750,9 @@ func (n *Network) validate() error {
 	}
 	if n.Mode != ModeNAT && n.Mode != ModeRouted && n.Mode != ModeIsolated && n.Mode != ModeSwitch {
 		return fmt.Errorf("mode %q: want %q, %q, %q or %q", n.Mode, ModeNAT, ModeRouted, ModeIsolated, ModeSwitch)
+	}
+	if err := n.checkBlock(); err != nil {
+		return err
 	}
 	if n.Mode == ModeSwitch {
 		switch {

@@ -595,6 +595,8 @@ func TestConfigValidate(t *testing.T) {
 		{Bridge: "sp-x", Subnet: netip.MustParsePrefix("fd00::/64")},
 		{Bridge: "sp-x", Mode: Switch, Subnet: good.Subnet},
 		{Bridge: "sp-x", Mode: Switch, IsolateGuests: true},
+		{Bridge: "sp-x", Mode: Switch, Block: Block{Host: true}},
+		{Bridge: "sp-x", Mode: Isolated, Subnet: good.Subnet, Block: Block{Nets: []netip.Prefix{good.Subnet}}},
 	} {
 		if err := c.validate(); err == nil {
 			t.Errorf("%+v accepted", c)

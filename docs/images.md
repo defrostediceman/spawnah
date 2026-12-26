@@ -123,7 +123,8 @@ bootc status              # what runs, and what is waiting
   `systemctl mask boot.automount` in the image or the guest prevents it, as
   does `install.kernel_args = ["systemd.gpt_auto=0"]` for a new disk.
 - The guest needs a way out to the registry: not on an `isolated` network or
-  a `switch` with none.
+  a `switch` with none, nor to a registry its network's
+  [`block`](networks.md#what-guests-may-reach) keeps it from.
 - `auth_file` is the host's. For a private image the guest needs a login of
   its own, in `/etc/ostree/auth.json`; [`inject.files`](credentials.md#files)
   can put one there.

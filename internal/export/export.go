@@ -268,6 +268,9 @@ Kind=bridge
 	if n.IsolateGuests && n.Mode != config.ModeIsolated {
 		x.warn(r, "isolate_guests", "ports are isolated on the bridge, but guests can still reach each other by way of the host")
 	}
+	if len(n.Block) > 0 {
+		x.warn(r, "block", "not held: networkd has no firewall. Drop new connections from %s to %s with rules of your own, but for port 53 of the DNS servers", n.Bridge, strings.Join(n.Block, ", "))
+	}
 }
 
 // leaseTime is the lease, in seconds, on a network with reserved addresses.

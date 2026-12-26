@@ -92,7 +92,7 @@ func param(reply map[string]any, key string) any {
 	return p[key]
 }
 
-const apiSpec = `{"network": {"seg": {"mode": "switch"}, "lan": {"mode": "nat", "subnet": "10.77.0.0/24"}},
+const apiSpec = `{"network": {"seg": {"mode": "switch"}, "lan": {"mode": "nat", "subnet": "10.77.0.0/24", "block": ["private", "host"]}},
 	"vm": {"r1": {"image": "quay.io/fedora/fedora-bootc:45", "cpus": 2, "memory": "2G",
 		"cards": [{"network": "lan", "ip": "10.77.0.10"}, {"network": "seg", "mac": "52:54:00:00:00:01"}]}}}`
 
@@ -127,6 +127,7 @@ func TestAPIPlan(t *testing.T) {
 		{`{"vm": {"r1": {"disk_from": "/etc/shadow"}}}`, "vm.r1", "vm.r1.disk_from: not allowed"},
 		{`{"vm": {"r1": {"image": "quay.io/a/b:1", "smbios": {"serial": "x"}}}}`, "vm.r1", "vm.r1.smbios: not allowed"},
 		{`{"network": {"n": {"subnet": "10.9.0.0/24"}}, "vm": {"r1": {"image": "quay.io/a/b:1", "networks": ["n"], "ip": "10.9.0.9", "ports": ["80:80"]}}}`, "vm.r1", "vm.r1.ports: not allowed"},
+		{`{"network": {"n": {"subnet": "10.9.0.0/24", "block": ["/etc/shadow"]}}}`, "network.n", "network.n: block: \"/etc/shadow\": want an IPv4 network"},
 		{`{"vm": {"r1": {"image": "x", "cards": [{"bridge": "br0"}]}}}`, "vm.r1", "vm.r1.cards[0].bridge: not allowed"},
 		{`{"vm": {"r1": {"image": "quay.io/a/b:1", "inject": {"credentials": {"a": "/etc/shadow"}}}}}`, "vm.r1", "inject.credentials: not allowed"},
 		{`{"vm": {"r1": {"image": "oci-archive:/root/x.tar"}}}`, "vm.r1", "not an image in a registry"},
@@ -315,7 +316,7 @@ func TestAPIUpgrade(t *testing.T) {
 	}
 	f.env.digest = func(context.Context, string, string) (string, error) { return "sha256:new", nil }
 	for upgrade, want := range map[string]int{"": 0, `, "upgrade": "guest"`: 0, `, "upgrade": "rebuild"`: 1} {
-		spec := `{"network": {"seg": {"mode": "switch"}, "lan": {"mode": "nat", "subnet": "10.77.0.0/24"}},
+		spec := `{"network": {"seg": {"mode": "switch"}, "lan": {"mode": "nat", "subnet": "10.77.0.0/24", "block": ["private", "host"]}},
 			"vm": {"r1": {"image": "quay.io/fedora/fedora-bootc:45"` + upgrade + `}}}`
 		p := f.call(1000, "Plan", map[string]any{"namespace": "lab-a", "spec": json.RawMessage(spec)})
 		actions, _ := param(p, "actions").([]any)

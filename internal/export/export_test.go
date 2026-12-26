@@ -143,6 +143,12 @@ mac = "52:54:00:00:00:11"
 			want: []string{"IPMasquerade=ipv4\n"},
 			warn: []string{"network.lan: isolate_guests: "},
 		},
+		{
+			name: "block",
+			spec: "[network.lan]\nsubnet = \"10.50.0.0/24\"\nblock = [\"private\", \"host\"]\n",
+			want: []string{"IPMasquerade=ipv4\n"},
+			warn: []string{"network.lan: block: not held: networkd has no firewall. Drop new connections from " + bridge("lan") + " to host, private "},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			files, warnings := render(t, tc.spec)

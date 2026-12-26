@@ -5,9 +5,11 @@ package network
 
 import (
 	"bufio"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -37,9 +39,11 @@ type dhcpServer struct {
 	resolvers func() []net.IP
 	// lastDNS is the last resolvers there were, for while the host has none.
 	lastDNS atomic.Pointer[[]net.IP]
-	started time.Time
-	logf    func(format string, args ...any)
-	busy    chan struct{}
+	// dnsUntil is when the last lease that names each resolver has ended.
+	dnsUntil map[netip.Addr]time.Time
+	started  time.Time
+	logf     func(format string, args ...any)
+	busy     chan struct{}
 	// busyLog is the last Unix second an overload was logged. A guest must
 	// not be able to turn dropped requests into unbounded journal traffic.
 	busyLog atomic.Int64
@@ -50,12 +54,13 @@ type dhcpServer struct {
 
 func newDHCPServer(pool *Pool, out, route bool, logf func(string, ...any)) *dhcpServer {
 	s := &dhcpServer{
-		pool:    pool,
-		mask:    net.CIDRMask(pool.subnet.Bits(), 32),
-		router:  out && route,
-		started: pool.now(),
-		logf:    logf,
-		busy:    make(chan struct{}, 8),
+		pool:     pool,
+		dnsUntil: map[netip.Addr]time.Time{},
+		mask:     net.CIDRMask(pool.subnet.Bits(), 32),
+		router:   out && route,
+		started:  pool.now(),
+		logf:     logf,
+		busy:     make(chan struct{}, 8),
 	}
 	// The host's resolvers are off-link: only a card with the default route
 	// can reach them.
@@ -240,10 +245,28 @@ func (s *dhcpServer) dns() ([]net.IP, time.Duration) {
 	return nil, LeaseTime
 }
 
+// given is the resolvers guests may have been told of: those there are now,
+// and those there were for as long as a lease that names them can last. A
+// guest has the new ones when it renews. Only one goroutine calls it.
+func (s *dhcpServer) given() []netip.Addr {
+	now := s.pool.now()
+	ips, _ := s.dns()
+	for _, ip := range ips {
+		if addr, ok := netip.AddrFromSlice(ip.To4()); ok {
+			s.dnsUntil[addr] = now.Add(LeaseTime)
+		}
+	}
+	maps.DeleteFunc(s.dnsUntil, func(_ netip.Addr, until time.Time) bool { return until.Before(now) })
+	return slices.SortedFunc(maps.Keys(s.dnsUntil), netip.Addr.Compare)
+}
+
+// resolvConfs are where the host's resolvers are read. A test replaces them.
+var resolvConfs = []string{"/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"}
+
 // hostResolvers prefers resolved's upstream list: its stub at 127.0.0.53 is
 // useless to a guest.
 func hostResolvers() []net.IP {
-	for _, path := range []string{"/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"} {
+	for _, path := range resolvConfs {
 		if ips := resolversIn(path); len(ips) > 0 {
 			return ips
 		}
