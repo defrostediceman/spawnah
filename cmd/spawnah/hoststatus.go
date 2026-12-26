@@ -24,33 +24,8 @@ func cmdHostStatus(ctx context.Context, e env, runningOnly bool) error {
 	if err != nil {
 		return err
 	}
-	switches := map[string]bool{}
-	for _, x := range xs {
-		var n resource.Network
-		if x.Kind == resource.KindNetwork && json.Unmarshal([]byte(x.Spec), &n) == nil {
-			switches[x.Project+"\x00"+x.Name] = n.Mode == "switch"
-		}
-	}
-	rows := make([]statusRow, 0, len(xs))
-	for _, x := range xs {
-		state := e.systemd.State(ctx, x.UnitName())
-		if runningOnly && (state != "active" || x.Kind == resource.KindNetwork) {
-			continue
-		}
-		row := statusRow{Project: x.Project, ID: x.ID(), Kind: kindWord(x.ID()), Name: x.Name, State: state}
-		n, _ := e.systemd.Health(ctx, x.UnitName())
-		if n >= 0 {
-			row.Restarts = &n
-		}
-		installedAddress(e, x, state, switches, &row)
-		switch state {
-		case "failed":
-			row.Notes = []string{fmt.Sprintf("%s/%s is not up; see why with: journalctl -e -u %s", x.Project, x.ID(), x.UnitName())}
-		case "activating":
-			row.Notes = []string{fmt.Sprintf("%s/%s is still starting; if it stays so, see why with: journalctl -e -u %s", x.Project, x.ID(), x.UnitName())}
-		}
-		rows = append(rows, row)
-	}
+	e.running = runningOnly
+	rows := e.installedRows(ctx, xs)
 	sort.Slice(rows, func(i, j int) bool {
 		if rows[i].Project != rows[j].Project {
 			return rows[i].Project < rows[j].Project
@@ -83,6 +58,39 @@ func cmdHostStatus(ctx context.Context, e env, runningOnly bool) error {
 		fmt.Fprintln(e.stdout, note)
 	}
 	return nil
+}
+
+// installedRows is what status shows of installed resources, from their units
+// alone.
+func (e env) installedRows(ctx context.Context, xs []host.Existing) []statusRow {
+	switches := map[string]bool{}
+	for _, x := range xs {
+		var n resource.Network
+		if x.Kind == resource.KindNetwork && json.Unmarshal([]byte(x.Spec), &n) == nil {
+			switches[x.Project+"\x00"+x.Name] = n.Mode == "switch"
+		}
+	}
+	rows := make([]statusRow, 0, len(xs))
+	for _, x := range xs {
+		state := e.systemd.State(ctx, x.UnitName())
+		if e.running && (state != "active" || x.Kind == resource.KindNetwork) {
+			continue
+		}
+		row := statusRow{Project: x.Project, ID: x.ID(), Kind: kindWord(x.ID()), Name: x.Name, State: state}
+		n, _ := e.systemd.Health(ctx, x.UnitName())
+		if n >= 0 {
+			row.Restarts = &n
+		}
+		installedAddress(e, x, state, switches, &row)
+		switch state {
+		case "failed":
+			row.Notes = []string{fmt.Sprintf("%s/%s is not up; see why with: journalctl -e -u %s", x.Project, x.ID(), x.UnitName())}
+		case "activating":
+			row.Notes = []string{fmt.Sprintf("%s/%s is still starting; if it stays so, see why with: journalctl -e -u %s", x.Project, x.ID(), x.UnitName())}
+		}
+		rows = append(rows, row)
+	}
+	return rows
 }
 
 func statusAddress(row statusRow) string {

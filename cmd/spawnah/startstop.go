@@ -43,6 +43,16 @@ func cmdStartStop(ctx context.Context, e env, cfg *config.Config, verb string, n
 		if !slices.ContainsFunc(picked, func(x host.Existing) bool { return x.Kind == kind && x.Name == name }) {
 			picked = append(picked, existing[i])
 		}
+		if e.installed && verb != "stop" {
+			// Not guessed at: a VM started by hand must not come to start at
+			// boot.
+			was, ok := recordedGuest(existing[i])
+			if !ok {
+				return exitError, hint.New(fmt.Sprintf("%s: its unit has no record of whether it starts at boot", existing[i].ID()),
+					"name the spec file with -f FILE, or have spawnah up write the unit again")
+			}
+			starts = !was.Manual
+		}
 		manual[existing[i].ID()] = !starts
 	}
 	var failed []string

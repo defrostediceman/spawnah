@@ -9,7 +9,7 @@ spawnah status  -f lab.toml           # one spec, including absent resources
 spawnah ps                            # every installed VM and container that is up
 spawnah ps      -f lab.toml [web]     # one spec, or the processes in one; also top
 spawnah exec    -f lab.toml -it web   # a shell in a VM or container, or a command after its name
-spawnah exec    -it vm.web            # with no spec, by the name spawnah ps shows: lab/vm.web, vm.web or web
+spawnah restart lab/vm.web            # with no spec, by the name spawnah ps shows: lab/vm.web, vm.web or web
 spawnah logs    -f lab.toml -F web    # what it printed, and goes on printing
 spawnah stats   -f lab.toml           # processor, memory and disk each one uses
 spawnah inspect -f lab.toml web       # all spawnah knows of it, as JSON
@@ -55,6 +55,21 @@ restarts what it runs. One that was kept from starting at boot with
 `systemctl disable` shows as `enable`, and `up` enables it without a restart.
 Units written by an older spawnah are not checked until they are next
 written.
+
+The spec is `spawnah.toml` in the current directory unless `-f` names
+another. Where neither is there, `exec`, `logs`, `start`, `stop`, `restart`,
+`inspect`, `cp`, `top`, and `ps` and `stats` with a name, look for the names
+among what is installed on the host, whichever project it is of. A name is as
+`spawnah ps` shows it: `web`, `vm.web` or `container.web`, or any of those
+after the project's, `lab/vm.web`. One installed more than once has to be
+told apart that way, all the names of one command have to be of one project,
+and one that is not found stops the command before it does anything. A spec
+named with `-f` that is not there, or a spec with a mistake in it, is an
+error all the same. `start` and `restart` go by the `autostart` the unit was
+made with, and refuse one whose unit an older spawnah wrote without recording
+its settings. `stats` without a name, and `plan`, `up`, `refresh`, `down` and
+`destroy`, always need a spec. The names with `vm.`, `container.` and the
+project's in front work with a spec too.
 
 `stop`, `start` and `restart`, each with the names of VMs and containers,
 act on those alone, as podman's commands of those names do. `stop web` is

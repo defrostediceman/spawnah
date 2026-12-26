@@ -26,6 +26,8 @@ import (
 
 const cpUsage = "usage: spawnah cp [-f FILE] CONTAINER:PATH HOSTPATH, or HOSTPATH CONTAINER:PATH"
 
+var errCpBetween = hint.New("cp copies between the host and a container, not between two", "copy to the host first, then on")
+
 // cpSide is one side of a copy, the host's or a running container's.
 type cpSide struct {
 	root *os.Root
@@ -113,7 +115,7 @@ func cmdCp(ctx context.Context, e env, cfg *config.Config, from, to string) erro
 	dstName, dstPath, dstIn := cpSplit(cfg, to)
 	switch {
 	case srcIn && dstIn:
-		return hint.New("cp copies between the host and a container, not between two", "copy to the host first, then on")
+		return errCpBetween
 	case !srcIn && !dstIn:
 		return hint.New("cp needs a container's path on one side, as NAME:PATH", "%s; a host path that starts with a name of the spec's is written ./NAME:PATH", cpUsage)
 	}
@@ -176,14 +178,21 @@ func cmdCp(ctx context.Context, e env, cfg *config.Config, from, to string) erro
 	return nil
 }
 
-func cpSplit(cfg *config.Config, s string) (string, string, bool) {
+// cpName is the name and path of a side written NAME:PATH, as a host path can
+// be too.
+func cpName(s string) (name, p string, ok bool) {
 	if strings.HasPrefix(s, "/") || strings.HasPrefix(s, ".") {
 		return "", "", false
 	}
-	name, p, ok := strings.Cut(s, ":")
+	return strings.Cut(s, ":")
+}
+
+func cpSplit(cfg *config.Config, s string) (string, string, bool) {
+	name, p, ok := cpName(s)
 	if !ok {
 		return "", "", false
 	}
+	name = specName(cfg, name)
 	if _, _, ok := specKind(cfg, name); !ok {
 		return "", "", false
 	}
