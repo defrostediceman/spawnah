@@ -39,16 +39,20 @@ func matchIf(key expr.MetaKey, op expr.CmpOp, name string) []expr.Any {
 }
 
 func established(want bool) []expr.Any {
+	return ctBits(expr.CtKeySTATE, expr.CtStateBitESTABLISHED|expr.CtStateBitRELATED, want)
+}
+
+// ctBits matches a connection that has any of the bits, or none of them.
+func ctBits(key expr.CtKey, bits uint32, want bool) []expr.Any {
 	op := expr.CmpOpEq
 	if want {
 		op = expr.CmpOpNeq
 	}
 	return []expr.Any{
-		&expr.Ct{Register: 1, Key: expr.CtKeySTATE},
+		&expr.Ct{Register: 1, Key: key},
 		&expr.Bitwise{
 			SourceRegister: 1, DestRegister: 1, Len: 4,
-			Mask: binaryutil.NativeEndian.PutUint32(expr.CtStateBitESTABLISHED | expr.CtStateBitRELATED),
-			Xor:  []byte{0, 0, 0, 0},
+			Mask: binaryutil.NativeEndian.PutUint32(bits), Xor: []byte{0, 0, 0, 0},
 		},
 		&expr.Cmp{Op: op, Register: 1, Data: []byte{0, 0, 0, 0}},
 	}
@@ -85,6 +89,8 @@ func rule(parts ...[]expr.Any) []expr.Any {
 	return out
 }
 
+// fwChain is one of a table's chains. One with no type has no hook: others jump
+// to it.
 type fwChain struct {
 	name  string
 	hook  nftables.ChainHook
@@ -119,7 +125,7 @@ func planFirewall(fw firewall) []fwChain {
 	notToBridge := matchIf(expr.MetaKeyOIFNAME, expr.CmpOpNeq, bridge)
 
 	var forward, post [][]expr.Any
-	opened, blocked, input := fw.block.rules(bridge, fw.dns)
+	judges, blocked, input := fw.block.rules(bridge, subnet, fw.dns)
 	add := func(dst *[][]expr.Any, parts ...[]expr.Any) {
 		*dst = append(*dst, rule(parts...))
 	}
@@ -161,12 +167,7 @@ func planFirewall(fw firewall) []fwChain {
 		})
 		chains = append(chains, forwardChains(bridge, fw.forwards)...)
 	}
-	if len(opened) > 0 {
-		chains = append(chains, fwChain{
-			name: "opened", hook: *nftables.ChainHookPrerouting, prio: *nftables.ChainPriorityMangle,
-			typ: nftables.ChainTypeFilter, rules: opened,
-		})
-	}
+	chains = append(chains, judges...)
 	if len(input) > 0 {
 		chains = append(chains, fwChain{
 			name: "input", hook: *nftables.ChainHookInput, prio: *nftables.ChainPriorityFilter,
@@ -200,13 +201,17 @@ func applyFirewall(fw firewall) error {
 	t := c.AddTable(&nftables.Table{Family: nftables.TableFamilyINet, Name: tableName(fw.bridge)})
 	c.DelTable(t)
 	t = c.AddTable(t)
-	for _, ch := range planFirewall(fw) {
-		chain := c.AddChain(&nftables.Chain{
-			Name: ch.name, Table: t, Type: ch.typ,
-			Hooknum: &ch.hook, Priority: &ch.prio,
-		})
+	plan := planFirewall(fw)
+	for _, ch := range plan { // all of them before a rule that jumps to one
+		chain := &nftables.Chain{Name: ch.name, Table: t, Type: ch.typ}
+		if ch.typ != "" {
+			chain.Hooknum, chain.Priority = &ch.hook, &ch.prio
+		}
+		c.AddChain(chain)
+	}
+	for _, ch := range plan {
 		for _, exprs := range ch.rules {
-			c.AddRule(&nftables.Rule{Table: t, Chain: chain, Exprs: exprs})
+			c.AddRule(&nftables.Rule{Table: t, Chain: &nftables.Chain{Name: ch.name}, Exprs: exprs})
 		}
 	}
 	if err := c.Flush(); err != nil {
@@ -293,10 +298,11 @@ func firewallIntact(fw firewall) (bool, error) {
 		if w == nil {
 			return false, nil
 		}
-		if ch.Hooknum == nil || *ch.Hooknum != w.hook || ch.Priority == nil || *ch.Priority != w.prio || ch.Type != w.typ {
+		if ch.Type != w.typ || w.typ != "" &&
+			(ch.Hooknum == nil || *ch.Hooknum != w.hook || ch.Priority == nil || *ch.Priority != w.prio) {
 			return false, nil
 		}
-		rules, err := c.GetRules(ch.Table, ch)
+		rules, err := readRules(ch.Table.Name, ch.Name)
 		if err != nil {
 			return false, err
 		}
@@ -306,6 +312,90 @@ func firewallIntact(fw firewall) (bool, error) {
 		found++
 	}
 	return found == len(want) && ours == len(want), nil
+}
+
+// readRules is the library's GetRules, which (v0.3.0) reads no rule with a ct
+// expression that has a direction: it wants four bytes, and the kernel gives
+// one.
+func readRules(table, chain string) ([]*nftables.Rule, error) {
+	c, err := netlink.Dial(unix.NETLINK_NETFILTER, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	names, err := netlink.MarshalAttributes([]netlink.Attribute{
+		{Type: unix.NFTA_RULE_TABLE, Data: []byte(table + "\x00")},
+		{Type: unix.NFTA_RULE_CHAIN, Data: []byte(chain + "\x00")},
+	})
+	if err != nil {
+		return nil, err
+	}
+	msgs, err := c.Execute(netlink.Message{
+		Header: netlink.Header{Type: unix.NFNL_SUBSYS_NFTABLES<<8 | unix.NFT_MSG_GETRULE, Flags: netlink.Request | netlink.Dump},
+		Data:   append([]byte{unix.NFPROTO_INET, 0, 0, 0}, names...),
+	})
+	if err != nil {
+		return nil, err
+	}
+	var rules []*nftables.Rule
+	for _, m := range msgs {
+		ad, err := netlink.NewAttributeDecoder(m.Data[4:])
+		if err != nil {
+			return nil, err
+		}
+		r := &nftables.Rule{}
+		for ad.Next() {
+			if ad.Type() == unix.NFTA_RULE_EXPRESSIONS {
+				ad.Nested(func(list *netlink.AttributeDecoder) error {
+					for list.Next() {
+						list.Nested(func(one *netlink.AttributeDecoder) error {
+							e, err := readExpr(one)
+							r.Exprs = append(r.Exprs, e)
+							return err
+						})
+					}
+					return nil
+				})
+			}
+		}
+		if err := ad.Err(); err != nil {
+			return nil, err
+		}
+		rules = append(rules, r)
+	}
+	return rules, nil
+}
+
+// readExpr reads one of the expressions that spawnah's rules are made of, and
+// nil for any other.
+func readExpr(ad *netlink.AttributeDecoder) (expr.Any, error) {
+	name, data := "", []byte(nil)
+	for ad.Next() {
+		switch ad.Type() {
+		case unix.NFTA_EXPR_NAME:
+			name = ad.String()
+		case unix.NFTA_EXPR_DATA:
+			data = ad.Bytes()
+		}
+	}
+	e := map[string]expr.Any{
+		"bitwise": &expr.Bitwise{}, "cmp": &expr.Cmp{}, "ct": &expr.Ct{}, "fib": &expr.Fib{}, "immediate": &expr.Immediate{},
+		"masq": &expr.Masq{}, "meta": &expr.Meta{}, "nat": &expr.NAT{}, "payload": &expr.Payload{},
+	}[name]
+	if e == nil {
+		return nil, nil
+	}
+	const direction = 16 // where a ct expression has it, after the register & the key
+	if ct, ok := e.(*expr.Ct); ok && len(data) > direction+4 {
+		ct.Direction = uint32(data[direction+4]) << 24 // as ct makes it
+		data = data[:direction]
+	}
+	err := expr.Unmarshal(unix.NFPROTO_INET, data, e)
+	if imm, ok := e.(*expr.Immediate); ok && err == nil && imm.Register == unix.NFT_REG_VERDICT {
+		e = &expr.Verdict{}
+		err = expr.Unmarshal(unix.NFPROTO_INET, data, e)
+	}
+	return e, err
 }
 
 // rulesSame reports whether the kernel's rules are the ones that were asked
@@ -338,7 +428,7 @@ func exprText(exprs []expr.Any) string {
 		case *expr.Bitwise:
 			fmt.Fprintf(&b, "bit %d %x %x|", v.Len, bytesTrim(v.Mask), bytesTrim(v.Xor))
 		case *expr.Ct:
-			fmt.Fprintf(&b, "ct %d|", v.Key)
+			fmt.Fprintf(&b, "ct %d %d|", v.Key, v.Direction)
 		case *expr.Masq:
 			b.WriteString("masq|")
 		case *expr.Immediate:
@@ -346,7 +436,7 @@ func exprText(exprs []expr.Any) string {
 		case *expr.NAT:
 			fmt.Fprintf(&b, "nat %d %d|", v.Type, v.Family)
 		case *expr.Fib:
-			fmt.Fprintf(&b, "fib %t %t|", v.FlagDADDR, v.ResultADDRTYPE)
+			fmt.Fprintf(&b, "fib %t %t %t %t|", v.FlagDADDR, v.FlagIIF, v.ResultADDRTYPE, v.ResultOIF)
 		default:
 			fmt.Fprintf(&b, "%T|", e)
 		}
@@ -411,9 +501,6 @@ func keepFirewall(done <-chan struct{}, have firewall, logf func(string, ...any)
 			continue
 		}
 		if err := cutStale(got); err != nil {
-			logf("%v", err)
-		}
-		if err := cutBlocked(got); err != nil {
 			logf("%v", err)
 		}
 		ports, dns := !slices.Equal(got.forwards, have.forwards), !slices.Equal(got.dns, have.dns)

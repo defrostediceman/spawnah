@@ -64,11 +64,8 @@ func (g *guard) forwards() []Forward {
 	return slices.Compact(out)
 }
 
-const (
-	// ctStatusDNAT is IPS_DST_NAT: the connection's destination was changed.
-	ctStatusDNAT = 1 << 5
-	addrLocal    = unix.RTN_LOCAL
-)
+// ctStatusDNAT is IPS_DST_NAT: the connection's destination was changed.
+const ctStatusDNAT = 1 << 5
 
 func field(base expr.PayloadBase, offset uint32, op expr.CmpOp, value []byte) []expr.Any {
 	return []expr.Any{
@@ -85,17 +82,28 @@ func to(ip netip.Addr, port uint16, udp bool) []expr.Any {
 	if ip.IsValid() {
 		out = append(out, field(expr.PayloadBaseNetworkHeader, 16, expr.CmpOpEq, ip.AsSlice())...)
 	}
-	return rule(out, l4proto(udp), field(expr.PayloadBaseTransportHeader, 2, expr.CmpOpEq, portBytes(port)))
+	return rule(out, l4proto(ipProto(udp)), field(expr.PayloadBaseTransportHeader, 2, expr.CmpOpEq, portBytes(port)))
 }
 
-func l4proto(udp bool) []expr.Any {
-	proto := byte(unix.IPPROTO_TCP)
-	if udp {
-		proto = unix.IPPROTO_UDP
-	}
+func l4proto(proto byte) []expr.Any {
 	return []expr.Any{
 		&expr.Meta{Key: expr.MetaKeyL4PROTO, Register: 1},
 		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{proto}},
+	}
+}
+
+func ipProto(udp bool) byte {
+	if udp {
+		return unix.IPPROTO_UDP
+	}
+	return unix.IPPROTO_TCP
+}
+
+// sentTo matches packets by the kind of address they are for, as an RTN_ value.
+func sentTo(kind uint32) []expr.Any {
+	return []expr.Any{
+		&expr.Fib{Register: 1, FlagDADDR: true, ResultADDRTYPE: true},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: binaryutil.NativeEndian.PutUint32(kind)},
 	}
 }
 
@@ -105,10 +113,7 @@ func l4proto(udp bool) []expr.Any {
 // from the guests' own bridge are left to the host: the guest would answer
 // the other directly, from an address it did not ask.
 func (f Forward) dnat(bridge string) (prerouting, output []expr.Any) {
-	local := []expr.Any{
-		&expr.Fib{Register: 1, FlagDADDR: true, ResultADDRTYPE: true},
-		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: binaryutil.NativeEndian.PutUint32(addrLocal)},
-	}
+	local := sentTo(unix.RTN_LOCAL)
 	notLoopback := field(expr.PayloadBaseNetworkHeader, 16, expr.CmpOpNeq, []byte{127})
 	send := []expr.Any{
 		&expr.Immediate{Register: 1, Data: f.Guest.AsSlice()},

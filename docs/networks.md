@@ -16,7 +16,10 @@ systemd-networkd's, can run on the host's other links.
   the guests is the host's own firewall's to say.
 - On an `isolated` network guests reach each other and get addresses, and
   nothing else: not the outside, and not the host. The host can still open
-  connections to them, so SSH from the host works.
+  connections to them, so SSH from the host works. Two things of a guest's
+  still reach the host: an ICMP error about a connection of the host's, and
+  what it sends on a connection it opened while something had removed the
+  rules.
 - A `switch` is a bridge and nothing else: no subnet, no address of the
   host's, no DHCP and no guard. Guests use whatever addresses they are
   given, so two switches may carry the same subnet, and a guest may route or
@@ -106,7 +109,9 @@ block  = ["private", "host", "192.0.2.0/24"]
 - A blocked address is blocked by any way round: at a port of the host's that
   leads there, or on another network of spawnah's. An address of the host's
   that is in a blocked network is blocked too, as its LAN address and the
-  gateway are with `"private"`.
+  gateway are with `"private"`. If the gateway is blocked, the host's programs
+  do not get what guests send to everyone, by broadcast or multicast, either:
+  they would answer from the gateway.
 - Guests on the same network still reach each other, whatever is blocked:
   `isolate_guests` is for that.
 - DHCP goes on. The DNS servers it gives the guests stay in reach on port 53,
@@ -120,16 +125,9 @@ block  = ["private", "host", "192.0.2.0/24"]
   put back with the others. A network that cannot install them does not start.
 - Changing `block` restarts the network and the guests on it. No connection a
   guest had, such as a UDP one from a fixed port, is a way past the new rules:
-  what the guest sends on it is dropped. The host also forgets those that left
-  by another address, as all do that leave a `nat` network, so nothing more
-  comes back on them. On others, to the host or from a `routed` network, what
-  the other end goes on sending may still arrive until it gives up. The same
-  holds for what guests opened while something had removed the rules.
-- If the host cannot be made to forget them, the network goes on and says so in
-  its journal. Guests still send nothing on them, but what the other end
-  sends may arrive until they run out, a few minutes after the last packet for
-  UDP. A guest that asks a DNS server from the same port as before the change
-  may get no answer until then.
+  nothing passes on it any more, but for ICMP errors to the guest. The same
+  holds for what guests opened while something had removed the rules, and for
+  what they opened to a DNS server that is none any more.
 
 It has limits:
 
@@ -138,6 +136,34 @@ It has limits:
   a guest beside it that uses it as a router.
 - The DNS servers still answer, so a guest can look up names on the LAN, and
   pass data out in lookups.
+- A connection is the guest's if the guest sent first. For UDP the host knows
+  that until neither end has sent for a while: by default half a minute, or two
+  minutes if it went both ways. It forgets it sooner if something empties the
+  kernel's table of connections or, on a `nat` network, if the interface the
+  connection left the host by goes down. What the other end sends after that
+  opens a new one, on a `nat` network if it comes from the host or by a
+  published port, and the guest can reply. Before that it is part of the old
+  one, and is dropped if that is blocked.
+- A guest can send an ICMP error, with some data in it, to what opened a
+  connection to another guest of the network, if it knows the addresses and
+  ports of both.
+- If a guest is a router, the host can open connections to what is behind it,
+  but gets no ICMP errors about them, such as that a packet is too big.
+- Over UDP, a program of the host's that listens on every address answers from
+  the gateway, also if it was asked at an address that is not blocked. The
+  guest can then go on with it at the gateway, though that is blocked. `"host"`
+  stops this.
+- A `routed` network with no `block` does not have the host keep track of
+  connections. If nothing else there does either, such as a firewall, podman or
+  a `nat` network, the host does not know who opened those there were before a
+  `block`, or while something had removed the rules. What the other end sends on
+  one of them over UDP opens a new one, as above. Over TCP it is dropped, as
+  below.
+- What comes to a guest on a TCP or SCTP connection that the host does not know
+  is dropped, or a guest could end a blocked one for the host alone and have it
+  back as one of the other end's. So if something empties that table, those that
+  were opened to guests end. One that a guest opened goes on once the guest
+  sends on it, if what it goes to is not blocked.
 - It is IPv4 only. IPv6 is off on the bridges of these networks and what
   guests send of it is dropped, as above.
 - Root on the host can do anything, a change of these rules included.
@@ -184,8 +210,13 @@ is on every address the host has.
   that one that sends on from the same port reaches the guest too, the host
   forgets where such a sender's packets went when a port is published or given
   to another guest, when its rules are put back, and when the network starts.
-  By a port that is only taken away they still go to the guest, for as long as
-  the sender does not pause.
+  Some stay with what had the port before until they pause: one that it was the
+  first to send to, and one that it sends to just then. So does a guest of
+  another network of spawnah's that has a `block`, even if nothing had the port,
+  as this could be a way past that `block`.
+  By a port that is only taken away a sender still goes to the guest, for as
+  long as it does not pause, if the guest had answered it. If not, what it sends
+  is dropped until it pauses.
 - A port is the guest's for as long as the guest is in the spec. One that is
   stopped, or has not come up yet, still has it, and a connection fails.
   Rules that something else removes are put back, as the network's others
