@@ -4,6 +4,7 @@
 package config
 
 import (
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -237,62 +238,88 @@ func TestExpanded(t *testing.T) {
 	}
 }
 
-// toml.Decode takes a struct's keys in any case, so templates must too.
+// toml.Decode takes a key in any case, so a spec with templates may have any
+// too, as long as a VM and its template have the same.
 func TestTemplateKeysInAnyCase(t *testing.T) {
-	spec := `
+	c, err := Parse(`
 project = "lab"
 [VM_Template.t]
 Image = "quay.io/fedora/fedora-bootc:45"
 Memory = "4G"
 cpus = 4
+Inject = { Files = { "/etc/app" = "/srv/1", "/etc/Pool" = "/srv/1" } }
 [Vm.a]
 Template = "t"
-memory = "2G"
-`
-	for range 20 { // a map's order, which must not decide
-		c, err := Parse(spec, t.TempDir())
-		if err != nil {
-			t.Fatal(err)
-		}
-		v := c.VMs["a"]
-		if v.Memory != 2*GiB || v.CPUs != 4 || v.Image == "" || v.Template != "" {
-			t.Fatalf("a = memory %v, cpus %d, image %q, template %q: want the VM's memory and the template's other keys",
-				v.Memory, v.CPUs, v.Image, v.Template)
-		}
-	}
-	_, err := Parse(`
-project = "lab"
-[vm_template.t]
-image = "quay.io/fedora/fedora-bootc:45"
-memory = "4G"
 Memory = "2G"
-[vm.a]
-template = "t"
+Inject = { Files = { "/etc/App" = "/srv/2", "/etc/pool" = "/srv/2" } }
+[Env.dev.VM.b]
+TEMPLATE = "t"
 `, t.TempDir())
-	if err == nil || !strings.Contains(err.Error(), `vm_template.t.memory: "Memory" and "memory" are one key, written twice`) {
-		t.Errorf("one key twice in a table: err = %v", err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := c.VMs["a"]
+	if v.Memory != 2*GiB || v.CPUs != 4 || v.Image == "" || v.Template != "" {
+		t.Errorf("a = memory %v, cpus %d, image %q, template %q: want the VM's memory and the template's other keys",
+			v.Memory, v.CPUs, v.Image, v.Template)
+	}
+	// The files' names are the user's own, where case matters.
+	want := map[string]string{"/etc/app": "/srv/1", "/etc/App": "/srv/2", "/etc/Pool": "/srv/1", "/etc/pool": "/srv/2"}
+	if !reflect.DeepEqual(v.Inject.Files, want) {
+		t.Errorf("a's files = %v, want %v", v.Inject.Files, want)
+	}
+	if v := c.VMs["dev-b"]; v.Memory != 4*GiB || v.CPUs != 4 {
+		t.Errorf("dev-b = %+v: want the template's keys", v)
 	}
 }
 
-// toml.Decode matches a key to a field as strings.EqualFold does, which folds
-// more than strings.ToLower: the long s, "ſ", is an "s".
-func TestTemplateKeysFoldedAsDecodeDoes(t *testing.T) {
-	spec := `
-project = "lab"
-[vm_template.t]
-image = "quay.io/fedora/fedora-bootc:45"
-inject.hostname = "tmpl"
-[vm.a]
-template = "t"
-inject."hoſtname" = "own"
-`
-	for range 50 {
-		c, err := Parse(spec, t.TempDir())
-		if err != nil {
-			t.Fatal(err)
+func TestTemplateKeySpelledTwoWays(t *testing.T) {
+	const head = "project = \"lab\"\n[vm_template.t]\nimage = \"quay.io/fedora/fedora-bootc:45\"\n"
+	for spec, want := range map[string]string{
+		"memory = \"4G\"\n[vm.a]\ntemplate = \"t\"\nMemory = \"2G\"\n":                     `"vm.a.Memory" and "vm.a.memory" are one key`,
+		"[env.dev.vm.a]\ntemplate = \"t\"\nImage = \"x\"\n":                                `"env.dev.vm.a.Image" and "env.dev.vm.a.image" are one key`,
+		"Inject.hostname = \"x\"\n[vm.a]\ntemplate = \"t\"\ninject.hostname = \"y\"\n":     `"vm.a.Inject" and "vm.a.inject" are one key`,
+		"inject.hostname = \"x\"\n[vm.a]\ntemplate = \"t\"\ninject.\"hoſtname\" = \"y\"\n": `"vm.a.inject.hostname" and "vm.a.inject.hoſtname" are one key`,
+		"Labels = { a = \"1\" }\n[vm.a]\ntemplate = \"t\"\nlabels = { b = \"2\" }\n":       `"vm.a.Labels" and "vm.a.labels" are one key`,
+		"[vm.labels]\ntemplate = \"t\"\nImage = \"x\"\n":                                   `"vm.labels.Image" and "vm.labels.image" are one key`,
+		"memory = \"4G\"\nMemory = \"2G\"\n[vm.a]\ntemplate = \"t\"\n":                     `"vm_template.t.Memory" and "vm_template.t.memory" are one key`,
+		"[vm.a]\ntemplate = \"t\"\n[VM.b]\ntemplate = \"t\"\n":                             `"VM" and "vm" are one key`,
+		"[vm.a]\ntemplate = \"t\"\ncards = [{ ip = \"x\", IP = \"y\" }]\n":                 `"vm.a.cards.IP" and "vm.a.cards.ip" are one key`,
+		"[vm.a]\ntemplate = \"t\"\n[[vm.a.cards]]\nip = \"x\"\nIP = \"y\"\n":               `"vm.a.cards.IP" and "vm.a.cards.ip" are one key`,
+	} {
+		if _, err := Parse(head+spec, t.TempDir()); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s\nerr = %v, want one containing %s", spec, err, want)
 		}
-		if h := c.VMs["a"].Inject.Hostname; h != "own" {
-			t.Fatalf("hostname = %q: want the VM's own", h)
+	}
+}
+
+// Every table with names of the user's own is in freeNames, and no other.
+func TestFreeNames(t *testing.T) {
+	have := map[string]bool{}
+	var walk func(reflect.Type)
+	walk = func(typ reflect.Type) {
+		for _, f := range reflect.VisibleFields(typ) {
+			name := f.Tag.Get("toml")
+			ft := f.Type
+			if name == "" || name == "-" {
+				continue
+			}
+			if ft.Kind() == reflect.Map {
+				have[name] = true
+				ft = ft.Elem()
+			} else if slices.Contains(freeNames, name) && ft.Kind() == reflect.Struct {
+				t.Errorf("%s in %s has keys of spawnah's", name, typ)
+			}
+			for ft.Kind() == reflect.Slice || ft.Kind() == reflect.Pointer {
+				ft = ft.Elem()
+			}
+			if ft.Kind() == reflect.Struct {
+				walk(ft)
+			}
 		}
+	}
+	walk(reflect.TypeFor[Config]())
+	if got, want := slices.Sorted(maps.Keys(have)), slices.Sorted(slices.Values(freeNames)); !slices.Equal(got, want) {
+		t.Errorf("the maps in Config are %q, and freeNames has %q", got, want)
 	}
 }

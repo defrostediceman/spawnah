@@ -288,6 +288,8 @@ labels   = { pool = "small" }   # beside the template's labels
   `inject.secrets`, is merged key by key, at any depth; any other value
   the VM gives, a list included, is in place of the template's. A key of
   the template's cannot be taken away, only given another value.
+- Keys are read in any case, but a VM and its template must spell one alike:
+  `memory` in one and `Memory` in the other is refused.
 - `{name}` in the template's strings, in lists and tables too, is the VM's
   name: for a VM of an environment, the name it has in the project,
   `staging-runner1`. It is not filled in anywhere else, and not in keys.
