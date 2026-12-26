@@ -19,7 +19,9 @@ func containerService(r resource.Resource, o Options) string {
 	ct, run := r.Container, r.Container.Run
 	args := []string{"/usr/bin/systemd-nspawn", "--quiet", "--keep-unit", "--machine=" + ct.Machine,
 		"--directory=" + run.Root, "--volatile=overlay", "--private-users=pick", "--private-users-ownership=map",
-		"--as-pid2", "--kill-signal=SIGRTMIN+3"}
+		"--as-pid2", "--kill-signal=SIGRTMIN+3",
+		// Any kind of socket, said outright: systemd is to allow fewer by default.
+		"--restrict-address-families="}
 	// The host's stub resolver is unreachable from a container's own networks,
 	// so it gets the upstream servers. Only a container that has a namespace
 	// of its own has one taken away at the stop.
@@ -145,6 +147,8 @@ func containerService(r resource.Resource, o Options) string {
 	if ct.CPUQuota > 0 {
 		limits += fmt.Sprintf("CPUQuota=%d%%\n", ct.CPUQuota)
 	}
+	// A killed nspawn leaves mounts behind that its next start would refuse.
+	cleanup := quoteArgs("/usr/bin/systemd-nspawn", "--quiet", "--cleanup", "--machine="+ct.Machine, "--directory="+run.Root)
 	return fmt.Sprintf(`[Unit]
 Description=container %s/%s
 %s
@@ -155,6 +159,7 @@ KillMode=mixed
 TimeoutStopSec=60
 %s%s%s%sExecStart=%s
 ExecStartPost=-%s
+ExecStopPost=-%s
 %sRestart=%s
 
 [Install]
@@ -162,5 +167,5 @@ WantedBy=multi-user.target
 
 %s`, r.Project, r.Name, deps, load, limits, mounts, netPre,
 		strings.ReplaceAll(quoteArgs(args...), credsDir, "%d"),
-		quoteArgs(o.Bin, "internal", "ct-ready", "--project", r.Project, "--name", r.Name)+" --main-pid ${MAINPID}", netPost, restart, metadata(r))
+		quoteArgs(o.Bin, "internal", "ct-ready", "--project", r.Project, "--name", r.Name)+" --main-pid ${MAINPID}", cleanup, netPost, restart, metadata(r))
 }

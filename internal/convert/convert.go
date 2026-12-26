@@ -167,7 +167,7 @@ func Convert(data []byte, opts Options) (Result, error) {
 	c.unused()
 	if c.generated && c.literals {
 		c.warn("input", "written by podman kube generate, which writes the value of each secret a container had as a plain env value: "+
-			"any env value in the spec may be a secret, in plain text. Move each one to a file that env_files names, or to a credential, or keep the spec where only root reads it")
+			"any env value in the spec may be a secret, in plain text. Move each one to a file that env_files names, or to a credential if the container runs as root, or keep the spec where only root reads it")
 	}
 
 	var b bytes.Buffer
@@ -1148,7 +1148,7 @@ func (c *converter) binds(p pod, who string, kc kubeContainer, vols map[string]v
 			continue
 		case v.Secret != nil:
 			c.used["Secret/"+v.Secret.SecretName] = true
-			c.warn(who, "%s: Secret %s's files: not converted, as a secret is never written into the spec: give the container a credential for each, from a file on the host", at, v.Secret.SecretName)
+			c.warn(who, "%s: Secret %s's files: not converted, as a secret is never written into the spec: put each in a file on the host, and name it in the container's credentials if it runs as root, or else in its env_files", at, v.Secret.SecretName)
 			continue
 		default:
 			c.warn(who, "%s: a volume of a kind spawnah has no equivalent of; not converted", at)

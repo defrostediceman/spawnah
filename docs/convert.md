@@ -71,7 +71,8 @@ variable, is in the spec too, in plain text. For its output a warning says so on
 names each variable whose name looks like a secret's: with `PASS`, `SECRET`,
 `TOKEN`, `_KEY`, `AUTH`, `CREDENTIAL`, `DSN` or `CONN` in it. Move them to files that
 [`env_files`](containers.md#variables-from-files) names, or to
-[credentials](credentials.md), or keep the spec where only root can read it.
+[credentials](credentials.md), which only a container that runs as root can
+read, or keep the spec where only root can read it.
 
 ## For export
 
@@ -128,7 +129,7 @@ A shared `emptyDir` keeps what is in it when the containers stop, which an
 with `medium: Memory`: mount a tmpfs there on the host to keep it in memory. A `subPath` is joined to the bind's host path, which
 must then be there. A ConfigMap's or a Secret's files are not converted: put
 them in files on the host and bind them, or give a secret to the container
-as a credential.
+as a credential, or with `env_files` if it does not run as root.
 
 ## What is not converted
 
@@ -137,7 +138,7 @@ Each of these is warned of, by the container and the field:
 - Secrets, in `env`, `envFrom` or a volume. Put each value in a file on the
   host, and name it in the container's
   [`env_files`](containers.md#variables-from-files), or for a volume's in its
-  [`credentials`](credentials.md).
+  [`credentials`](credentials.md) if it runs as root.
 - Init containers, probes and lifecycle hooks.
 - `privileged`, `capabilities.drop`, `hostPID`, `hostIPC` and the rest of
   `securityContext` but the user and the capabilities added.

@@ -6,6 +6,7 @@ package apply
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -2262,6 +2263,117 @@ func TestContainer(t *testing.T) {
 	}
 	f.getent = true
 	f.converge(ct + "user = \"mqtt\"\n")
+}
+
+// Credentials only root in the container can read are refused for a program
+// that runs as another user, but not for one that is root by another name, nor
+// for a container that was there and runs so already.
+func TestContainerCredentialsNeedRoot(t *testing.T) {
+	f := newFixture(t)
+	f.getent = true
+	tree := f.a.Tree
+	imageUser, passwd := "", "root:x:0:0::/:/bin/sh\nadmin:x:0:0::/:/bin/sh\napp:x:1000:1000::/:/bin/sh\n"
+	f.a.Tree = func(ctx context.Context, name string, mustPull bool) (image.Tree, string, error) {
+		t, root, err := tree(ctx, name, mustPull)
+		t.Config.User = imageUser
+		if err == nil {
+			err = os.MkdirAll(filepath.Join(root, "etc"), 0o755)
+		}
+		if err == nil {
+			err = os.WriteFile(filepath.Join(root, "etc/passwd"), []byte(passwd), 0o644)
+		}
+		return t, root, err
+	}
+	key := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(key, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ct := "project = \"lab\"\n[container.app]\nimage = \"example.com/app:1\"\n"
+	creds := "credentials = { key = \"" + key + "\" }\n"
+	path := filepath.Join(f.unitDir, "spawnah-lab-ct-app.service")
+	for _, tc := range []struct{ image, user, want string }{
+		{"", "", ""},
+		{"0", "", ""},
+		{"root:root", "", ""},
+		{"admin", "", ""},
+		{"", "00", ""},
+		{"app", "root", ""},
+		// Not known here: it is nspawn that looks it up.
+		{"", "other", ""},
+		{"app", "", "credentials: the image's user app cannot read them"},
+		{"1000:1000", "", "credentials: the image's user 1000 cannot read them"},
+		{"", "app", "credentials: user app cannot read them"},
+		{"", "4711", "credentials: user 4711 cannot read them"},
+	} {
+		imageUser = tc.image
+		extra := creds
+		if tc.user != "" {
+			extra += "user = \"" + tc.user + "\"\n"
+		}
+		c, err := config.Parse(ct+extra, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		f.sd.calls = nil
+		err = f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), nil))
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want) ||
+			!strings.Contains(hint.Of(err), "env_files") || len(f.sd.calls) != 0) {
+			t.Errorf("image's user %q, user %q: %v (%q), systemd calls %q; want %q", tc.image, tc.user, err, hint.Of(err), f.sd.calls, tc.want)
+		}
+	}
+
+	// One without credentials is as it was.
+	imageUser = "app"
+	f.converge(ct)
+	// Given them, it is refused, and what runs is left alone.
+	c, err := config.Parse(ct+creds, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	was := read(t, path)
+	f.sd.calls = nil
+	if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing())); err == nil || len(f.sd.calls) != 0 || read(t, path) != was {
+		t.Errorf("given credentials: %v, systemd calls %q", err, f.sd.calls)
+	}
+	// One an older spawnah made with them goes on, though its image moves or
+	// its spec changes, and is told.
+	spaced := filepath.Join(t.TempDir(), "my key")
+	if err := os.WriteFile(spaced, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for file, arg := range map[string]string{
+		key:    " --load-credential=key:" + key,
+		spaced: ` "--load-credential=key:` + spaced + `"`,
+	} {
+		if err := os.WriteFile(path, []byte(strings.Replace(was, " --chdir=/srv ", " --chdir=/srv"+arg+" ", 1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var said []string
+		f.a.Logf = func(format string, args ...any) { said = append(said, fmt.Sprintf(format, args...)) }
+		f.converge(ct + "credentials = { key = \"" + file + "\" }\nmemory = \"64M\"\n")
+		if !strings.Contains(read(t, path), arg+" ") {
+			t.Errorf("no%s in the unit:\n%s", arg, read(t, path))
+		}
+		if !slices.ContainsFunc(said, func(s string) bool {
+			return strings.Contains(s, "container.app: credentials: the image's user app cannot read them")
+		}) {
+			t.Errorf("%s: not told: %q", file, said)
+		}
+	}
+	// But not one whose new image is what no longer runs as root.
+	imageUser = ""
+	f.converge(ct + creds)
+	imageUser = "app"
+	c, err = config.Parse(ct+creds+"memory = \"64M\"\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing())); err == nil {
+		t.Error("an image that no longer runs as root is taken")
+	}
 }
 
 // A container that fails does not stop the VMs after it.

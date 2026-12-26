@@ -29,7 +29,7 @@ memory   = "256M"
 | `container.NAME.workdir` | the image's, or `/` | Where it starts, inside the container |
 | `container.NAME.user` | the image's, or root | Who it runs as, inside the container. nspawn looks any user but root up with the image's own `getent`, which many small images lack: `up` refuses one with none, and `user = "root"` overrides an image's user |
 | `container.NAME.binds` | none | Any number of `HOST:CONTAINER` or `HOST:CONTAINER:ro`, each a file or a directory. A relative `HOST` is from the spec's directory. `CONTAINER` need not be in the image |
-| `container.NAME.credentials` | none | Credential name to host file, read at each start, for the program to read from `$CREDENTIALS_DIRECTORY`. A file ending in `.cred` is decrypted with `systemd-creds` first |
+| `container.NAME.credentials` | none | Credential name to host file, read at each start, for the program to read from `$CREDENTIALS_DIRECTORY`. A file ending in `.cred` is decrypted with `systemd-creds` first. Only root in the container can read them: `up` refuses them for a program that runs as another user, the image's own user included. Give that one [`env_files`](#variables-from-files) |
 | `container.NAME.capabilities` | none | Added to nspawn's own set, by the names of capabilities(7), such as `CAP_NET_RAW` |
 | `container.NAME.memory` | no limit | At least 16M |
 | `container.NAME.cpus` | no limit | CPU time, such as `0.5` |
@@ -178,7 +178,7 @@ API_KEY           = "/etc/spawnah/api-key.cred"
   spawnah's. It is in the environment of the program, which root on the host
   can read, and in the container root and the program's own user; `spawnah
   exec` gives it to its commands, as it does the rest. For a program that
-  can read a file, `credentials` shows it to less.
+  runs as root and can read a file, `credentials` shows it to less.
 - It is over the image's own value for that variable. A name in `env` or
   `credentials` too is refused, and so is one that `systemd-nspawn` reads
   itself, such as `PATH` or one starting with `LD_` or `SYSTEMD_`: set those

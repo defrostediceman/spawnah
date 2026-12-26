@@ -347,7 +347,7 @@ func TestVolumes(t *testing.T) {
 		"It was in memory, and is on the host's disk now",
 		"container web: volume tmp at /tmp/x: an emptyDir: not converted",
 		"container web: volume conf at /etc/conf: ConfigMap app-conf's files: not converted",
-		"container web: volume key at /etc/key: Secret app-key's files: not converted",
+		"container web: volume key at /etc/key: Secret app-key's files: not converted, as a secret is never written into the spec: put each in a file on the host, and name it in the container's credentials if it runs as root, or else in its env_files",
 		"container web: volume gpu at /dev/dri: a device: not converted",
 		"container web: volume made at /made: /srv/made is not made by spawnah",
 		"container web: volume logs at /logs: subPath web: is the bind of /var/log/app/web",

@@ -148,7 +148,8 @@ key is all that protects it: hence the `umask`.
   `.cred` is decrypted and passed to the guest as that credential.
 - **For a container**: one under `credentials`, likewise, or under
   [`env_files`](containers.md#variables-from-files) for a program that takes
-  it only from its environment.
+  it only from its environment, or that does not run as root in the
+  container.
 - **For pulling images**: an `auth_file` whose name ends `.cred` is decrypted
   into a file in memory for the length of the command, for root only, and
   removed when the command ends. `--name` does not matter for it. `plan` as
