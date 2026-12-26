@@ -26,7 +26,7 @@ func TestCheckFindsEveryProblem(t *testing.T) {
 	in := func(name string) string { return filepath.Join(dir, name) }
 	ran := in("ran")
 	for name, content := range map[string]string{
-		"key": "x", "motd": "x", "sealed.cred": "x", "secret.cred": "x",
+		"key": "x", "motd": "x", "nul": "x\x00", "sealed.cred": "x", "secret.cred": "x",
 		"mint": "#!/bin/sh\ntouch " + ran + "\n", "mint2": "#!/bin/sh\ntouch " + ran + "\n",
 	} {
 		if err := os.WriteFile(in(name), []byte(content), 0o700); err != nil {
@@ -50,6 +50,7 @@ bridge = "br0"
 image = "quay.io/example/app:1"
 binds = ["`+in("srv")+`:/srv"]
 credentials = { key = "`+in("key")+`" }
+env_files = { NONE = "`+in("none")+`", NUL = "`+in("nul")+`", PW = "`+in("sealed.cred")+`" }
 `, dir)
 	if err != nil {
 		t.Fatal(err)
@@ -61,7 +62,7 @@ credentials = { key = "`+in("key")+`" }
 		return nil
 	}
 	f.a.Decrypts = func(_ context.Context, name, _ string) error {
-		if name == "pat" {
+		if name == "pat" || name == "PW" {
 			return errors.New("embedded name does not match")
 		}
 		return nil
@@ -81,6 +82,9 @@ credentials = { key = "`+in("key")+`" }
 	want := []string{
 		"container.app: binds: " + in("srv") + " is not there",
 		`container.app: credential "key": ` + in("key") + " is not a file that is there",
+		"container.app: env_files.NONE: " + in("none") + " is not a file that is there",
+		"container.app: env_files.NUL: " + in("nul") + ": the file has a NUL byte, which an environment variable cannot hold",
+		"container.app: " + in("sealed.cred") + ` does not decrypt as "PW": embedded name does not match`,
 		`vm.one: credential "key": ` + in("key") + " is not a file that is there",
 		"vm.one: " + in("secret.cred") + ` does not decrypt as "pat": embedded name does not match`,
 		"vm.one: inject.files: /etc/a: open " + in("motd") + ": no such file or directory",
@@ -100,7 +104,7 @@ credentials = { key = "`+in("key")+`" }
 	err = f.a.Apply(context.Background(), actions)
 	var refused *Refused
 	if !errors.As(err, &refused) || len(refused.Problems) != len(want) || hint.Of(err) != "" ||
-		!strings.Contains(err.Error(), "11 problems, and nothing was changed: ") {
+		!strings.Contains(err.Error(), "14 problems, and nothing was changed: ") {
 		t.Errorf("err = %v", err)
 	}
 	if units, _ := os.ReadDir(f.unitDir); len(f.sd.calls) != 0 || len(units) != 0 || f.builds+f.unpacks != 0 {
@@ -139,6 +143,9 @@ data = "64M"
 credentials = { key = "`+hidden+`/key", sealed = "`+dir+`/sealed.cred" }
 files = { "/etc/motd" = "`+dir+`/motd" }
 credential_commands = { token = ["`+hidden+`/mint"] }
+[container.app]
+image = "quay.io/example/app:1"
+env_files = { KEY = "`+hidden+`/key", MOTD = "`+dir+`/motd", PW = "`+dir+`/sealed.cred" }
 `, dir)
 	if err != nil {
 		t.Fatal(err)
@@ -153,15 +160,17 @@ credential_commands = { token = ["`+hidden+`/mint"] }
 	if len(problems) != 1 || problems[0].Error() != "vm.one: the host has no interface br9" {
 		t.Errorf("problems = %v", problems)
 	}
-	var what []string
+	what := map[string][]string{}
 	for _, s := range skipped {
-		if s.ID != "vm.one" {
-			t.Errorf("skipped %+v", s)
-		}
-		what = append(what, s.What)
+		what[s.ID] = append(what[s.ID], s.What)
 	}
-	if got, want := strings.Join(what, ", "), `credential "key", that `+dir+`/sealed.cred decrypts as "sealed", `+
-		`inject.files /etc/motd, the program of credential "token", the data disk`; got != want {
-		t.Errorf("skipped %s\nwant %s", got, want)
+	for id, want := range map[string]string{
+		"vm.one": `credential "key", that ` + dir + `/sealed.cred decrypts as "sealed", ` +
+			`inject.files /etc/motd, the program of credential "token", the data disk`,
+		"container.app": `env_files.KEY, env_files.MOTD, that ` + dir + `/sealed.cred decrypts as "PW"`,
+	} {
+		if got := strings.Join(what[id], ", "); got != want || len(what) != 2 {
+			t.Errorf("%s: skipped %s\nwant %s", id, got, want)
+		}
 	}
 }

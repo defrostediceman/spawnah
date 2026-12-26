@@ -446,3 +446,17 @@ command = ["sh", "-c", "echo \"it's\""]
 		t.Errorf("files %v, err %v", files, err)
 	}
 }
+
+// A .nspawn file could hold only the values of a container's env_files, so
+// such a container is refused, and the others are exported without it.
+func TestEnvFilesRefused(t *testing.T) {
+	spec := "[container.db]\nimage = \"x\"\nenv_files = { PW = \"/etc/pw\" }\n[container.web]\nimage = \"x\"\n"
+	c, _ := load(t, spec)
+	files, _, err := Render(resource.FromConfig(c), func(resource.Resource) bool { return true }, Options{})
+	if err == nil || files != nil || !strings.HasPrefix(err.Error(), "container.db: env_files: ") {
+		t.Errorf("files %v, err %v", files, err)
+	}
+	if files, _ := render(t, spec, "web"); len(files) == 0 {
+		t.Error("the other container is not exported by itself")
+	}
+}

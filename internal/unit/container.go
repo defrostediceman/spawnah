@@ -73,6 +73,9 @@ func containerService(r resource.Resource, o Options) string {
 	for _, name := range sortedNames(run.Env) {
 		args = append(args, "--setenv="+name+"="+run.Env[name])
 	}
+	for _, name := range sortedNames(ct.EnvFiles) {
+		args = append(args, "--setenv="+name)
+	}
 	for _, b := range ct.Binds {
 		if pair, ok := strings.CutSuffix(b, ":ro"); ok {
 			args = append(args, "--bind-ro="+pair)
@@ -95,6 +98,21 @@ func containerService(r resource.Resource, o Options) string {
 		args = append(args, "--load-credential="+name+":"+from)
 	}
 	args = append(append(args, "--"), run.Argv...)
+	// ct-run becomes nspawn, with the values in its environment: a command
+	// line, or a unit, would show them to every user of the host.
+	if len(ct.EnvFiles) > 0 {
+		wrap := []string{o.Bin, "internal", "ct-run"}
+		for _, name := range sortedNames(ct.EnvFiles) {
+			from := ct.EnvFiles[name]
+			setting := "LoadCredential="
+			if resource.Encrypted(from) {
+				setting = "LoadCredentialEncrypted="
+			}
+			load += setting + name + ":" + from + "\n"
+			wrap = append(wrap, "--env", name)
+		}
+		args = append(append(wrap, "--"), args...)
+	}
 
 	deps := "After=network-online.target\nWants=network-online.target\n"
 	for _, n := range ct.NICs {
@@ -109,8 +127,10 @@ func containerService(r resource.Resource, o Options) string {
 		from, _, _ := strings.Cut(b, ":")
 		reads = append(reads, from)
 	}
-	for _, from := range ct.Credentials {
-		reads = append(reads, from)
+	for _, files := range []map[string]string{ct.Credentials, ct.EnvFiles} {
+		for _, from := range files {
+			reads = append(reads, from)
+		}
 	}
 	wants, mounts := mountsFor(o, resource.UnitName(r.Project, r.Kind, r.Name), reads...)
 	deps += wants

@@ -84,6 +84,7 @@ From the same operators, once their runners were on spawnah.
 | A VM that boots a UKI, with no disk | Built. `vm.NAME.uki` names a `.efi` that vmspawn boots directly; a root in its initrd runs from memory. `vm.NAME.console = "serial"` for one that writes to `ttyS0` |
 | A VM from a disk built elsewhere | Built. `vm.NAME.disk_from` copies a raw or qcow2 file to be the VM's disk, for VMs moved from libvirt |
 | Containers under `systemd-nspawn` | Built. `container.NAME` runs an OCI image as podman would, pulled and unpacked by `up`, with its program, environment, directory and user unless the spec says otherwise. Writes go to a throwaway layer, except in binds, which are mapped and not chowned. `spawnah exec` runs a shell or command in one |
+| A container's environment variables from files | Built. `container.NAME.env_files`, encrypted files too. Many images take a password only as a variable, and `env` puts it in a unit every user of the host can read |
 | Containers on the spec's networks | Built. A network namespace per container, made before it starts: a veth on each network's bridge, addressed from the network's DHCP server and held by its firewall as a VM's card is |
 | Containers on the host's networks | Built. One of a veth on the host's bridge, a macvlan, an ipvlan, or a NIC of the host's moved in, with a fixed address |
 | A VM that is only started by hand | Built. `vm.NAME.autostart = false` |

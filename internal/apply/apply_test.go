@@ -2160,3 +2160,56 @@ func TestFailedUpdateIsPlannedAgain(t *testing.T) {
 		}
 	}
 }
+
+// What is wrong with a container's env_files is said before anything is
+// done, without what is in them; an encrypted one is looked at by
+// systemd-creds under the variable's name.
+func TestContainerEnvFiles(t *testing.T) {
+	f := newFixture(t)
+	dir := t.TempDir()
+	file := func(name, content string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	var decrypted []string
+	f.a.Decrypts = func(_ context.Context, name, path string) error {
+		decrypted = append(decrypted, name+" "+path)
+		return nil
+	}
+	ct := func(path string) string {
+		return "project = \"lab\"\n[container.db]\nimage = \"example.com/db:1\"\nenv_files = { PW = \"" + path + "\" }\n"
+	}
+	for path, want := range map[string]string{
+		filepath.Join(dir, "none"):   "env_files.PW: " + dir + "/none is not a file that is there",
+		dir:                          "is not a file that is there",
+		file("nul", "hunter\x002\n"): "has a NUL byte",
+	} {
+		c, err := config.Parse(ct(path), dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
+		if err == nil || !strings.Contains(err.Error(), want) || hint.Of(err) == "" || strings.Contains(err.Error(), "hunter") {
+			t.Errorf("%s: err = %v; want %q", path, err, want)
+		}
+	}
+	if len(f.sd.calls) != 0 {
+		t.Errorf("systemd was called: %v", f.sd.calls)
+	}
+	f.converge(ct(file("pw", "hunter2\n")))
+	unit, err := os.ReadFile(filepath.Join(f.unitDir, "spawnah-lab-ct-db.service"))
+	if err != nil || strings.Contains(string(unit), "hunter") {
+		t.Errorf("err %v, unit:\n%s", err, unit)
+	}
+	if len(decrypted) != 0 {
+		t.Errorf("a plain file was decrypted: %v", decrypted)
+	}
+	cred := file("pw.cred", "\x00")
+	f.converge(ct(cred))
+	if len(decrypted) != 1 || decrypted[0] != "PW "+cred {
+		t.Errorf("decrypted = %v", decrypted)
+	}
+}

@@ -506,6 +506,13 @@ func (x *exporter) container(r resource.Resource) {
 	ct := r.Container
 	root := filepath.Join(MachinesDir, ct.Machine)
 
+	if len(ct.EnvFiles) > 0 {
+		// A .nspawn file gives a variable by value only, and its environment
+		// is in place of the command line's.
+		x.fail(hint.New(r.ID()+": env_files: spawnah reads them into the environment at each start, and a .nspawn file could only hold the values themselves",
+			"give the container credentials, which are exported, or name the other guests to export"))
+	}
+
 	var exec strings.Builder
 	exec.WriteString("[Exec]\nBoot=no\n# nspawn's small init is PID 1 and the program PID 2, so a stop reaches it.\nProcessTwo=yes\nKillSignal=SIGRTMIN+3\nPrivateUsers=pick\n")
 	switch {

@@ -83,3 +83,36 @@ func TestEmptyCommandIsAChange(t *testing.T) {
 		t.Error("an empty command hashes as none")
 	}
 }
+
+// A variable's value is its file's content less one newline, and what is
+// wrong with it is said without it.
+func TestEnvValue(t *testing.T) {
+	for in, want := range map[string]string{
+		"pw\n": "pw", "pw": "pw", "": "", "\n": "", "a\nb\n\n": "a\nb\n", " \"a'$x\\n%d\r\n": " \"a'$x\\n%d\r",
+	} {
+		if got, err := EnvValue("PW", []byte(in)); err != nil || got != want {
+			t.Errorf("%q: %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for in, want := range map[string]string{
+		"hunter\x002":                         "NUL byte",
+		"hunter\xff":                          "not UTF-8",
+		"hunter" + strings.Repeat("2", 1<<17): "larger than",
+	} {
+		if _, err := EnvValue("PW", []byte(in)); err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "hunter") {
+			t.Errorf("err = %v; want %q, and not the value", err, want)
+		}
+	}
+}
+
+// The image's own value for a variable read from a file is not passed too.
+func TestEnvFilesOverImage(t *testing.T) {
+	ct := Container{EnvFiles: map[string]string{"PW": "/etc/pw"}, Command: []string{"/bin/x"}}
+	run, err := ct.Resolve("/r", ImageConfig{Env: []string{"PW=changeme", "A=1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := run.Env["PW"]; ok || run.Env["A"] != "1" {
+		t.Errorf("env = %v", run.Env)
+	}
+}

@@ -56,6 +56,7 @@ func cmdInternal(e env, args []string) int {
 		"ct-net-down":    internalCtNetDown,
 		"ct-net-up":      internalCtNetUp,
 		"ct-ready":       internalCtReady,
+		"ct-run":         internalCtRun,
 		"install-update": internalInstallUpdate,
 		"mounts-ready":   internalMountsReady,
 		"netd":           internalNetd,
@@ -310,6 +311,51 @@ func initReady(proc string, pid int) (ready, gone bool) {
 		}
 	}
 	return false, false
+}
+
+// execve is syscall.Exec; tests stand in for it.
+var execve = syscall.Exec
+
+// internalCtRun becomes the command it is given, systemd-nspawn, with each
+// variable named read from the unit's credentials into its environment. It is
+// not its parent: the unit's main process, which says when it is ready and is
+// signalled at a stop, is nspawn as in any other container's.
+func internalCtRun(_ env, fs *flag.FlagSet, args []string) error {
+	var names []string
+	fs.Func("env", "a variable to set from the credential of its name; repeated", func(name string) error {
+		if !config.ValidEnv(name, "") {
+			return errors.New("not a variable's name")
+		}
+		names = append(names, name)
+		return nil
+	})
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	dir := os.Getenv("CREDENTIALS_DIRECTORY")
+	if fs.NArg() == 0 || dir == "" {
+		return errors.New("a command and $CREDENTIALS_DIRECTORY are required")
+	}
+	for _, name := range names {
+		content, err := os.ReadFile(filepath.Join(dir, name)) //nolint:gosec // systemd's directory, and a variable's name
+		if err != nil {
+			return fmt.Errorf("env_files.%s: %w", name, err)
+		}
+		value, err := resource.EnvValue(name, content)
+		if err != nil {
+			return fmt.Errorf("env_files.%s: %w", name, err)
+		}
+		if err := os.Setenv(name, value); err != nil {
+			return fmt.Errorf("env_files.%s: %w", name, err)
+		}
+	}
+	// Go catches SIGPIPE, which systemd starts a service ignoring: ignored
+	// again, so that nspawn starts as it does without this.
+	signal.Ignore(syscall.SIGPIPE)
+	if err := execve(fs.Arg(0), fs.Args(), os.Environ()); err != nil { //nolint:gosec // the unit's own command
+		return fmt.Errorf("%s: %w", fs.Arg(0), err)
+	}
+	return nil
 }
 
 func internalCtNetDown(_ env, fs *flag.FlagSet, args []string) error {

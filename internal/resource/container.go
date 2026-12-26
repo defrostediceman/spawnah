@@ -4,11 +4,13 @@
 package resource
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"math"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/hint"
@@ -25,6 +27,7 @@ type Container struct {
 	Entrypoint   []string          `json:"entrypoint"`
 	Command      []string          `json:"command"`
 	Env          map[string]string `json:"env,omitempty"`
+	EnvFiles     map[string]string `json:"env_files,omitempty"`
 	Workdir      string            `json:"workdir,omitempty"`
 	User         string            `json:"user,omitempty"`
 	Binds        []string          `json:"binds,omitempty"`
@@ -84,6 +87,10 @@ func (ct *Container) Resolve(root string, ic ImageConfig) (*Run, error) {
 		}
 	}
 	maps.Copy(run.Env, ct.Env)
+	// Given apart, each by its name alone: see EnvValue.
+	for name := range ct.EnvFiles {
+		delete(run.Env, name)
+	}
 	entry, cmd := ic.Entrypoint, ic.Cmd
 	if ct.Entrypoint != nil {
 		entry, cmd = ct.Entrypoint, nil
@@ -124,6 +131,25 @@ func (ct *Container) Resolve(root string, ic ImageConfig) (*Run, error) {
 	return run, nil
 }
 
+// maxEnv is the most the kernel takes for one "NAME=VALUE" of a program's
+// environment, the NUL that ends it included.
+const maxEnv = 128 << 10
+
+// EnvValue is the value a container's variable is given from the content of
+// its file, less one newline at the end. Its errors never quote the value.
+func EnvValue(name string, content []byte) (string, error) {
+	value := strings.TrimSuffix(string(content), "\n")
+	switch {
+	case strings.Contains(value, "\x00"):
+		return "", errors.New("the file has a NUL byte, which an environment variable cannot hold")
+	case !utf8.ValidString(value):
+		return "", errors.New("the file is not UTF-8 text")
+	case len(name)+len("=")+len(value)+1 > maxEnv:
+		return "", fmt.Errorf("the file is larger than an environment variable can be (%d bytes)", maxEnv)
+	}
+	return value, nil
+}
+
 // HostLink is a container's interface on a network of the host's: a veth on
 // the host's bridge, a macvlan or an ipvlan on the host's NIC, or the NIC.
 type HostLink struct {
@@ -152,6 +178,7 @@ func containerResource(c *config.Config, name string, ct config.Container) Resou
 		Entrypoint:   ct.Entrypoint,
 		Command:      ct.Command,
 		Env:          ct.Env,
+		EnvFiles:     ct.EnvFiles,
 		Workdir:      ct.Workdir,
 		User:         ct.User,
 		Binds:        ct.Binds,

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -198,6 +199,54 @@ func TestVMRunKeepsCardsOnBridges(t *testing.T) {
 		case <-ended:
 		case <-time.After(5 * time.Second):
 			t.Errorf("%s: still looked after once vm-run has ended", name)
+		}
+	}
+}
+
+// ct-run becomes the command it is given, with the variables in its
+// environment and on no command line.
+func TestCtRun(t *testing.T) {
+	was := execve
+	t.Cleanup(func() { execve = was })
+	var path string
+	var argv, environ []string
+	execve = func(p string, a, e []string) error {
+		path, argv, environ = p, a, e
+		return errors.New("not in a test")
+	}
+	dir := t.TempDir()
+	t.Setenv("CREDENTIALS_DIRECTORY", dir)
+	t.Setenv("CT_RUN_PW", "")
+	for name, content := range map[string]string{"CT_RUN_PW": "hunter2 \"$x\"\n", "CT_RUN_NUL": "hunter\x002"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctRun := func(args ...string) string {
+		var out bytes.Buffer
+		if code := cmdInternal(env{root: true, stdout: &out, stderr: &out}, append([]string{"ct-run"}, args...)); code != exitError {
+			t.Errorf("%v: exit %d", args, code)
+		}
+		if strings.Contains(out.String(), "hunter") {
+			t.Errorf("%v: prints the value: %s", args, out.String())
+		}
+		return out.String()
+	}
+	ctRun("--env", "CT_RUN_PW", "--", "/usr/bin/systemd-nspawn", "--setenv=CT_RUN_PW", "--", "/bin/db", "--env")
+	if path != "/usr/bin/systemd-nspawn" || !slices.Equal(argv, []string{"/usr/bin/systemd-nspawn", "--setenv=CT_RUN_PW", "--", "/bin/db", "--env"}) {
+		t.Errorf("ran %s %q", path, argv)
+	}
+	if !slices.Contains(environ, "CT_RUN_PW=hunter2 \"$x\"") {
+		t.Error("the variable is not in its environment as the file has it")
+	}
+	path = ""
+	for _, tc := range []struct{ name, want string }{
+		{"CT_RUN_NUL", "env_files.CT_RUN_NUL: the file has a NUL byte"},
+		{"CT_RUN_NONE", "env_files.CT_RUN_NONE: "},
+		{"../x", "not a variable's name"},
+	} {
+		if out := ctRun("--env", tc.name, "--", "/bin/db"); !strings.Contains(out, tc.want) || path != "" {
+			t.Errorf("%s: ran %q, said %q; want %q", tc.name, path, out, tc.want)
 		}
 	}
 }

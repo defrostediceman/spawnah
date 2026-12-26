@@ -25,6 +25,7 @@ memory   = "256M"
 | `container.NAME.entrypoint` | the image's | Replaces the image's entrypoint, and drops the image's command too, as `podman run --entrypoint` does |
 | `container.NAME.command` | the image's | Replaces the image's command: the arguments after the entrypoint, or with none the program and its arguments. The program is looked for in `PATH` |
 | `container.NAME.env` | the image's | Added to the image's environment, over a name it has too |
+| `container.NAME.env_files` | none | Variable name to host file, read at each start, whose content is its value: for a password. See [variables from files](#variables-from-files) |
 | `container.NAME.workdir` | the image's, or `/` | Where it starts, inside the container |
 | `container.NAME.user` | the image's, or root | Who it runs as, inside the container. nspawn looks any user but root up with the image's own `getent`, which many small images lack: `up` refuses one with none, and `user = "root"` overrides an image's user |
 | `container.NAME.binds` | none | Any number of `HOST:CONTAINER` or `HOST:CONTAINER:ro`, each a file or a directory. A relative `HOST` is from the spec's directory. `CONTAINER` need not be in the image |
@@ -149,6 +150,41 @@ memory   = "256M"
   after it started used to take a minute to stop and fail its next start.
 - A VM and a container may not have the same name: both are machines.
 - Not yet: devices such as GPUs, seccomp changes.
+
+## Variables from files
+
+What `env` says is in the container's unit and on `systemd-nspawn`'s command
+line, where every user of the host can read it. For an image that takes a
+password only from its environment, name a file instead:
+
+```toml
+[container.db.env_files]
+POSTGRES_PASSWORD = "/etc/spawnah/db-password"
+API_KEY           = "/etc/spawnah/api-key.cred"
+```
+
+- The value is what the file holds, less one newline at its end; any other
+  is part of it. It is text: a file with a NUL byte, or more than 128 KiB, is
+  refused. `up` and `plan` [check](usage.md#what-up-would-refuse) that each
+  file is there, and what a plain one holds.
+- systemd reads the files at every start, as root, so a restart is enough
+  for the program to have what a file holds now. `plan` sees a changed name
+  or path and never the content, and shows no change when only that differs.
+- A file ending in `.cred` is decrypted with `systemd-creds` first, as for
+  [credentials](credentials.md#secrets): encrypt it with the variable's name
+  as its `--name`.
+- The value is in no unit, command line, plan, `inspect` or log of
+  spawnah's. It is in the environment of the program, which root on the host
+  can read, and in the container root and the program's own user; `spawnah
+  exec` gives it to its commands, as it does the rest. For a program that
+  can read a file, `credentials` shows it to less.
+- It is over the image's own value for that variable. A name in `env` or
+  `credentials` too is refused, and so is one that `systemd-nspawn` reads
+  itself, such as `PATH` or one starting with `LD_` or `SYSTEMD_`: set those
+  in `env`.
+- A path must not have a space, a backslash or a `%` in it.
+- `export` refuses such a container: a `.nspawn` file can hold only the
+  values themselves.
 
 ## Containers on networks
 

@@ -160,7 +160,7 @@ func TestContainer(t *testing.T) {
 			warn: []string{"env conf (ConfigMap cfg): not converted"}},
 		{name: "secretKeyRef", in: podYAML("env:\n- name: PW\n  valueFrom:\n    secretKeyRef:\n      name: s\n      key: password",
 			"---\nkind: Secret\napiVersion: v1\nmetadata:\n  name: s\nstringData:\n  password: hunter2\n"),
-			warn: []string{"env PW: Secret s, key password: not converted"}, none: []string{"hunter2"}},
+			warn: []string{"env PW: Secret s, key password: not converted, as a secret is never written into the spec; put each value in a file on the host, and name the file by the variable in the container's env_files"}, none: []string{"hunter2"}},
 		{name: "envFrom secretRef", in: podYAML("envFrom:\n- secretRef:\n    name: s",
 			"---\nkind: Secret\napiVersion: v1\nmetadata:\n  name: s\ndata:\n  b: eA==\n  a: eQ==\n"),
 			warn: []string{"envFrom: Secret s, its keys a, b: not converted"}, none: []string{"eA=="}},
