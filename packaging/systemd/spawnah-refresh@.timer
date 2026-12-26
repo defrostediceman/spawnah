@@ -1,0 +1,14 @@
+# Off until enabled: systemctl enable --now spawnah-refresh@NAME.timer
+[Unit]
+Description=Refresh /etc/spawnah/%i.toml every 15 minutes
+Documentation=https://github.com/defrostediceman/spawnah/blob/main/docs/vms.md#moving-to-a-new-image
+
+[Timer]
+OnCalendar=*:0/15
+# the timers of several specs need not all ask the registry at once
+RandomizedDelaySec=1min
+
+[Install]
+# not WantedBy=: a system extension is merged once the boot has begun, and a timer that was not
+# there then is not started for it
+UpheldBy=timers.target

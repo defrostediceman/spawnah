@@ -1,0 +1,11 @@
+# spawnah-refresh@NAME.service refreshes the spec /etc/spawnah/NAME.toml; its timer runs it.
+[Unit]
+Description=Move the guests of /etc/spawnah/%i.toml to new images
+Documentation=https://github.com/defrostediceman/spawnah/blob/main/docs/vms.md#moving-to-a-new-image
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# by name: the RPM and the system extension have it in /usr/bin, an install by hand in /usr/local/bin
+ExecStart=spawnah refresh -f /etc/spawnah/%i.toml

@@ -416,26 +416,81 @@ moment, so there are things it cannot tell:
 - Whether the host still matches the spec, or a unit was edited: that is what
   `plan` is for.
 
-A timer runs it, and the service's own `OnFailure=` sends the alert, by a
-unit of yours. What it printed is in the journal, under the service:
+A timer runs it for the whole host every 5 minutes. The RPM and the system
+extension bring it, off until you enable it, and turned off again as the
+[refresh timer](vms.md#moving-to-a-new-image) is:
 
-```ini
-# /etc/systemd/system/guests-check.service
-[Unit]
-OnFailure=my-alert@%n.service
-[Service]
-Type=oneshot
-ExecStart=/usr/local/bin/spawnah status --check
-
-# /etc/systemd/system/guests-check.timer
-[Timer]
-OnCalendar=*:0/5
-[Install]
-WantedBy=timers.target
+```bash
+sudo systemctl enable --now spawnah-check.timer
 ```
 
-`systemctl enable --now guests-check.timer` turns it on. A service starts in
-`/`, so with no `spawnah.toml` there it is the whole host that is checked.
+The service fails when something is wrong, and what it printed is in the
+journal: `journalctl -u spawnah-check`. `OnFailure=`, in a drop-in, sends the
+alert, by a unit of yours:
+
+```ini
+# /etc/systemd/system/spawnah-check.service.d/alert.conf
+[Unit]
+OnFailure=my-alert@%n.service
+```
+
+## With systemctl & machinectl
+
+A guest or network is a systemd unit, `spawnah-PROJECT-vm-NAME.service`,
+or with `ct` or `net` for `vm`, and systemd's own tools work on it.
+
+**Settings for a whole project** go in a drop-in for the start of the units'
+names:
+
+```ini
+# /etc/systemd/system/spawnah-lab-.service.d/io.conf
+[Service]
+IOWeight=50
+```
+
+- `spawnah-lab-vm-.service.d` is for the project's VMs alone, and
+  `spawnah-.service.d` for every unit of spawnah's on the host, the refresh and
+  the check included.
+- Limits and weights, such as `IOWeight=`, `CPUQuota=`, `MemoryMax=` and
+  `TasksMax=`, take hold of running guests as soon as systemd next reads its
+  files. `systemctl daemon-reload` has it do so, and so do an `up`, a
+  `systemctl enable` and a new version of the extension. A `MemoryMax=` below
+  what a guest uses can kill it.
+- What sets how a guest is run, such as `Environment=`, waits for its next
+  start.
+- `plan` does not look at drop-ins, and `up` leaves them as they are.
+- `OnFailure=` in one is run each time a VM or container fails, though it is
+  started again.
+
+**A whole project** is stopped, started and read by a pattern:
+
+```bash
+sudo systemctl stop 'spawnah-lab-*'
+sudo systemctl start --all 'spawnah-lab-*'
+journalctl -u 'spawnah-lab-*'
+```
+
+- Without `--all`, `start` finds only what is running already. With it, it
+  starts what would start at boot. One that `spawnah stop`, `down` or
+  `autostart = false` keeps from that stays down, unless it has failed, or a
+  guest that does start names it in `depends_on`.
+- What `systemctl stop` stopped starts again at the next boot, and `refresh`
+  may start it before. `spawnah down` and `spawnah stop` last.
+
+**`machinectl`** knows a VM as `PROJECT-NAME`:
+
+```bash
+machinectl list
+machinectl status lab-web
+sudo machinectl poweroff lab-web   # also pause and resume
+```
+
+A VM that is powered off this way is started again if it is ephemeral or has
+`restart = "always"`: `spawnah stop` keeps it down. `machinectl reboot` is a
+reset button: the guest does not shut down first, and what it had not written
+to its disk is lost. Use `spawnah exec web systemctl reboot` or
+`spawnah restart`. `machinectl login` and `machinectl shell` do not work on
+VMs: use `spawnah exec`.
 
 ## Errors
 

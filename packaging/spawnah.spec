@@ -29,6 +29,10 @@ Recommends: qemu-device-display-virtio-gpu-pci
 cd %{_sourcedir}
 install -D -m 0755 %{dist_dir}/spawnah-linux-%{goarch} %{buildroot}/usr/bin/spawnah
 install -D -m 0644 packaging/tmpfiles.conf %{buildroot}/usr/lib/tmpfiles.d/spawnah.conf
+install -D -m 0644 packaging/systemd/spawnah-check.service %{buildroot}/usr/lib/systemd/system/spawnah-check.service
+install -D -m 0644 packaging/systemd/spawnah-check.timer %{buildroot}/usr/lib/systemd/system/spawnah-check.timer
+install -D -m 0644 packaging/systemd/spawnah-refresh@.service %{buildroot}/usr/lib/systemd/system/spawnah-refresh@.service
+install -D -m 0644 packaging/systemd/spawnah-refresh@.timer %{buildroot}/usr/lib/systemd/system/spawnah-refresh@.timer
 install -D -m 0644 internal/network/spawnah-zone.xml %{buildroot}/usr/lib/firewalld/zones/spawnah.xml
 install -D -m 0644 packaging/completions/spawnah.bash %{buildroot}/usr/share/bash-completion/completions/spawnah
 install -D -m 0644 packaging/completions/_spawnah %{buildroot}/usr/share/zsh/site-functions/_spawnah
@@ -43,6 +47,10 @@ systemd-tmpfiles --create spawnah.conf || :
 %files
 /usr/bin/spawnah
 /usr/lib/tmpfiles.d/spawnah.conf
+/usr/lib/systemd/system/spawnah-check.service
+/usr/lib/systemd/system/spawnah-check.timer
+/usr/lib/systemd/system/spawnah-refresh@.service
+/usr/lib/systemd/system/spawnah-refresh@.timer
 /usr/lib/firewalld/zones/spawnah.xml
 /usr/share/bash-completion/completions/spawnah
 /usr/share/zsh/site-functions/_spawnah
