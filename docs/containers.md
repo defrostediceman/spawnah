@@ -192,7 +192,7 @@ API_KEY           = "/etc/spawnah/api-key.cred"
 ```toml
 [container.web]
 image    = "docker.io/library/busybox:1"
-command  = ["httpd", "-f", "-p", "80", "-h", "/srv/www"]
+command  = ["httpd", "-f", "-p", "80", "-h", "/home"]
 networks = ["lan"]
 ip       = "10.50.0.30"
 ```
@@ -233,8 +233,8 @@ way a VM is:
 
 ```toml
 [container.web]
-root    = "/usr/share/homelab/oci/web"
-command = ["/bin/httpd", "-f", "-p", "80", "-h", "/srv/www"]
+image   = "docker.io/library/busybox:1"
+command = ["httpd", "-f", "-p", "80", "-h", "/home"]
 macvlan = "enp1s0"
 address = "192.168.1.50/24"
 gateway = "192.168.1.1"
