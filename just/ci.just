@@ -18,7 +18,6 @@ mod:
     just go go mod tidy -diff
     just go go mod verify
     just go sh -c 'cd tools && go mod tidy -diff && go mod verify'
-    just go sh -c 'cd tools/nfpm && go mod tidy -diff && go mod verify'
 
 [group('ci')]
 test:
