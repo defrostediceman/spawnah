@@ -223,9 +223,9 @@ bridge = "br0"
 - A running VM that comes off the bridge is put back within a few seconds,
   each of its cards by itself, and the VM's journal says so. That is what
   happens when the bridge is removed and made again, or its connection is
-  restarted in NetworkManager, with `nmcli con up` alone too. A VM started
-  before spawnah did this stays cut off until it is restarted, and so does a
-  container on a bridge of the host's.
+  restarted in NetworkManager, with `nmcli con up` alone too. A container, or
+  a VM started before spawnah did this, is put back by the next `up` or
+  `refresh`.
 - So a card taken off with `ip link set TAP nomaster` does not stay off. To
   keep a card off its network, set its tap down with `ip link set TAP down`,
   which holds until the VM's next start, or stop the VM. Moving it to another
@@ -234,6 +234,43 @@ bridge = "br0"
 - The VM's MAC address is the same on every start, so an address can be
   reserved for it where that network's addresses come from. `status` shows
   it, and `mac` sets it. Left to spawnah it differs from host to host.
+
+## Beside systemd-networkd
+
+spawnah runs on a host whose own network is systemd-networkd's, and needs no
+file of yours there. systemd ships a file, `80-vm-vt.network`, that would have
+networkd manage every tap named `vt-*`: it takes a VM off its bridge, as the
+VM starts and at each restart of networkd, and gives the tap an address and a
+DHCP server. So spawnah has udev say which links are its own, and networkd
+leaves those alone.
+
+- Each project has a file of udev rules,
+  `/run/udev/rules.d/81-spawnah-PROJECT.rules`. It names the project's bridges
+  and the host's ends of its VMs' and containers' cards, and sets
+  `ID_NET_MANAGED_BY=spawnah` on them. Taps of VMs you start with
+  `systemd-vmspawn` yourself are not in it, and stay networkd's.
+- A network, a container, or a VM with a card writes the file as it starts,
+  before it makes its link, if the file is not there or names other links.
+  `up`, `refresh`, `down`, `start`, `stop` and `restart` do too. `destroy`
+  removes it, and so does a reboot.
+- networkd is never asked to reload, so your own links and files are left as
+  they are. Only systemd-udevd reads its rules again, which changes no link. If
+  it does not answer within five seconds, the guest starts all the same and its
+  journal says so.
+- No `.network` file applies to spawnah's links, one of yours that matches every
+  link included.
+- If such a file of yours took a network before an update, the network has lost
+  its address. `refresh` does not put that right. Run it, restart networkd, and
+  then run `systemctl kill -s KILL spawnah-PROJECT-net-NAME`, which gives the
+  address back and leaves the network's guests running.
+- A VM on any network that is on no bridge is put back within a few seconds, as
+  one [on a bridge of the host's](#a-network-the-host-has) is.
+- After an update from a spawnah that did not do this, run `up` or `refresh`
+  once. It puts guests that lost their bridge back on it, and removes the
+  addresses networkd gave their taps. No guest restarts for it. networkd also
+  turned on IPv6 forwarding for the whole host, which stays on until a reboot or
+  `sysctl net.ipv6.conf.all.forwarding=0`. Leave it on if the host routes IPv6
+  for something else.
 
 ## Several network cards
 

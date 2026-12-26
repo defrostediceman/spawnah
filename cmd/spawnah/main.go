@@ -188,7 +188,12 @@ type env struct {
 	consoleDir string
 	// netDown removes what a network's daemon may have left behind.
 	netDown func(bridge, owner string) error
-	// keepOnBridges puts a VM's cards back on the host's bridges.
+	// networkd, if its Dir is set, keeps systemd-networkd off the links spawnah
+	// makes.
+	networkd network.Networkd
+	// repair puts right what networkd did to guests before it was told.
+	repair func(cards []network.Card, logf func(format string, args ...any))
+	// keepOnBridges puts a VM's cards back on their bridges.
 	keepOnBridges func(ctx context.Context, cards []network.Card, every time.Duration, logf func(format string, args ...any))
 	// listening, if set, returns the ports programs on this host listen on.
 	listening func() ([]apply.Listener, error)
@@ -260,6 +265,8 @@ func main() {
 		onConsole:     runOnConsole,
 		journal:       runJournal,
 		netDown:       network.Down,
+		networkd:      network.Networkd{Dir: "/run/udev", State: "/run/spawnah", Udevadm: udevadm},
+		repair:        network.Repair,
 		keepOnBridges: network.KeepOnBridges,
 		listening:     apply.Listening,
 		published:     awaitPublished,
@@ -568,6 +575,7 @@ func cmdSpec(e env, name string, args []string) int {
 			return e.fail(err)
 		}
 		defer unlock()
+		defer e.besideNetworkd(ctx, cfg.Project)
 	}
 	if startStop(name) {
 		code, err := cmdStartStop(ctx, e, cfg, name, named)

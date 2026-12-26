@@ -237,7 +237,7 @@ func AttachTap(ctx context.Context, tap, bridge string) error {
 	}
 }
 
-// Card is a VM's tap and the bridge of the host's it belongs on.
+// Card is the host's end of a guest's card and the bridge it belongs on.
 type Card struct {
 	Tap, Bridge string
 
@@ -248,6 +248,7 @@ type Card struct {
 // KeepOnBridges puts back on its bridge each tap that has come off it, looking
 // every so often until ctx is done. A bridge that is removed and made again
 // drops its taps, and so does NetworkManager when it activates one again.
+// systemd-networkd drops one it was not told to leave alone.
 func KeepOnBridges(ctx context.Context, cards []Card, every time.Duration, logf func(format string, args ...any)) {
 	for {
 		for i := range cards {
@@ -294,6 +295,56 @@ func (c *Card) rejoin() (bool, error) {
 		return false, fmt.Errorf("%s is on no bridge and cannot be put back on %s: %w", c.Tap, c.Bridge, err)
 	}
 	return true, nil
+}
+
+// Repair puts right what systemd-networkd did to guests that are running
+// before it was told to leave them alone: it took their cards off their
+// bridges, and gave each an address and a DHCP server's port. One that was
+// moved to another bridge or set down is left alone, as KeepOnBridges does.
+func Repair(cards []Card, logf func(format string, args ...any)) {
+	for i := range cards {
+		c := &cards[i]
+		if err := c.dropAddresses(); err != nil {
+			logf("%v", err)
+		}
+		back, err := c.rejoin()
+		if back {
+			logf("%s was on no bridge: it is back on %s", c.Tap, c.Bridge)
+		}
+		if err != nil {
+			logf("%v", err)
+		}
+	}
+}
+
+// dropAddresses removes the IPv4 addresses of a card that is on its bridge or
+// on none, where the host has no use for one. The card goes down and up again:
+// networkd, told that a link is not its own, stops what it runs on it, a DHCP
+// server and router advertisements, only when that goes down. The guest does
+// not see it.
+func (c *Card) dropAddresses() error {
+	tap, err := netlink.LinkByName(c.Tap)
+	if err != nil {
+		return ignoreNotFound(err)
+	}
+	br, err := netlink.LinkByName(c.Bridge)
+	if on := tap.Attrs().MasterIndex; err != nil || on != 0 && on != br.Attrs().Index || tap.Attrs().Flags&net.FlagUp == 0 {
+		return ignoreNotFound(err)
+	}
+	addrs, err := netlink.AddrList(tap, netlink.FAMILY_V4)
+	if err != nil || len(addrs) == 0 {
+		return err
+	}
+	if err := errors.Join(netlink.LinkSetDown(tap), netlink.LinkSetUp(tap)); err != nil {
+		return fmt.Errorf("%s: setting it down and up: %w", c.Tap, err)
+	}
+	for _, a := range addrs {
+		// networkd may have been quicker.
+		if err := netlink.AddrDel(tap, &a); err != nil && !errors.Is(err, syscall.EADDRNOTAVAIL) {
+			return fmt.Errorf("%s: removing %s: %w", c.Tap, a.IPNet, err)
+		}
+	}
+	return nil
 }
 
 func ignoreNotFound(err error) error {

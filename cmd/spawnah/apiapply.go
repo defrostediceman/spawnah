@@ -55,7 +55,7 @@ func toResourceErrors(failed []failure) []resourceError {
 // checked against its ceilings as they are, and under the project's, against
 // spawnah's own commands. A caller waits its turn: it cannot tell busy from
 // failed.
-func (s *apiServer) locked(ns string, f func(project string, rec *apiRecord) (any, error)) (any, error) {
+func (s *apiServer) locked(ctx context.Context, ns string, f func(project string, rec *apiRecord) (any, error)) (any, error) {
 	if err := s.pol.CheckNamespace(ns); err != nil {
 		return nil, policyDenied(err.Error())
 	}
@@ -90,6 +90,7 @@ func (s *apiServer) locked(ns string, f func(project string, rec *apiRecord) (an
 		return nil, err
 	}
 	defer unlockProject()
+	defer s.e.besideNetworkd(ctx, project)
 	return f(project, rec)
 }
 
@@ -141,7 +142,7 @@ func (s *apiServer) apply(ctx context.Context, c *varlink.Call) (any, error) {
 	if p.ExpectedRevision == nil {
 		return nil, varlink.InvalidParameter("expected_revision")
 	}
-	return s.locked(p.Namespace, func(project string, rec *apiRecord) (any, error) {
+	return s.locked(ctx, p.Namespace, func(project string, rec *apiRecord) (any, error) {
 		_, cfg, actions, revision, _, err := s.planned(ctx, p.specParams)
 		if err != nil {
 			return nil, err
@@ -266,7 +267,7 @@ func (s *apiServer) startStop(verb string) varlink.Method {
 		if len(p.Names) == 0 {
 			return nil, invalidSpec("", "names: give the VMs to "+verb, "")
 		}
-		return s.locked(p.Namespace, func(project string, rec *apiRecord) (any, error) {
+		return s.locked(ctx, p.Namespace, func(project string, rec *apiRecord) (any, error) {
 			cfg, existing, err := s.made(ctx, project, rec)
 			if err != nil {
 				return nil, err
@@ -302,7 +303,7 @@ func (s *apiServer) reset(ctx context.Context, c *varlink.Call) (any, error) {
 		return nil, err
 	}
 	id := "vm." + p.Name
-	return s.locked(p.Namespace, func(project string, rec *apiRecord) (any, error) {
+	return s.locked(ctx, p.Namespace, func(project string, rec *apiRecord) (any, error) {
 		cfg, existing, err := s.made(ctx, project, rec)
 		if err != nil {
 			return nil, err
@@ -367,7 +368,7 @@ func (s *apiServer) destroy(ctx context.Context, c *varlink.Call) (any, error) {
 	if err := c.Decode(&p); err != nil {
 		return nil, err
 	}
-	return s.locked(p.Namespace, func(project string, rec *apiRecord) (any, error) {
+	return s.locked(ctx, p.Namespace, func(project string, rec *apiRecord) (any, error) {
 		cfg, existing, err := s.made(ctx, project, rec)
 		if err != nil {
 			return nil, err

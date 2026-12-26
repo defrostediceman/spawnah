@@ -113,8 +113,8 @@ func TestVMOfSocket(t *testing.T) {
 	}
 }
 
-// unitsOfCards writes the units of three VMs of the project lab, with cards
-// on the host's bridges and on the spec's network.
+// unitsOfCards writes the units of four VMs of the project lab, with cards on
+// the host's bridges, on the spec's network and with none.
 func unitsOfCards(t *testing.T) string {
 	t.Helper()
 	c, err := config.Parse(`project = "lab"
@@ -129,6 +129,8 @@ cards = [{ bridge = "br0" }, { network = "lan" }, { bridge = "br0.22" }]
 [vm.plain]
 image = "x"
 networks = ["lan"]
+[vm.none]
+image = "x"
 `, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -143,16 +145,19 @@ networks = ["lan"]
 	return dir
 }
 
-// vm-run finds the cards it keeps on the host's bridges in the VM's unit:
-// not the ones on the spec's networks, nor another VM's.
-func TestHostCards(t *testing.T) {
+// vm-run finds the cards it keeps on their bridges in the VM's unit, those on
+// the spec's networks too, and none of another VM's.
+func TestVMCards(t *testing.T) {
 	dir := unitsOfCards(t)
+	lan := resource.BridgeName("lab", "lan")
 	for name, want := range map[string][]network.Card{
-		"web":   {{Tap: "vt-lab-web", Bridge: "br0"}, {Tap: resource.ExtraTap("lab", "web", "bridge br0.22"), Bridge: "br0.22"}},
-		"plain": nil,
+		"web": {{Tap: "vt-lab-web", Bridge: "br0"}, {Tap: resource.ExtraTap("lab", "web", "network lan"), Bridge: lan},
+			{Tap: resource.ExtraTap("lab", "web", "bridge br0.22"), Bridge: "br0.22"}},
+		"plain": {{Tap: unit.TapName("lab-plain"), Bridge: lan}},
+		"none":  nil,
 		"gone":  nil,
 	} {
-		if got, err := hostCards(dir, "lab", name); err != nil || !reflect.DeepEqual(got, want) {
+		if got, err := vmCards(dir, "lab", name); err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: %+v, %v; want %+v", name, got, err, want)
 		}
 	}
@@ -164,7 +169,8 @@ func TestVMRunKeepsCardsOnBridges(t *testing.T) {
 	dir := unitsOfCards(t)
 	for name, want := range map[string][]network.Card{
 		"a":     {{Tap: "vt-lab-a", Bridge: "br9"}},
-		"plain": nil,
+		"plain": {{Tap: unit.TapName("lab-plain"), Bridge: resource.BridgeName("lab", "lan")}},
+		"none":  nil,
 	} {
 		kept := make(chan []network.Card, 1)
 		ended := make(chan struct{})
