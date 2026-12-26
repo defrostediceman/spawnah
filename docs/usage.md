@@ -125,8 +125,10 @@ read. A plan has `actions`, each with its `id`, `kind`, `name`, `op`
 `unchecked_images`, how many images could not be looked up; and with `-l`,
 `held_back`, how many changes it left out. A status has the
 `project` and its `resources`, each with its `id`, `kind`, `name` and `state`,
-and where there is one its `restarts`, `address`, `mac`, `subnet` and `notes`:
-a running VM with no `address` has no lease yet. Notes about a plan still go
+and where there is one its `restarts`, `address`, `mac`, `subnet` and `notes`,
+and `unread`, a list of what was left out for not being this user's to read,
+`address` or `trouble`: a running VM with no `address` has no lease yet,
+unless `unread` has it. Notes about a plan still go
 to stderr.
 
 ## Picking out VMs with labels
@@ -257,8 +259,10 @@ restarts it, as for any VM; one that is stopped stays stopped.
 `status` shows each resource's state, how many times systemd has restarted it
 since it was last started by `up` or by hand, and its address. For an
 ephemeral VM the restarts are mostly its guest powering off. Under the table
-it says what is wrong with a VM that has credential commands and is not up.
-As root, since when it has been in trouble and what last went wrong:
+it says what is wrong with a VM that has credential commands and is not up,
+or whose guest has not reported its `healthy_status`, the same for the whole
+host as for one spec: for the whole host each is named with its project, as
+`lab/vm.run1`. As root, since when it has been in trouble and what last went wrong:
 
 ```
 vm.run1 has been in trouble since 2026-12-05 11:26:19 (credential runner.token: /usr/local/bin/mint-token: took longer than 30s); it is tried again, more slowly the longer this lasts
@@ -266,7 +270,8 @@ vm.run1 has been in trouble since 2026-12-05 11:26:19 (credential runner.token: 
 
 As another user, only what systemd remembers: a command whose last run
 failed, until systemd next reloads its units, and after that a pointer to the
-VM's journal.
+VM's journal. Which VMs' trouble, and whose addresses, it could not read is
+said on stderr.
 
 ```
 RESOURCE  STATE       RESTARTS  ADDRESS

@@ -1421,6 +1421,7 @@ func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, err
 		}
 		fmt.Fprintln(e.stdout, n)
 	}
+	e.noteUnread(rows)
 	return exitOK, nil
 }
 
@@ -1428,17 +1429,13 @@ func (e env) statusRows(ctx context.Context, cfg *config.Config) []statusRow {
 	rows := []statusRow{}
 	// A running VM has the MAC its unit was installed with, which is not
 	// the spec's if that was edited since.
-	installed := map[string]string{}
-	commands := map[string][]string{}
+	macs := map[string]string{}
+	installed := map[string]host.Existing{}
 	if existing, err := host.Discover(e.unitDir, cfg.Project); err == nil {
 		for _, x := range existing {
-			var vm resource.VM
-			if x.Kind == resource.KindVM && json.Unmarshal([]byte(x.Spec), &vm) == nil {
-				installed[x.Name] = vm.MAC
-				for name := range vm.CredentialCommands {
-					commands[x.Name] = append(commands[x.Name], name)
-				}
-				sort.Strings(commands[x.Name])
+			installed[x.ID()] = x
+			if vm, ok := recordedGuest(x); ok && x.Kind == resource.KindVM {
+				macs[x.Name] = vm.MAC
 			}
 		}
 	}
@@ -1448,49 +1445,19 @@ func (e env) statusRows(ctx context.Context, cfg *config.Config) []statusRow {
 		}
 		st := "absent"
 		row := statusRow{ID: r.ID(), Kind: kindWord(r.ID()), Name: r.Name}
-		if _, err := os.Stat(unit.Path(r.Project, r.Kind, r.Name, unit.Options{UnitDir: e.unitDir})); err == nil {
+		path := unit.Path(r.Project, r.Kind, r.Name, unit.Options{UnitDir: e.unitDir})
+		if _, err := os.Stat(path); err == nil {
 			st = e.systemd.State(ctx, r.UnitName())
+			row.State = st
 			n, failed := e.systemd.Health(ctx, r.UnitName())
 			if n >= 0 {
 				row.Restarts = &n
 			}
-			var said []string
-			// systemd keeps the outcome of a command's last run only, so a
-			// failure here is why the VM is not up now.
-			for _, f := range failed {
-				if f.index < 0 {
-					said = append(said, fmt.Sprintf("%s: %s; see which with: journalctl -e -u %s", r.ID(), f.how, r.UnitName()))
-					continue
-				}
-				name := "(unknown)"
-				if names := commands[r.Name]; r.Kind == resource.KindVM && f.index < len(names) {
-					name = names[f.index]
-				}
-				said = append(said, fmt.Sprintf("%s: the command for credential %s failed (%s) at %s; see why with: journalctl -e -u %s",
-					r.ID(), name, f.how, f.when, r.UnitName()))
+			x, ok := installed[r.ID()]
+			if !ok {
+				x = host.Existing{Project: r.Project, Kind: r.Kind, Name: r.Name, UnitPath: path, Spec: r.SpecJSON()}
 			}
-			if t, ok := readTrouble(filepath.Join(e.dataRoot, resource.TroubleFile(r.Project, r.Name))); ok && r.Kind == resource.KindVM &&
-				!t.Since.IsZero() && st != "inactive" &&
-				// A VM held to its guest's report is in trouble while it
-				// runs too, for as long as the guest has not said it is well.
-				(st == "active" && r.VM.HealthyStatus != "" || st != "active" && time.Since(t.Last) < staleTrouble) {
-				again := "it is tried again, more slowly the longer this lasts"
-				if r.VM.Restart == "never" && st != "active" {
-					again = "with restart = \"never\" it is not tried again until spawnah up or systemctl start"
-				}
-				said = []string{fmt.Sprintf("%s has been in trouble since %s (%s); %s",
-					r.ID(), t.Since.Local().Format("2006-01-02 15:04:05"), t.Error, again)}
-			}
-			// systemd forgets its outcomes when it reloads its units, which
-			// any `up` makes it do.
-			switch {
-			case len(said) > 0:
-			case st == "failed":
-				said = []string{fmt.Sprintf("%s is not up; see why with: journalctl -e -u %s", r.ID(), r.UnitName())}
-			case st == "activating":
-				said = []string{fmt.Sprintf("%s is starting, or between a stop and its next start; if it stays so, see why with: journalctl -e -u %s", r.ID(), r.UnitName())}
-			}
-			row.Notes = said
+			e.unitNotes(&row, x, failed)
 		}
 		if e.running && st != "active" {
 			continue
@@ -1509,8 +1476,8 @@ func (e env) statusRows(ctx context.Context, cfg *config.Config) []statusRow {
 		case r.Kind == resource.KindContainer:
 			nic := r.Container.NICs[0]
 			row.MAC = nic.MAC
-			if st == "active" {
-				row.Address = e.leasedAddress(r.Project, nic.Network, nic.MAC)
+			if st == "active" && cfg.Networks[nic.Network].Mode != config.ModeSwitch {
+				e.leasedAddress(&row, r.Project, nic.Network, nic.MAC)
 			}
 		default:
 			// The first card on a network of the spec's that gives out
@@ -1519,7 +1486,7 @@ func (e env) statusRows(ctx context.Context, cfg *config.Config) []statusRow {
 			type card struct{ network, mac string }
 			var cards []card
 			if r.VM.Network != "" && st == "active" {
-				cards = append(cards, card{r.VM.Network, installed[r.Name]})
+				cards = append(cards, card{r.VM.Network, macs[r.Name]})
 			}
 			for _, n := range r.VM.NICs {
 				if n.Network != "" {
@@ -1534,8 +1501,7 @@ func (e env) statusRows(ctx context.Context, cfg *config.Config) []statusRow {
 			case i >= 0:
 				row.MAC = cards[i].mac
 				if st == "active" {
-					row.Address = e.leasedAddress(r.Project, cards[i].network, cards[i].mac)
-					row.awaited = row.Address == ""
+					row.awaited = e.leasedAddress(&row, r.Project, cards[i].network, cards[i].mac)
 				}
 			case len(cards) > 0:
 				row.MAC = cards[0].mac
@@ -1558,7 +1524,10 @@ type statusRow struct {
 	Subnet   string   `json:"subnet,omitempty"`
 	Bridge   string   `json:"bridge,omitempty"`
 	Notes    []string `json:"notes,omitempty"`
-	awaited  bool
+	// Unread is what was left out for not being this user's to read:
+	// "address" or "trouble".
+	Unread  []string `json:"unread,omitempty"`
+	awaited bool
 }
 
 func kindWord(id string) string {
@@ -1665,17 +1634,22 @@ func vmNames(cfg *config.Config) []string {
 	return names
 }
 
-func (e env) leasedAddress(project, netName, mac string) string {
-	leases, err := network.ReadLeases(filepath.Join(e.dataRoot, resource.LeaseFile(project, netName)))
-	if err != nil {
-		return ""
+// leasedAddress fills in the address a network has leased to a card, and
+// reports whether there is none yet.
+func (e env) leasedAddress(row *statusRow, project, netName, mac string) bool {
+	path := filepath.Join(e.dataRoot, resource.LeaseFile(project, netName))
+	leases, err := network.ReadLeases(path)
+	if err != nil && unreadable(path) {
+		row.Unread = append(row.Unread, unreadAddress)
+		return false
 	}
 	for _, l := range leases {
 		if l.MAC == mac {
-			return l.IP.String()
+			row.Address = l.IP.String()
+			return false
 		}
 	}
-	return ""
+	return true
 }
 
 // lockProject keeps two commands from each acting on a plan the other made stale.
