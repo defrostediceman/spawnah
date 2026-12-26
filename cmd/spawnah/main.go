@@ -66,7 +66,8 @@ Commands:
   destroy   Remove everything in the spec's project, disks included
   start     Start the VMs and containers named: spawnah start NAME...
   stop      Stop the VMs and containers named, until they are started
-            again, by start or by up: spawnah stop NAME...
+            again, by start or by up, or with --until-boot only until the
+            host next boots: spawnah stop [--until-boot] NAME...
   restart   Restart the VMs and containers named, or start them
   status    Show installed resources, their state and addresses; with -f,
             show the spec's resources instead
@@ -151,8 +152,10 @@ type env struct {
 	stdout, stderr io.Writer
 	json           bool
 	// check has status show only what is wrong.
-	check   bool
-	replace []string
+	check bool
+	// untilBoot has stop leave what it stops to start at the next boot.
+	untilBoot bool
+	replace   []string
 	// selector, each key=value, limits a command to the VMs with all of
 	// those labels.
 	selector []string
@@ -381,6 +384,9 @@ func cmdSpec(e env, name string, args []string) int {
 	}
 	if name == "status" {
 		fs.BoolVar(&e.check, "check", false, "print only what is wrong, and exit 2 if anything is")
+	}
+	if name == "stop" {
+		fs.BoolVar(&e.untilBoot, "until-boot", false, "leave them to start at the host's next boot")
 	}
 	format := new(string)
 	if name == "inspect" {
@@ -1153,6 +1159,10 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 	existing, err := discover(ctx, e, cfg.Project)
 	if err != nil {
 		return exitError, err
+	}
+	// Until the boot, one stopped for that long is as one stopped for good.
+	for i, x := range existing {
+		existing[i].Disabled = x.Disabled || e.stoppedUntilBoot(ctx, x)
 	}
 	desired, unchecked := e.resolved(ctx, cfg, resource.KindVM, resource.KindContainer)
 	e.builtHere(cfg, existing)

@@ -107,9 +107,9 @@ func (e env) wrong(ctx context.Context, row statusRow, installed []host.Existing
 			return []string{fmt.Sprintf("%s is down, and needed by %s%s", id, strings.Join(on, ", "), why)}, true
 		}
 		return nil, true
-	case !e.startsAtBoot(ctx, x):
+	case !e.meantUp(ctx, x):
 		return nil, true
-	case !d.started:
+	case number(d.lastStart) == 0:
 		return []string{id + " should start at boot, and has not been started since this host did" + why}, true
 	// A container that ends well with a restart that lets it has finished, as
 	// has a VM with never. systemctl stop leaves another order of times, but
@@ -121,15 +121,16 @@ func (e env) wrong(ctx context.Context, row statusRow, installed []host.Existing
 	return nil, true
 }
 
-// startsAtBoot reports whether a VM or container is to be up unasked. stop
-// and down turn it off, and autostart = false never has it on.
-func (e env) startsAtBoot(ctx context.Context, x host.Existing) bool {
+// meantUp reports whether a VM or container is to be up unasked, as one that
+// starts at boot is. stop and down turn that off, stop --until-boot does for
+// now, and autostart = false never has it on.
+func (e env) meantUp(ctx context.Context, x host.Existing) bool {
 	was, _ := recordedGuest(x)
-	return !was.Manual && !e.systemd.Disabled(ctx, x.UnitName())
+	return !was.Manual && !e.systemd.Disabled(ctx, x.UnitName()) && !e.stoppedUntilBoot(ctx, x)
 }
 
-// inNeed names the VMs and containers on a network that start at boot, or are
-// up all the same.
+// inNeed names the VMs and containers on a network that are meant to be up, or
+// are up all the same.
 func (e env) inNeed(ctx context.Context, network host.Existing, installed []host.Existing) []string {
 	var on []string
 	for _, x := range installed {
@@ -139,7 +140,7 @@ func (e env) inNeed(ctx context.Context, network host.Existing, installed []host
 			continue
 		}
 		st := e.systemd.State(ctx, x.UnitName())
-		if st == "active" || st == "activating" || e.startsAtBoot(ctx, x) {
+		if st == "active" || st == "activating" || e.meantUp(ctx, x) {
 			on = append(on, x.ID())
 		}
 	}

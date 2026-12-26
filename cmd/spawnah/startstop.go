@@ -8,9 +8,11 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/defrostediceman/spawnah/internal/apply"
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/hint"
 	"github.com/defrostediceman/spawnah/internal/host"
@@ -82,6 +84,8 @@ func (e env) startStopEach(ctx context.Context, cfg *config.Config, verb string,
 	for _, x := range picked {
 		var err error
 		switch {
+		case verb == "stop" && e.untilBoot:
+			err = e.stopUntilBoot(ctx, a, x)
 		case verb == "stop":
 			err = a.Down(ctx, []host.Existing{x})
 		case verb == "start" && x.Active:
@@ -97,6 +101,47 @@ func (e env) startStopEach(ctx context.Context, cfg *config.Config, verb string,
 		}
 	}
 	return failed
+}
+
+// stopUntilBoot stops x and leaves its unit enabled, if it was.
+func (e env) stopUntilBoot(ctx context.Context, a *apply.Applier, x host.Existing) error {
+	fmt.Fprintf(e.stdout, "%s: stopping\n", x.ID())
+	err := e.systemd.Stop(ctx, x.UnitName())
+	if err == nil && x.Kind == resource.KindVM {
+		err = a.ClearTrouble(x.Project, x.Name)
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", x.ID(), err)
+	}
+	if x.Disabled {
+		fmt.Fprintf(e.stdout, "%s: stopped; it does not start at boot, and --until-boot leaves that as it was\n", x.ID())
+		return nil
+	}
+	path := e.untilBootNote(x)
+	err = os.MkdirAll(filepath.Dir(path), 0o755) //nolint:gosec // status --check reads it as any user
+	if err == nil {
+		err = os.WriteFile(path, []byte(e.systemd.Detail(ctx, x.UnitName()).lastStart), 0o644) //nolint:gosec // likewise
+	}
+	if err != nil {
+		return hint.Wrap(fmt.Errorf("%s: stopped, but that it is to stay so was not noted: %w", x.ID(), err),
+			"spawnah refresh may start it, and status --check call it wrong")
+	}
+	fmt.Fprintf(e.stdout, "%s: stopped, and starts again at the next boot\n", x.ID())
+	return nil
+}
+
+// untilBootNote is a file that says a VM or container is stopped until the
+// next boot: systemd knows only that it is enabled and not up. It goes with
+// /run at that boot, and holds when the unit was last started, so that it
+// means nothing once anything has started it again. No machine's directory
+// beside it has a name without a "-".
+func (e env) untilBootNote(x host.Existing) string {
+	return filepath.Join(e.dataRoot, "/run/spawnah/stopped", x.UnitName())
+}
+
+func (e env) stoppedUntilBoot(ctx context.Context, x host.Existing) bool {
+	at, err := os.ReadFile(e.untilBootNote(x))
+	return err == nil && string(at) == e.systemd.Detail(ctx, x.UnitName()).lastStart
 }
 
 func (e env) startOne(ctx context.Context, cfg *config.Config, x host.Existing, verb string, enable bool, existing []host.Existing) error {

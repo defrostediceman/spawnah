@@ -242,8 +242,8 @@ replace for it, which loses the disk and is `up`'s to do, with its question.
   copied from it, so a tag that moves often does not fill the disk.
 - A VM changes over when it next starts, so one that never stops never does.
   A VM that is not running when the disk is put by is started on it,
-  unless `down` or `stop` stopped it: `refresh` leaves that one stopped,
-  and `up` starts it.
+  unless `down` or `stop` stopped it, with `--until-boot` or without:
+  `refresh` leaves that one stopped, and `up` starts it.
 - `refresh` exits 1 if it could not look an image up, having done what it
   could: a registry it cannot reach, or a login that has stopped working, is
   then a failed timer and not a silent one.

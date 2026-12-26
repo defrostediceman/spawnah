@@ -20,6 +20,7 @@ spawnah export  -f lab.toml -o DIR --replace   # write them under DIR, over an e
 spawnah convert web.yaml > web.toml   # podman's kube YAML as a spec; - reads standard input
 spawnah cp      -f lab.toml FILE web:/etc/   # a file or directory, either way
 spawnah stop    -f lab.toml web       # also start and restart
+spawnah stop --until-boot web         # down now, up again when the host next boots
 spawnah down    -f lab.toml           # stop everything, keep disks
 spawnah destroy -f lab.toml           # remove everything, disks included
 spawnah check                         # does this host have what spawnah needs?
@@ -85,6 +86,17 @@ none builds anything: a VM or container that `up` has not made yet, or
 whose disk or unpacked image has gone, is refused. One that fails does not
 keep the others named from being done, and the failures are named at the
 end. Restarting an ephemeral VM gives it a new root.
+
+`stop --until-boot` stops them and leaves them to start when the host next
+boots, for work on the host or a guest that a reboot ends. Until then they
+stay stopped as after `stop`, an ephemeral VM and one with
+`restart = "always"` too: `refresh` does not start them, and `status --check`
+does not call them wrong. The plan shows them as ones to start, and `up` and
+`start` start them, after which nothing of the stop is left. One that does
+not start at boot, for `autostart = false` or an earlier `stop` or `down`, is
+stopped and not made to, which the output says. A plain `stop` after it has
+one stay down at boot too. `start` and `restart` do not take the flag, nor
+does the [API's](api.md) `Stop`.
 
 `stats` shows what each VM and container that is up uses, or those named,
 as `podman stats` does: processor (100% is one processor kept busy), memory
@@ -314,19 +326,19 @@ Wrong is:
   it is down someone stopped it;
 - with `-f`, a resource of the spec that `up` has not made.
 
-Not wrong is a VM or container stopped with `stop`, `down` or `systemctl
-stop`, one with `autostart = false` that is not running, an ephemeral VM
-between two runs, `max_uptime` ending one included, one that is starting, and
-a container that ended well where its `restart` is `on-failure` or `never`,
-or that has not been restarted often.
+Not wrong is a VM or container stopped with `stop`, for good or until the
+next boot, `down` or `systemctl stop`, one with `autostart = false` that is
+not running, an ephemeral VM between two runs, `max_uptime` ending one
+included, one that is starting, and a container that ended well where its
+`restart` is `on-failure` or `never`, or that has not been restarted often.
 
 It goes by what systemd and the VM's own note of its trouble say at that
 moment, so there are things it cannot tell:
 
 - Who powered a VM off. One shut down from the inside on purpose is told of
-  until it is started, or `spawnah stop` says that it is to stay down. One
-  stopped with `systemctl stop` is taken to be down on purpose, though it
-  starts again at the next boot.
+  until it is started, or `spawnah stop` says that it is to stay down, for
+  good or `--until-boot`. One stopped with `systemctl stop` is taken to be
+  down on purpose, though it starts again at the next boot.
 - A VM or container that keeps failing, in the moments that it is up. A VM
   with a credential command or `healthy_status` keeps a note of its trouble,
   and is told of all the same.

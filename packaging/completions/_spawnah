@@ -48,7 +48,7 @@ _spawnah() {
     down) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '*-e[only the VMs of this environment]:env:' ;;
     destroy) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '*-e[only the VMs of this environment]:env:' '-y[do not ask before destroying data]' ;;
     start) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' ;;
-    stop) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' ;;
+    stop) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '--until-boot[leave them to start at the host'\''s next boot]' ;;
     restart) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' ;;
     status) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '*-e[only the VMs of this environment]:env:' '--json[print JSON, for a program to read]' '--check[print only what is wrong, and exit 2 if anything is]' ;;
     ps) _arguments '-f[spec file]:file:_files' '-v[show the output of a command that failed]' '*-l[only the VMs with this label]:key=value:' '*-e[only the VMs of this environment]:env:' '--json[print JSON, for a program to read]' ;;

@@ -4,13 +4,17 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/defrostediceman/spawnah/internal/config"
+	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/resource"
+	"github.com/defrostediceman/spawnah/internal/unit"
 )
 
 func TestStartStop(t *testing.T) {
@@ -121,5 +125,145 @@ func TestStartStop(t *testing.T) {
 	f.env.root = false
 	if code, _ := call("stop", "db"); code != exitError || !strings.Contains(f.out.String(), "stop must be run as root") {
 		t.Errorf("not root: code %d\n%s", code, f.out)
+	}
+}
+
+// Stopped until the next boot, a VM or container is left enabled, or not, as it
+// was, and nothing but a start that was asked for undoes it.
+func TestStopUntilBoot(t *testing.T) {
+	const web, run1, keep, manual, app = "spawnah-lab-vm-web.service", "spawnah-lab-vm-run1.service", "spawnah-lab-vm-keep.service",
+		"spawnah-lab-vm-manual.service", "spawnah-lab-ct-app.service"
+	for _, spec := range []bool{false, true} {
+		f := checkFixture(t)
+		sd := f.env.systemd.(*fakeState)
+		args := func(cmd string, more ...string) []string {
+			if spec {
+				return append([]string{cmd, "-f", f.specPath}, more...)
+			}
+			return append([]string{cmd}, more...)
+		}
+		names := []string{"web", "run1", "keep", "manual"}
+		if !spec {
+			names = append(names, "app")
+		}
+		// The worst that systemd can have to say of them afterwards: web had
+		// powered itself off, and the others were waiting for their next start, or
+		// for one that could not be carried out.
+		sd.detail = map[string]string{web: shownEndedItself, run1: stopped(shownBetween), keep: stopped(shownStranded),
+			manual: shownStopped, app: stopped(shownBackOff)}
+		f.writeTrouble("run1", trouble{Error: "no report"})
+		sd.stopped = map[string]bool{web: true, run1: true, keep: true, manual: true, app: !spec}
+		if spec {
+			delete(sd.detail, app)
+		}
+		if code, out, _ := f.do("status", "--check"); code != exitChanges || !strings.Contains(out, "vm.web has powered itself off") {
+			t.Fatalf("spec %v: before: code %d\n%s", spec, code, out)
+		}
+
+		var want []string
+		for _, u := range []string{web, run1, keep, manual, app}[:len(names)] {
+			want = append(want, "stop "+u)
+		}
+		code, out, calls := f.do(args("stop", append([]string{"--until-boot"}, names...)...)...)
+		if code != exitOK || !slices.Equal(calls, want) ||
+			!strings.Contains(out, "vm.web: stopped, and starts again at the next boot\n") ||
+			!strings.Contains(out, "vm.manual: stopped; it does not start at boot, and --until-boot leaves that as it was\n") ||
+			strings.Count(out, "at the next boot") != len(names)-1 {
+			t.Errorf("spec %v: code %d, %q\n%s", spec, code, calls, out)
+		}
+		if _, err := os.Stat(filepath.Join(f.env.dataRoot, resource.TroubleFile("lab", "run1"))); !os.IsNotExist(err) {
+			t.Errorf("spec %v: still in trouble: %v", spec, err)
+		}
+		if code, out, _ := f.do(args("status", "--check")...); strings.Contains(out, "vm.web") || strings.Contains(out, "vm.run1") || !spec && code != exitOK {
+			t.Errorf("spec %v: after: code %d\n%s", spec, code, out)
+		}
+		// Nor does its network have to be up for it.
+		const lan = "spawnah-lab-net-lan.service"
+		sd.stopped[lan], sd.detail[lan] = true, shownStopped
+		if _, out, _ := f.do("status", "--check"); strings.Contains(out, "network.lan") {
+			t.Errorf("spec %v: its network: %s", spec, out)
+		}
+		delete(sd.stopped, lan)
+		delete(sd.detail, lan)
+
+		// The plan has it to start, as after any stop.
+		if code, out, _ := f.do("plan", "-f", f.specPath); code != exitChanges || !strings.Contains(out, "vm.web") || !strings.Contains(out, "start (stopped)") {
+			t.Errorf("spec %v: plan: code %d\n%s", spec, code, out)
+		}
+
+		// Started since, by whatever it was, it is as any other again.
+		sd.detail[web] = strings.Replace(shownEndedItself, "InactiveExitTimestampMonotonic=3482853", "InactiveExitTimestampMonotonic=4482853", 1)
+		if code, out, _ := f.do("status", "--check"); code != exitChanges || !strings.Contains(out, "vm.web has powered itself off") {
+			t.Errorf("spec %v: started since: code %d\n%s", spec, code, out)
+		}
+	}
+
+	f := checkFixture(t)
+	for _, verb := range []string{"start", "restart"} {
+		if code, out, calls := f.do(verb, "--until-boot", "web"); code != exitError || len(calls) != 0 || !strings.Contains(out, "flag provided but not defined: -until-boot") {
+			t.Errorf("%s: code %d, %q\n%s", verb, code, calls, out)
+		}
+	}
+	f.env.systemd.(*fakeState).failOn = "stop " + web
+	x := host.Existing{UnitPath: web}
+	if code, out, _ := f.do("stop", "--until-boot", "web"); code != exitError || strings.Contains(out, "next boot") || f.env.stoppedUntilBoot(t.Context(), x) {
+		t.Errorf("a stop that fails: code %d\n%s", code, out)
+	}
+}
+
+// A refresh, which a timer runs, gives an ephemeral VM stopped until the next
+// boot its new disk and leaves it stopped, though it is enabled; up starts it.
+func TestRefreshLeavesAVMStoppedUntilBoot(t *testing.T) {
+	const run1 = "spawnah-lab-vm-run1.service"
+	f := newFixture(t)
+	f.env.root = true
+	f.env.cacheDir = filepath.Join(f.dir, "images")
+	f.writeSpec("project = \"lab\"\n[vm.run1]\nimage = \"quay.io/example/a:1\"\nephemeral = true\n")
+	c, err := config.Load(f.specPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := resource.FromConfig(c)[0]
+	r.ImageDigest = "sha256:" + strings.Repeat("0", 64)
+	file := unit.Render(r, unit.Options{Bin: "/usr/local/bin/spawnah", UnitDir: f.env.unitDir})
+	if err := os.WriteFile(file.Path, []byte(file.Content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	disk := filepath.Join(f.env.dataRoot, resource.VMDir("lab", "run1"), "disk.raw")
+	if err := os.MkdirAll(filepath.Dir(disk), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(disk, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	moved := func(to string) {
+		now := "sha256:" + strings.Repeat(to, 64)
+		f.env.digest = func(context.Context, string, string) (string, error) { return now, nil }
+		f.env.run = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			if args[0] == "image" {
+				return []byte(now + " id-" + now[7:19] + "\n"), nil
+			}
+			return nil, nil
+		}
+	}
+	sd := f.env.systemd.(*fakeState)
+	sd.stopped = map[string]bool{run1: true}
+	sd.detail = map[string]string{run1: stopped(shownBetween)}
+	if code, out, _ := f.do("stop", "-f", f.specPath, "--until-boot", "run1"); code != exitOK {
+		t.Fatalf("stop: code %d\n%s", code, out)
+	}
+	starts := []string{"enable " + run1, "start " + run1}
+	moved("a")
+	if code, out, calls := f.do("refresh", "-f", f.specPath); code != exitOK || len(calls) != 0 || !strings.Contains(out, "vm.run1: putting a new disk by") {
+		t.Errorf("refresh: code %d, %q\n%s", code, calls, out)
+	}
+	if code, out, calls := f.do("up", "-f", f.specPath); code != exitOK || !slices.Equal(calls, starts) {
+		t.Errorf("up: code %d, %q\n%s", code, calls, out)
+	}
+	// Started since and down again, it is as any other that is not up.
+	sd.detail[run1] = stopped(shownMaxUptime)
+	moved("b")
+	if code, out, calls := f.do("refresh", "-f", f.specPath); code != exitOK || !slices.Equal(calls, starts) {
+		t.Errorf("refresh once started: code %d, %q\n%s", code, calls, out)
 	}
 }

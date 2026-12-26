@@ -38,7 +38,7 @@ Remove everything in the spec's project, disks included
 Start the VMs and containers named: spawnah start NAME...
 .TP
 .B stop
-Stop the VMs and containers named, until they are started again, by start or by up: spawnah stop NAME...
+Stop the VMs and containers named, until they are started again, by start or by up, or with \-\-until\-boot only until the host next boots: spawnah stop [\-\-until\-boot] NAME...
 .TP
 .B restart
 Restart the VMs and containers named, or start them
@@ -122,6 +122,9 @@ up, destroy: do not ask before destroying data
 .B \-v
 Show the output of a command that failed
 .SS Flags of one command
+.TP
+.B stop \-\-until\-boot
+Leave them to start at the host's next boot.
 .TP
 .BI "export \-o " "DIR"
 Write the files under this directory.
