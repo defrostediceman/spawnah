@@ -369,7 +369,11 @@ Success; for
 the host matches the spec.
 .TP
 .B 1
-An error.
+An error; for
+.BR plan ,
+also that
+.B up
+would refuse the plan on this host.
 .TP
 .B 2
 .B plan

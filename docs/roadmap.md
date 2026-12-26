@@ -71,6 +71,7 @@ From the same operators, once their runners were on spawnah.
 | A unit changed by hand, or disabled, shows in the plan | Built. Each unit records a sum of what spawnah wrote, and `up` puts it back |
 | A VM keeps its disk where it can | Built. A larger `disk` grows it, and an `image` pinned to the digest the disk was built from is the same disk. Both were a replace, which lost it |
 | A VM that keeps its disk upgrades itself | Built. bootc's own way: a moved tag is a note in the plan, not a replace, so the plan stays clean and no other change to the VM costs its disk. `vm.NAME.upgrade = "rebuild"` has `up` rebuild it, as before |
+| `plan` says what `up` would refuse | Built. One set of checks for both, which names everything wrong at once and exits 1. A plan that looked fine was refused by `up` for a missing credential file, one at a time |
 | One VM's disk built again on demand | Built. `up --replace VM` plans a replace for the VM named, whatever else has or has not changed. Not a command of its own: it is the same plan and the same question as any replace |
 | Secure Boot with the operator's own keys | Built. `vm.NAME.secure_boot_vars` names a file of firmware variables holding those keys, and the VM's variables start as a copy of it. The firmware itself stays the host's |
 | Forwarding without masquerade | Built. `network.NAME.mode = "routed"`: guests keep their own addresses and the outside reaches them |

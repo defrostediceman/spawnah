@@ -150,7 +150,8 @@ key is all that protects it: hence the `umask`.
   into a file in memory for the length of the command, for root only, and
   removed when the command ends. `--name` does not matter for it. `plan` as
   an ordinary user cannot decrypt it and says that it could not check the
-  images; `up` and `refresh` stop if they cannot.
+  images; `up` and `refresh` stop if they cannot, and `plan` as root says
+  that `up` would.
 
 What this protects and what it does not:
 
@@ -159,7 +160,8 @@ What this protects and what it does not:
   VM's while the VM runs, the login for pulling while a command runs.
 - `up` tries each encrypted file before it stops anything, so a file that
   will not decrypt, or was encrypted under another name, is said then and
-  not found at the VM's next start. One that stops decrypting later, after a
+  not found at the VM's next start. `plan` tries them as well when it is run
+  as root. One that stops decrypting later, after a
   TPM reset for instance, keeps the VM from starting, and `status` says so.
 - Root on the host can decrypt everything: this keeps secrets out of
   backups, images and stray reads, not from the host's administrator.

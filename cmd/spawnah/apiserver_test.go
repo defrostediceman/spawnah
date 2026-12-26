@@ -270,6 +270,33 @@ func TestAPIList(t *testing.T) {
 	}
 }
 
+// An Apply refused before anything was done says each reason, by resource.
+func TestAPIApplySaysEveryProblem(t *testing.T) {
+	f := apiFixture(t)
+	f.env.root = true
+	vm := `{"image": "quay.io/fedora/fedora-bootc:45", "data": "64M"}`
+	for _, name := range []string{"r1", "r2"} {
+		path := filepath.Join(f.env.dataRoot, resource.DataPath("lb0", name))
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, nil, 0o600), os.Truncate(path, 128<<20)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := f.call(1000, "Apply", map[string]any{"namespace": "lab-a", "expected_revision": "",
+		"spec": json.RawMessage(`{"network": {"seg": {"mode": "switch"}}, "vm": {"r1": ` + vm + `, "r2": ` + vm + `}}`)})
+	errs, _ := param(r, "errors").([]any)
+	if errorOf(r) != "" || param(r, "complete") != false || len(errs) != 2 {
+		t.Fatalf("apply: %v", r)
+	}
+	for i, id := range []string{"vm.r1", "vm.r2"} {
+		if e := errs[i].(map[string]any); e["id"] != id || !strings.HasPrefix(e["message"].(string), "the data disk is 128M") || e["hint"] == "" {
+			t.Errorf("%s: %v", id, e)
+		}
+	}
+	if units, _ := os.ReadDir(f.env.unitDir); len(units) != 0 {
+		t.Errorf("%d units written", len(units))
+	}
+}
+
 // A client's VM whose tag has moved is left to upgrade itself, as in a spec
 // file, unless it asks for the rebuild, which loses data.
 func TestAPIUpgrade(t *testing.T) {

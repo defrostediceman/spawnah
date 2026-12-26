@@ -104,6 +104,9 @@ failed, has the spec `{}`.
 - `Apply` returns the revision afterwards, also when some resources failed.
   Then `complete` is false and `errors` names them. Retry with the returned
   revision.
+- What can be found wrong before anything is changed, such as a data disk
+  larger than the spec's, stops `Apply` before it starts, with an entry in
+  `errors` for each. `Plan` does not report these.
 - If the reply was lost, `List` returns the revision and `complete`, which
   is false while the host differs from the spec last applied.
 - A caller that disconnects, or sends nothing, never means "delete".

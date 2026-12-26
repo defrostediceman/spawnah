@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/defrostediceman/spawnah/internal/config"
+	"github.com/defrostediceman/spawnah/internal/hint"
 	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/image"
 	"github.com/defrostediceman/spawnah/internal/plan"
@@ -2068,9 +2069,18 @@ mode = "switch"
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
+	// Found with the plan's other problems, before anything is done.
+	clash := plan.Diff(resource.FromConfig(c), f.existing())
+	if problems, _ := f.a.Check(context.Background(), clash); len(problems) != 1 || problems[0].ID != "network.clash" || hint.Of(problems[0]) == "" {
+		t.Errorf("check: %v", problems)
+	}
+	calls := len(f.sd.calls)
+	err = f.a.Apply(context.Background(), clash)
 	if err == nil || !strings.Contains(err.Error(), "another network's on this host") || strings.Contains(err.Error(), "victim") {
 		t.Fatalf("clash: %v", err)
+	}
+	if len(f.sd.calls) != calls {
+		t.Errorf("something was done first: %q", f.sd.calls[calls:])
 	}
 	if _, err := os.Stat(filepath.Join(f.unitDir, resource.UnitName("lab", resource.KindNetwork, "clash"))); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the clashing network's unit was written: %v", err)

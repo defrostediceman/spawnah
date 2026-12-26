@@ -21,6 +21,7 @@ func TestImportCommand(t *testing.T) {
 	f := newFixture(t)
 	f.env.root = true
 	f.env.cacheDir = filepath.Join(f.dir, "images")
+	f.env.dataRoot = "" // which would go before cacheDir
 	// What qemu-img says of a file it is told the format of.
 	told := `{"format":"raw"}`
 	f.env.run = func(_ context.Context, name string, args ...string) ([]byte, error) {

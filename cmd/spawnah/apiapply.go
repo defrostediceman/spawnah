@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/defrostediceman/spawnah/internal/apply"
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/hint"
 	"github.com/defrostediceman/spawnah/internal/host"
@@ -110,12 +112,18 @@ func (s *apiServer) writeRecord(project, ns string, spec json.RawMessage, made m
 }
 
 // run applies actions, and says which failed. A plan refused before
-// anything was done is one failure.
+// anything was done has a failure for each thing it was refused for.
 func (s *apiServer) run(ctx context.Context, cfg *config.Config, actions []plan.Action) []failure {
 	var failed []failure
 	e := s.e
 	e.failed = func(id string, err error) { failed = append(failed, failure{id, err}) }
-	if err := e.applyLocked(ctx, cfg, actions, e.vmspawnCheck(ctx, actions)); err != nil && len(failed) == 0 {
+	err := e.applyLocked(ctx, cfg, actions, e.vmspawnCheck(ctx, actions))
+	var refused *apply.Refused
+	if errors.As(err, &refused) {
+		for _, p := range refused.Problems {
+			failed = append(failed, failure{p.ID, p.Err})
+		}
+	} else if err != nil && len(failed) == 0 {
 		failed = append(failed, failure{specIDRe.FindString(err.Error()), err})
 	}
 	e.dropSuperseded(superseded(actions))
