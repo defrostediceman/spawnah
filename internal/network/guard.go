@@ -177,7 +177,7 @@ var (
 )
 
 func applyGuard(bridge string, rules []guardRule, apart bool) error {
-	c, err := nftables.New()
+	c, err := newRules()
 	if err != nil {
 		return err
 	}
@@ -205,6 +205,9 @@ func applyGuard(bridge string, rules []guardRule, apart bool) error {
 		c.AddRule(&nftables.Rule{Table: t, Chain: between, Exprs: apartRule(bridge)})
 	}
 	if err := c.Flush(); err != nil {
+		if guardIntact(bridge, rules, apart) {
+			return nil // as in applyFirewall
+		}
 		return fmt.Errorf("nftables bridge table %s: %w", t.Name, err)
 	}
 	return nil
