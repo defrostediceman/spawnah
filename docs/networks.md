@@ -4,7 +4,8 @@ spawnah serves DHCP on a packet socket, so a host firewall cannot block it.
 
 - On a `nat` network guests can open connections to the outside and to the
   host. Nothing outside can open one to a guest, but by a
-  [published port](#published-ports).
+  [published port](#published-ports). `block` keeps them from
+  [what you name](#what-guests-may-reach).
 - On a `routed` network the host forwards between the guests and the outside
   in both directions and changes no address. The outside needs a route to
   the subnet by way of the host, or a guest's packets leave and nothing
@@ -36,7 +37,8 @@ spawnah serves DHCP on a packet socket, so a host firewall cannot block it.
 - With `isolate_guests = true` the VMs on a network do not reach each other
   at all, in IPv4 or IPv6: not directly, and not by way of the host. It is
   for VMs that share a network only because they share a way out. On a
-  `nat` or `routed` network each still reaches the host and the outside. On an
+  `nat` or `routed` network each still reaches the host and the outside, but
+  for what is in `block`. On an
   `isolated` one, which already keeps guests from the host, what is left is
   VMs that only the host can open connections to. A network that cannot
   install these rules does not start. Only VMs' own taps are kept apart:
@@ -67,6 +69,67 @@ spawnah serves DHCP on a packet socket, so a host firewall cannot block it.
   keeps using it until it next renews, up to half an hour, unless restarted.
 - A subnet must not overlap any other network the host is on, another
   project's included.
+
+## What guests may reach
+
+The guests of a `nat` or `routed` network can open connections to anything the
+host can reach: the internet, and also the router, a NAS, the host itself and
+its other networks. `block` takes some of that away:
+
+```toml
+[network.ci]
+subnet = "10.60.0.0/24"
+block  = ["private", "host", "192.0.2.0/24"]
+```
+
+| Entry | What the guests open no connection to |
+|---|---|
+| `"private"` | `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10` (carrier-grade NAT, and overlay networks that use it) and `169.254.0.0/16` (link-local, a cloud's metadata server too) |
+| `"host"` | The host, at every address it has, the network's gateway among them, and whatever the host sends on elsewhere, such as a port it publishes |
+| An IPv4 network | That network. One address is a `/32` |
+
+- New connections are dropped, with no answer, so a program in the guest waits
+  until it gives up. Replies pass: the host still opens connections to the
+  guests, and so does whatever else could before, by a published port or on a
+  `routed` network by their addresses.
+- A blocked address is blocked by any way round: at a port of the host's that
+  leads there, or on another network of spawnah's. An address of the host's
+  that is in a blocked network is blocked too, as its LAN address and the
+  gateway are with `"private"`.
+- Guests on the same network still reach each other, whatever is blocked:
+  `isolate_guests` is for that.
+- DHCP goes on. The DNS servers it gives the guests stay in reach on port 53,
+  UDP and TCP, and on no other port, though they are often on the LAN or are
+  the host. They follow the host's within a second. One the host has given up
+  stays in reach for another hour, until every guest has renewed its lease. A
+  container has its DNS servers from when it started: restart it if the host
+  has moved to others. With `default_route = false` DHCP gives no DNS servers,
+  and none is let through.
+- The rules are in the network's own nftables table, looked at every second and
+  put back with the others. A network that cannot install them does not start.
+- Changing `block` restarts the network and the guests on it. No connection a
+  guest had, such as a UDP one from a fixed port, is a way past the new rules:
+  what the guest sends on it is dropped. The host also forgets those that left
+  by another address, as all do that leave a `nat` network, so nothing more
+  comes back on them. On others, to the host or from a `routed` network, what
+  the other end goes on sending may still arrive until it gives up. The same
+  holds for what guests opened while something had removed the rules.
+- If the host cannot be made to forget them, the network goes on and says so in
+  its journal. Guests still send nothing on them, but what the other end
+  sends may arrive until they run out, a few minutes after the last packet for
+  UDP. A guest that asks a DNS server from the same port as before the change
+  may get no answer until then.
+
+It has limits:
+
+- It holds what comes in by this network. A VM with another card, on a network
+  that blocks less or on a host bridge, goes round it by that card, and so can
+  a guest beside it that uses it as a router.
+- The DNS servers still answer, so a guest can look up names on the LAN, and
+  pass data out in lookups.
+- It is IPv4 only. IPv6 is off on the bridges of these networks and what
+  guests send of it is dropped, as above.
+- Root on the host can do anything, a change of these rules included.
 
 ## Published ports
 

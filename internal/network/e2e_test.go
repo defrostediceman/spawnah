@@ -286,6 +286,18 @@ func TestE2EFirewallRulesRoundTrip(t *testing.T) {
 			}
 		}
 	}
+	for _, mode := range []Mode{NAT, Routed} {
+		fw := firewall{bridge: bridge, subnet: subnet, mode: mode, block: Block{Nets: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}},
+			dns: []netip.Addr{netip.MustParseAddr("10.0.0.1")}}
+		for _, fw.block.Host = range []bool{false, true} {
+			if err := applyFirewall(fw); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := firewallIntact(fw); err != nil || !ok {
+				t.Fatalf("%v, blocking %+v: intact %v, %v", mode, fw.block, ok, err)
+			}
+		}
+	}
 	mac := net.HardwareAddr{2, 0, 0, 0, 0, 9}
 	rules := []guardRule{{port: "vt-a", mac: mac, ips: []netip.Addr{netip.MustParseAddr("10.199.0.9")}}}
 	if err := applyGuard(bridge, rules, true); err != nil {

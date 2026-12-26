@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -120,7 +121,12 @@ type fwdLab struct {
 	host, a, b, other netns.NsHandle
 }
 
-const fwdBridge = "sp-fwdtest"
+const (
+	fwdBridge    = "sp-fwdtest"
+	secondBridge = "sp-fwdtwo"
+)
+
+var secondSubnet = netip.MustParsePrefix("10.78.0.0/24")
 
 func (l *fwdLab) in(ns netns.NsHandle, f func()) {
 	l.t.Helper()
@@ -195,13 +201,48 @@ func newFwdLab(t *testing.T) *fwdLab {
 	return l
 }
 
+// addSecond puts ns on a second network of the host's, at 10.78.0.20.
+func (l *fwdLab) addSecond(ns netns.NsHandle) {
+	t := l.t
+	t.Helper()
+	l.in(l.host, func() {
+		attrs := netlink.NewLinkAttrs()
+		attrs.Name = secondBridge
+		br := &netlink.Bridge{LinkAttrs: attrs}
+		must(t, netlink.LinkAdd(br))
+		a, err := netlink.ParseAddr("10.78.0.1/24")
+		must(t, err)
+		must(t, netlink.AddrAdd(br, a))
+		must(t, netlink.LinkSetUp(br))
+		v := &netlink.Veth{LinkAttrs: netlink.NewLinkAttrs(), PeerName: "eth1", PeerNamespace: netlink.NsFd(ns)}
+		v.Name = "vt-c"
+		must(t, netlink.LinkAdd(v))
+		must(t, netlink.LinkSetMaster(v, br))
+		must(t, netlink.LinkSetUp(v))
+	})
+	l.in(ns, func() {
+		eth1, err := netlink.LinkByName("eth1")
+		must(t, err)
+		a, err := netlink.ParseAddr("10.78.0.20/24")
+		must(t, err)
+		must(t, netlink.AddrAdd(eth1, a))
+		must(t, netlink.LinkSetUp(eth1))
+		must(t, netlink.RouteAdd(&netlink.Route{LinkIndex: eth1.Attrs().Index, Gw: net.ParseIP("10.78.0.1")}))
+	})
+}
+
 // serve answers each connection and datagram to the ports with the name and
 // who it is from.
 func (l *fwdLab) serve(ns netns.NsHandle, name string, ports ...int) {
 	l.t.Helper()
+	l.serveAt(ns, name, "", ports...)
+}
+
+func (l *fwdLab) serveAt(ns netns.NsHandle, name, addr string, ports ...int) {
+	l.t.Helper()
 	l.in(ns, func() {
 		for _, p := range ports {
-			tcp, err := net.Listen("tcp4", fmt.Sprintf(":%d", p))
+			tcp, err := net.Listen("tcp4", fmt.Sprintf("%s:%d", addr, p))
 			must(l.t, err)
 			go func() {
 				for {
@@ -214,7 +255,7 @@ func (l *fwdLab) serve(ns netns.NsHandle, name string, ports ...int) {
 					_ = c.Close()
 				}
 			}()
-			udp, err := net.ListenPacket("udp4", fmt.Sprintf(":%d", p))
+			udp, err := net.ListenPacket("udp4", fmt.Sprintf("%s:%d", addr, p))
 			must(l.t, err)
 			go func() {
 				buf := make([]byte, 16)
@@ -262,16 +303,20 @@ type question struct {
 
 func (l *fwdLab) check(when string, questions ...question) {
 	l.t.Helper()
+	var asked sync.WaitGroup
 	for _, q := range questions {
-		got := l.ask(q.from, q.proto, q.addr)
-		// A link may be slow to come up on a busy machine.
-		for end := time.Now().Add(5 * time.Second); got == "" && q.want != "" && time.Now().Before(end); {
-			got = l.ask(q.from, q.proto, q.addr)
-		}
-		if got != q.want {
-			l.t.Errorf("%s: %s, %s to %s: answered %q, want %q", when, q.what, q.proto, q.addr, got, q.want)
-		}
+		asked.Go(func() {
+			got := l.ask(q.from, q.proto, q.addr)
+			// A link may be slow to come up on a busy machine.
+			for end := time.Now().Add(5 * time.Second); got == "" && q.want != "" && time.Now().Before(end); {
+				got = l.ask(q.from, q.proto, q.addr)
+			}
+			if got != q.want {
+				l.t.Errorf("%s: %s, %s to %s: answered %q, want %q", when, q.what, q.proto, q.addr, got, q.want)
+			}
+		})
 	}
+	asked.Wait()
 }
 
 // A published port reaches the guest from outside and from the host, and
@@ -357,36 +402,14 @@ func TestForwardConnections(t *testing.T) {
 
 	// A guest of another network reaches a published port as the outside does,
 	// from an address of the host's, unless its own network lets nothing out.
-	sub2 := netip.MustParsePrefix("10.78.0.0/24")
-	l.in(l.host, func() {
-		attrs := netlink.NewLinkAttrs()
-		attrs.Name = "sp-fwdtwo"
-		br := &netlink.Bridge{LinkAttrs: attrs}
-		must(t, netlink.LinkAdd(br))
-		a, err := netlink.ParseAddr("10.78.0.1/24")
-		must(t, err)
-		must(t, netlink.AddrAdd(br, a))
-		must(t, netlink.LinkSetUp(br))
-		v := &netlink.Veth{LinkAttrs: netlink.NewLinkAttrs(), PeerName: "eth1", PeerNamespace: netlink.NsFd(l.b)}
-		v.Name = "vt-c"
-		must(t, netlink.LinkAdd(v))
-		must(t, netlink.LinkSetMaster(v, br))
-		must(t, netlink.LinkSetUp(v))
-	})
 	l.in(l.b, func() {
 		eth0, err := netlink.LinkByName("eth0")
 		must(t, err)
 		must(t, netlink.LinkSetDown(eth0))
-		eth1, err := netlink.LinkByName("eth1")
-		must(t, err)
-		a, err := netlink.ParseAddr("10.78.0.20/24")
-		must(t, err)
-		must(t, netlink.AddrAdd(eth1, a))
-		must(t, netlink.LinkSetUp(eth1))
-		must(t, netlink.RouteAdd(&netlink.Route{LinkIndex: eth1.Attrs().Index, Gw: net.ParseIP("10.78.0.1")}))
 	})
+	l.addSecond(l.b)
 	for mode, want := range map[Mode]string{NAT: "a:443 from 10.77.0.1", Isolated: ""} {
-		must(t, applyFirewall(firewall{bridge: "sp-fwdtwo", subnet: sub2, mode: mode}))
+		must(t, applyFirewall(firewall{bridge: secondBridge, subnet: secondSubnet, mode: mode}))
 		l.check(fmt.Sprintf("a guest of another network, %v", mode), question{l.b, "it", "tcp", "192.0.2.1:8443", want},
 			question{l.b, "it", "tcp", "10.77.0.20:443", ""})
 	}
@@ -657,6 +680,27 @@ func TestMostForwards(t *testing.T) {
 	fw := fwdNAT(true, mostPorts()...)
 	fw.bridge = "sp-as-long-as-is"[:15]
 	atLimits(t, fw)
+}
+
+// Each guest has rules that hold it to its address, and a network may have
+// many guests.
+func TestGuardOfManyGuests(t *testing.T) {
+	if !inNamespaces(t) {
+		return
+	}
+	defer func(size int) { netlinkBuffer = size }(netlinkBuffer)
+	for _, size := range []int{netlinkBuffer, 212992} {
+		netlinkBuffer = size
+		var rules []guardRule
+		for i := range byte(40) {
+			rules = append(rules, guardRule{port: fmt.Sprintf("vt-%d", i), mac: net.HardwareAddr{0x52, 0x54, 0, 0, 0, i}, ips: []netip.Addr{netip.AddrFrom4([4]byte{10, 77, 0, 2 + i})}})
+		}
+		must(t, removeGuard(fwdBridge))
+		must(t, applyGuard(fwdBridge, rules, true))
+		if !guardIntact(fwdBridge, rules, true) {
+			t.Errorf("buffers of %d: the rules are not there", size)
+		}
+	}
 }
 
 // Ports the kernel will not take do not keep the network's other rules from

@@ -84,6 +84,9 @@ type Network struct {
 	// IsolateGuests is omitted when off so that networks made before the
 	// setting existed keep their hash, and are not restarted for it.
 	IsolateGuests bool `json:"isolate_guests,omitempty"`
+	// Block is what the guests may open no connection to, as the spec has it,
+	// and omitted when there is nothing, likewise.
+	Block []string `json:"block,omitempty"`
 	// NoDefaultRoute is omitempty, so networks that give one keep their hash.
 	NoDefaultRoute bool `json:"no_default_route,omitempty"`
 	// Containers was set while a container was on the network, so that the
@@ -395,6 +398,7 @@ func FromConfig(c *config.Config) []Resource {
 			Gateway: n.Prefix.Addr().Next(),
 
 			IsolateGuests:  n.IsolateGuests,
+			Block:          n.Block,
 			NoDefaultRoute: n.DefaultRoute != nil && !*n.DefaultRoute,
 		}
 		r := Resource{Project: c.Project, Kind: KindNetwork, Name: name, Hash: hash(netVersion(spec), spec), Network: spec}

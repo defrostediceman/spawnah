@@ -31,6 +31,9 @@ type Config struct {
 	Guests func() ([]Guest, error)
 	// IsolateGuests keeps the VMs on the network from reaching each other.
 	IsolateGuests bool
+	// Block is what the guests of a NAT or routed network may open no
+	// connection to. The DNS servers DHCP gives them stay reachable.
+	Block Block
 	// NoDefaultRoute leaves the router out of DHCP offers.
 	NoDefaultRoute bool
 	Logf           func(format string, args ...any)
@@ -61,6 +64,9 @@ func (m Mode) String() string {
 func (c Config) validate() error {
 	if c.Bridge == "" {
 		return errors.New("no bridge name")
+	}
+	if !c.Block.empty() && c.Mode != NAT && c.Mode != Routed {
+		return fmt.Errorf("a network that is %s has nothing to block", c.Mode)
 	}
 	if c.Mode == Switch {
 		if c.Subnet.IsValid() || c.IsolateGuests {
@@ -113,8 +119,13 @@ func Run(ctx context.Context, c Config) error {
 		// is not published until it is.
 		return slices.DeleteFunc(g.forwards(), func(f Forward) bool { return !c.Subnet.Contains(f.Guest) })
 	}
+	dhcp := newDHCPServer(pool, c.Mode != Isolated, !c.NoDefaultRoute, c.Logf)
 	rules := func() firewall {
-		return firewall{bridge: c.Bridge, subnet: c.Subnet, mode: c.Mode, apart: c.IsolateGuests, forwards: published()}
+		fw := firewall{bridge: c.Bridge, subnet: c.Subnet, mode: c.Mode, apart: c.IsolateGuests, forwards: published(), block: c.Block}
+		if !c.Block.empty() {
+			fw.dns = dhcp.given()
+		}
+		return fw
 	}
 	// A kernel that cannot publish the ports is asked again every second.
 	installed, refused, err := installFirewall(rules())
@@ -127,13 +138,16 @@ func Run(ctx context.Context, c Config) error {
 	if err := cutStale(installed); err != nil {
 		c.Logf("%v", err)
 	}
+	// What guests send is blocked whether or not this can be done.
+	if err := cutBlocked(installed); err != nil {
+		c.Logf("%v", err)
+	}
 	g.sync(true)
 	// The guard is a protection a network may have to do without, on a
 	// kernel that cannot take its rules.
 	if c.IsolateGuests && !g.working() {
 		return fmt.Errorf("network %s: the rules that keep its guests apart could not be installed", c.Bridge)
 	}
-	dhcp := newDHCPServer(pool, c.Mode != Isolated, !c.NoDefaultRoute, c.Logf)
 	dhcp.granted = func() { g.sync(false) }
 	srv, stopped, err := dhcp.serve(c.Bridge)
 	if err != nil {

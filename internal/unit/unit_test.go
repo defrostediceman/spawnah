@@ -701,6 +701,26 @@ func TestIsolateGuestsUnit(t *testing.T) {
 	}
 }
 
+// What a network blocks reaches netd and its hash; one with nothing blocked
+// keeps its unit and hash.
+func TestBlockUnit(t *testing.T) {
+	network := func(rest string) resource.Resource {
+		c, err := config.Parse("project = \"lab\"\n[network.lan]\nsubnet = \"10.50.0.0/24\"\n"+rest, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resource.FromConfig(c)[0]
+	}
+	plain, blocks := network(""), network("block = [\"private\", \"host\"]\n")
+	wantAll(t, "blocking", render(blocks, opts(t)).Content, " --network lan --block host,private\n", `"block":["host","private"]`)
+	if other := network("block = [\"host\", \"private\"]\n"); other.Hash != blocks.Hash || blocks.Hash == plain.Hash {
+		t.Errorf("hashes: %s, in another order %s, with nothing blocked %s", blocks.Hash, other.Hash, plain.Hash)
+	}
+	if got := render(plain, opts(t)).Content; strings.Contains(got, "block") || network("block = []\n").Hash != plain.Hash {
+		t.Errorf("a network that blocks nothing:\n%s", got)
+	}
+}
+
 // default_route = false reaches netd; a network that did not ask keeps its
 // unit and hash.
 func TestNoDefaultRouteUnit(t *testing.T) {

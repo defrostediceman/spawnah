@@ -65,6 +65,10 @@ func TestDiffSameAs(t *testing.T) {
 	if got := Diff([]resource.Resource{d}, []host.Existing{e}); len(got) != 1 || strings.Join(got[0].Changes, ",") != "isolate_guests" {
 		t.Errorf("changes = %v, want only isolate_guests", got)
 	}
+	d.Network = &resource.Network{Mode: "nat", Block: []string{"host"}}
+	if got := Diff([]resource.Resource{d}, []host.Existing{e}); len(got) != 1 || describe(got[0]) != "update: block (restarts the network and what is on it)" {
+		t.Errorf("a changed block: %+v", got)
+	}
 }
 
 func TestDiffOpsAndOrder(t *testing.T) {

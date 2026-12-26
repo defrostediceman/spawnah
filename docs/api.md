@@ -87,6 +87,10 @@ machine says it is, is the host's to say too. Refused:
 - a network whose bridge name, a short hash of the project's and the
   network's names, is another project's network's: give it another name.
 
+A network's `block` is allowed: it only takes away from what the client's own
+guests can reach. It is the client's to leave out, so it does not protect the
+host's networks from a client.
+
 A VM whose image's tag has moved is [left to upgrade
 itself](images.md#when-an-image-moves), and `Plan` has no action for it. With
 `"upgrade": "rebuild"` it is a `replace`, which loses data; `Reset` rebuilds

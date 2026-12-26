@@ -178,7 +178,7 @@ func (e *SpecError) Error() string { return e.Message }
 var allowed = map[string][]string{
 	"":             {"network", "vm"},
 	"network":      {"*"},
-	"network.*":    {"mode", "subnet", "isolate_guests", "default_route"},
+	"network.*":    {"mode", "subnet", "isolate_guests", "block", "default_route"},
 	"vm":           {"*"},
 	"vm.*":         {"image", "upgrade", "disk_import", "cpus", "memory", "disk", "networks", "autostart", "restart", "labels", "depends_on", "mac", "ip", "cards", "log_console", "tpm", "secure_boot", "firmware", "console", "display", "ephemeral", "max_uptime", "healthy_status", "data", "install", "inject"},
 	"vm.*.cards[]": {"network", "mac", "ip"},
