@@ -251,19 +251,80 @@ func TestInstallOptions(t *testing.T) {
 	if !strings.HasSuffix(p.calls[len(p.calls)-1], want) {
 		t.Errorf("install = %q", p.calls[len(p.calls)-1])
 	}
-	// Each set of options has a disk of its own; the default's is the one
-	// cached before there were options.
+	// Each set of options has a disk of its own.
 	plain, err := b.Base(context.Background(), "quay.io/example/os:1", 1<<20, Options{}, false)
 	if err != nil || plain == with {
 		t.Errorf("default disk %s, with options %s, %v", plain, with, err)
 	}
-	if cacheKey(testDigest, 1<<20, Options{}) != cacheKey(testDigest, 1<<20, Options{Filesystem: "xfs"}) {
+	if cacheKey("", testDigest, 1<<20, Options{}) != cacheKey("", testDigest, 1<<20, Options{Filesystem: "xfs"}) {
 		t.Error("xfs said outright is not the default's disk")
 	}
 	// Disks cached on hosts are named by this: a change here builds every
 	// one of them again. Not to be updated to make a test pass.
-	if got := cacheKey(testDigest, 1<<20, Options{}); got != "216de6ed9917640b2b4899d6aaab35a0" {
-		t.Errorf("the default disk's cache key changed: %s", got)
+	for name, want := range map[string]string{"": "216de6ed9917640b2b4899d6aaab35a0", "quay.io/example/os:1": "9ce6410762674eb4b4b3d680eee73657"} {
+		if got := cacheKey(name, testDigest, 1<<20, Options{}); got != want {
+			t.Errorf("the default disk's cache key for %q changed: %s", name, got)
+		}
+	}
+}
+
+// Two names for one image each have a disk of their own, as the guest upgrades
+// itself along the name its disk was installed with.
+func TestCachedDiskIsOneNames(t *testing.T) {
+	const size = 1 << 20
+	base := func(b *Builder, name string) string {
+		t.Helper()
+		path, err := b.Base(context.Background(), name, size, Options{}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := noteOf(path); got.Image != name || got.Digest != testDigest {
+			t.Errorf("%s was given a disk noted as %+v", name, got)
+		}
+		return path
+	}
+	installs := func(p *fakePodman) string {
+		var names []string
+		for _, c := range p.calls {
+			if _, after, ok := strings.Cut(c, "--target-imgref "); ok {
+				names = append(names, strings.Fields(after)[0])
+			}
+		}
+		return strings.Join(names, " ")
+	}
+	const tag, other, pinned = "quay.io/example/os:1", "quay.io/example/os:stable", "quay.io/example/os@" + testDigest
+
+	p := &fakePodman{}
+	b := &Builder{Run: p.run, CacheDir: t.TempDir(), Logf: t.Logf}
+	paths := map[string]bool{}
+	for range 2 {
+		for _, name := range []string{tag, other, pinned} {
+			paths[base(b, name)] = true
+		}
+	}
+	if got := installs(p); len(paths) != 3 || got != tag+" "+other+" "+pinned {
+		t.Errorf("%d disks, installed as %s", len(paths), got)
+	}
+	if cached, err := List(b.CacheDir); err != nil || len(cached) != 3 {
+		t.Errorf("listed %+v, %v", cached, err)
+	}
+
+	// A disk cached before its key held the name goes on serving the name in
+	// its note, whichever that is, and no other; with no note, none.
+	p = &fakePodman{}
+	b = &Builder{Run: p.run, CacheDir: t.TempDir(), Logf: t.Logf}
+	old := filepath.Join(b.CacheDir, cacheKey("", testDigest, size, Options{})+".raw")
+	if err := errors.Join(createSparse(old, size), writeNote(old, tag, testDigest, Options{})); err != nil {
+		t.Fatal(err)
+	}
+	if base(b, other) == old || base(b, tag) != old || installs(p) != other {
+		t.Errorf("beside an older disk of %s, installed as %s", tag, installs(p))
+	}
+	if err := os.Remove(notePath(old)); err != nil {
+		t.Fatal(err)
+	}
+	if base(b, tag) == old || noteOf(old).Image != "" {
+		t.Error("a disk with no note was taken for the name's")
 	}
 }
 

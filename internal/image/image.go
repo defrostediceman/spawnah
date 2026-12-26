@@ -85,17 +85,23 @@ func PullArgs(image, authFile string, mustPull bool) []string {
 }
 
 // Base pulls image and returns the path of its base disk at size bytes,
-// building the disk if it is not cached.
+// building the disk if it is not cached. The guest upgrades itself along the
+// name its disk was installed with, so a cached disk serves that name alone.
 func (b *Builder) Base(ctx context.Context, image string, size uint64, opts Options, mustPull bool) (string, error) {
 	digest, id, err := b.pull(ctx, image, mustPull, "{{.Digest}} {{.Id}}")
 	if err != nil {
 		return "", err
 	}
 
-	base := filepath.Join(b.CacheDir, cacheKey(digest, size, opts)+".raw")
+	base := filepath.Join(b.CacheDir, cacheKey(image, digest, size, opts)+".raw")
+	// One filed before the name was part of the key is its note's name's. With
+	// no note there is no telling, and it is not used.
+	old := filepath.Join(b.CacheDir, cacheKey("", digest, size, opts)+".raw")
+	if _, err := os.Stat(old); err == nil && noteOf(old).Image == image {
+		base = old
+	}
 	if _, err := os.Stat(base); err == nil {
-		// A disk from before notes were written gets its note now, while
-		// what it was built from is known.
+		// A disk whose note has gone gets it again.
 		if _, err := os.Stat(notePath(base)); errors.Is(err, os.ErrNotExist) {
 			if err := writeNote(base, image, digest, opts); err != nil {
 				return "", err
@@ -170,12 +176,16 @@ func Name(path string) string { return strings.TrimSuffix(filepath.Base(path), "
 
 // BuiltFrom is the digest of the image the cached disk at path was built
 // from, as its note has it; empty if it has no note.
-func BuiltFrom(path string) string {
+func BuiltFrom(path string) string { return noteOf(path).Digest }
+
+// noteOf is the note of the cached disk at path, empty if it has none that can
+// be read.
+func noteOf(path string) Cached {
 	var c Cached
-	if note, err := os.ReadFile(notePath(path)); err == nil && json.Unmarshal(note, &c) == nil { //nolint:gosec // a disk of the cache's
-		return c.Digest
+	if note, err := os.ReadFile(notePath(path)); err != nil || json.Unmarshal(note, &c) != nil { //nolint:gosec // a disk of the cache's
+		return Cached{}
 	}
-	return ""
+	return c
 }
 
 func notePath(disk string) string { return strings.TrimSuffix(disk, ".raw") + ".json" }
@@ -307,12 +317,17 @@ func Remove(cacheDir, name string) error {
 	return nil
 }
 
-func cacheKey(digest string, size uint64, opts Options) string {
+// cacheKey names a cached disk. With no image it is the key of disks cached
+// before the image's name was part of it.
+func cacheKey(image, digest string, size uint64, opts Options) string {
 	key := fmt.Appendf(nil, "%s\n%d\n%s\n", digest, size, opts.filesystem())
 	// Only what differs from the default is added, so disks cached before
 	// the options existed are still found.
 	if opts.Bootloader != "" || opts.Composefs || len(opts.KernelArgs) > 0 {
 		key = fmt.Appendf(key, "%s\n%t\n%q\n", opts.Bootloader, opts.Composefs, opts.KernelArgs)
+	}
+	if image != "" {
+		key = fmt.Appendf(key, "image %q\n", image)
 	}
 	sum := sha256.Sum256(key)
 	return hex.EncodeToString(sum[:])[:32]

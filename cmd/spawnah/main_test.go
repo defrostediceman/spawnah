@@ -1919,3 +1919,50 @@ func testOneVMFailsTheRestAreDone(t *testing.T, cmd string) {
 		t.Errorf("vm.b's refresh failed, but the cached disk it is still on is gone: %v\n%s", err, out)
 	}
 }
+
+// VMs of one image name share one cached disk, through a refresh as when they
+// are made, and one of another name for the same image has a disk of its own.
+// images shows whose each is, and prune keeps both.
+func TestCachedDiskSharedByName(t *testing.T) {
+	f := newFixture(t)
+	f.env.root = true
+	f.env.cacheDir = filepath.Join(f.dir, "images")
+	f.writeSpec("project = \"lab\"\n[vm.a]\nimage = \"quay.io/example/os:1\"\nephemeral = true\n" +
+		"[vm.b]\nimage = \"quay.io/example/os:1\"\nephemeral = true\n[vm.c]\nimage = \"quay.io/example/os:stable\"\nephemeral = true\n")
+	now := "sha256:" + strings.Repeat("a", 64)
+	f.env.digest = func(context.Context, string, string) (string, error) { return now, nil }
+	var installed []string
+	f.env.run = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		switch args[0] {
+		case "image":
+			return []byte(now + " id-" + now[7:19] + "\n"), nil
+		case "run":
+			installed = append(installed, args[slices.Index(args, "--target-imgref")+1])
+		}
+		return nil, nil
+	}
+	in := func(args ...string) string {
+		t.Helper()
+		f.out.Reset()
+		installed = nil
+		if code := run(f.env, args); code != exitOK {
+			t.Fatalf("%q: code %d\n%s", args, code, f.out.String())
+		}
+		return f.out.String()
+	}
+	for _, c := range []struct{ cmd, digest string }{{"up", "a"}, {"refresh", "b"}} {
+		now = "sha256:" + strings.Repeat(c.digest, 64)
+		out := in(c.cmd, "-y", "-f", f.specPath)
+		if strings.Join(installed, " ") != "quay.io/example/os:1 quay.io/example/os:stable" {
+			t.Errorf("%s: built disks for %q\n%s", c.cmd, installed, out)
+		}
+		out = in("images")
+		if strings.Count(out, "quay.io/") != 2 || !regexp.MustCompile(`quay.io/example/os:1 .* lab/a, lab/b\n`).MatchString(out) ||
+			!regexp.MustCompile(`quay.io/example/os:stable .* lab/c\n`).MatchString(out) {
+			t.Errorf("after %s:\n%s", c.cmd, out)
+		}
+		if out := in("images", "prune"); !strings.Contains(out, "0 disk(s) removed") || !strings.Contains(out, "2 kept") {
+			t.Errorf("prune after %s:\n%s", c.cmd, out)
+		}
+	}
+}

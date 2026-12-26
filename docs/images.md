@@ -89,11 +89,13 @@ image = "localhost/lab-base:1"
   them is matched with what it was made from by the cache's note of it, so
   nothing is replaced or restarted for that alone.
 
-The disk built from an image is kept, so the next VM from the same image,
-size and install options is a copy and not a build. The disk is built from
-the image podman had for the name when it was looked up, by its ID, so a
-name that moves during the build does not change what the disk holds; the
-VM's own `bootc upgrade` still follows the name. `destroy` leaves these
+The disk built from an image is kept, so the next VM with the same `image`,
+size and install options is a copy and not a build. Another name for the same
+image, such as a second tag or its digest, gets a disk of its own, since the
+guest's own `bootc upgrade` follows the name its disk was installed with. The
+disk is built from the image podman had for the name when it was looked up, by
+its ID, so a name that moves during the build does not change what the disk
+holds; the guest still follows the name. `destroy` leaves these
 disks where they are. `sudo spawnah images` lists them with what each was
 built from and the VMs, of any project, that were copied from it:
 
