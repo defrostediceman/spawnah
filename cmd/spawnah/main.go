@@ -698,7 +698,7 @@ func (e env) diff(cfg *config.Config, desired []resource.Resource, existing []ho
 		}
 	}
 	for _, a := range plan.DiffReplacing(want, have, e.replace) {
-		if a.Kind() == resource.KindNetwork && a.Op != plan.Create && a.Op != plan.Start {
+		if a.Kind() == resource.KindNetwork && a.Op != plan.Create && a.Op != plan.Start && !a.UnitOnly {
 			fmt.Fprintf(e.stderr, "note: %s is left as it is with -l: changing it restarts the VMs and containers on it; run without -l for it\n", a.ID())
 			held++
 			continue

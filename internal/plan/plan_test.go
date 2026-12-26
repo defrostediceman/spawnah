@@ -15,6 +15,7 @@ import (
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/resource"
+	"github.com/defrostediceman/spawnah/internal/unit"
 )
 
 func net(name, hash string) resource.Resource {
@@ -68,6 +69,50 @@ func TestDiffSameAs(t *testing.T) {
 	d.Network = &resource.Network{Mode: "nat", Block: []string{"host"}}
 	if got := Diff([]resource.Resource{d}, []host.Existing{e}); len(got) != 1 || describe(got[0]) != "update: block (restarts the network and what is on it)" {
 		t.Errorf("a changed block: %+v", got)
+	}
+}
+
+// A network's unit that an older version wrote is written again without a
+// restart, and one that is started is written again first. No guest's is.
+func TestDiffDatedUnit(t *testing.T) {
+	c, err := config.Parse("project = \"lab\"\n[network.lan]\nsubnet = \"10.50.0.0/24\"\n[vm.web]\nimage = \"x\"\nnetworks = [\"lan\"]\n"+
+		"[container.dns]\nimage = \"x\"\ncommand = [\"/bin/dns\"]\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	desired := resource.FromConfig(c)
+	var now, old []host.Existing
+	for _, r := range desired {
+		if r.Container != nil {
+			r.Container.Run = &resource.Run{Argv: []string{"/bin/dns"}}
+		}
+		e := have(r)
+		e.Spec, e.Content = r.SpecJSON(), unit.Render(r, unit.Options{Bin: "/opt/spawnah"}).Content
+		now = append(now, e)
+		e.Content = strings.Replace(e.Content, "[Service]\n", "[Service]\nNice=1\n", 1)
+		old = append(old, e)
+	}
+	if got := Diff(desired, now); len(got) != 0 {
+		t.Errorf("want no actions, got %s", summarise(got))
+	}
+	got := Diff(desired, old)
+	if len(got) != 1 || got[0].ID() != "network.lan" || got[0].Op != Update || !got[0].UnitOnly || got[0].Destructive() ||
+		describe(got[0]) != "update: unit file (as this version of spawnah writes it, with no restart)" {
+		t.Errorf("a unit of an older version: %+v", got)
+	}
+	i := slices.IndexFunc(old, func(e host.Existing) bool { return e.Kind == resource.KindNetwork })
+	old[i].Disabled = true
+	if got := Diff(desired, old); len(got) != 1 || got[0].Op != Start || got[0].UnitOnly ||
+		describe(got[0]) != "enable (running, but kept from starting at boot); unit file (as this version of spawnah writes it, with no restart)" {
+		t.Errorf("one kept from boot: %+v", got)
+	}
+	old[i].Active = false
+	if got := Diff(desired, old); len(got) != 1 || !strings.HasPrefix(describe(got[0]), "start (stopped); unit file (") {
+		t.Errorf("a stopped one: %+v", got)
+	}
+	old[i].Edited = true
+	if got := Diff(desired, old); len(got) != 1 || got[0].Op != Update || got[0].UnitOnly {
+		t.Errorf("one changed by hand: %+v", got)
 	}
 }
 

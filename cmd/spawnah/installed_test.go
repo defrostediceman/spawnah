@@ -84,6 +84,18 @@ func TestStartStopWithoutSpec(t *testing.T) {
 			t.Errorf("%q: code %d, %q\n%s", c.args, code, calls, out)
 		}
 	}
+	// A network that has failed is started for itself, or systemd would refuse
+	// it, and the VM with it.
+	const lan = "spawnah-lab-net-lan.service"
+	sd.failed, sd.disabled = map[string]bool{lan: true}, nil
+	if code, out, calls := f.do("start", "lab/db"); code != exitOK || !slices.Equal(calls, []string{"start " + lan, "enable " + db, "start " + db}) {
+		t.Errorf("on a failed network: code %d, %q\n%s", code, calls, out)
+	}
+	sd.failOn = "start " + lan
+	if code, out, calls := f.do("start", "lab/db"); code != exitError || len(calls) != 1 || !strings.Contains(out, "network.lan: systemd said no") {
+		t.Errorf("on one that fails again: code %d, %q\n%s", code, calls, out)
+	}
+	sd.failed, sd.failOn = nil, ""
 	sd.stopped = nil
 	if code, out, calls := f.do("start", "manual"); code != exitOK || len(calls) != 0 {
 		t.Errorf("start of a running manual VM: code %d, %q\n%s", code, calls, out)

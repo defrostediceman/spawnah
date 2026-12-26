@@ -71,6 +71,15 @@ systemd-networkd's, can run on the host's other links.
   keeps using it until it next renews, up to half an hour, unless restarted.
 - A subnet must not overlap any other network the host is on, another
   project's included.
+- A network that fails to start, as one may whose host is still booting, is
+  tried again for about 20 seconds, and the guests on it wait. After six
+  failures in ten minutes it is left down. `up`, or `start` with the name of a
+  guest on it, tries it again at once. `systemctl start` is refused until the
+  ten minutes are over or `systemctl reset-failed` has been run on it.
+- The same limit counts for a network that is up, if its program keeps being
+  killed. Once that is left down, the guests on it run on, but with no DHCP
+  server: a guest loses its address when its lease of an hour ends. A guest
+  that stops meanwhile stays down until `up` or `start`.
 
 ## What guests may reach
 

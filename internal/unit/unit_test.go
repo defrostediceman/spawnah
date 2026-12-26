@@ -94,6 +94,8 @@ func TestNetworkUnit(t *testing.T) {
 	wantAll(t, "service", f.Content,
 		"Type=notify",
 		"RestartMode=direct",
+		"StartLimitIntervalSec=600\nStartLimitBurst=6\n\n[Service]\n",
+		"RestartSec=1\nRestartSteps=5\nRestartMaxDelaySec=8\n",
 		"ExecStart=/usr/local/bin/spawnah internal netd --bridge "+lan.Network.Bridge+
 			" --subnet 10.50.0.0/24 --mode nat --leases /var/lib/spawnah/lab/nets/lan/leases.json"+
 			" --units "+o.UnitDir+" --project lab --network lan\n",
@@ -106,6 +108,54 @@ func TestNetworkUnit(t *testing.T) {
 	r := rs["network.dmz"]
 	r.Network = &routed
 	wantAll(t, "routed", render(r, o).Content, "--mode routed")
+}
+
+// oldNetwork is a network's unit as spawnah wrote it before it had systemd
+// try one that fails for longer.
+func oldNetwork(content string) string {
+	return strings.NewReplacer("StartLimitIntervalSec=600\nStartLimitBurst=6\n", "",
+		"RestartSec=1\nRestartSteps=5\nRestartMaxDelaySec=8\n", "").Replace(content)
+}
+
+// What is written again of a network's unit is what systemd alone reads: not
+// what it runs, which may be a spawnah elsewhere, nor its record. The unit is
+// then as good as one written now, and is not written a third time.
+func TestRetext(t *testing.T) {
+	rs, o := resources(t), opts(t)
+	lan := rs["network.lan"]
+	now := render(lan, o).Content
+	old, _, _ := strings.Cut(oldNetwork(now), "Sum=")
+	if !strings.Contains(old, "\nRestartMode=direct\n\n[Install]") {
+		t.Fatalf("not the unit as it was:\n%s", old)
+	}
+	for _, was := range []string{old, old + "Sum=" + host.Sum(old) + "\n"} {
+		if got, ok := Retext(was, lan); !ok || got != now {
+			t.Errorf("%v, got:\n%s\nwant:\n%s", ok, got, now)
+		}
+	}
+	other := lan
+	other.Hash, other.SameAs = "later", []string{lan.Hash}
+	elsewhere := strings.Replace(old, "/usr/local/bin/spawnah", "\"/opt/a b/spawnah\"", 1)
+	got, ok := Retext(elsewhere, other)
+	if want, _, _ := strings.Cut(strings.Replace(now, "/usr/local/bin/spawnah", "\"/opt/a b/spawnah\"", 1), "Sum="); !ok || got != want+"Sum="+host.Sum(want)+"\n" {
+		t.Errorf("%v, got:\n%s", ok, got)
+	}
+	for name, u := range map[string]struct {
+		content string
+		r       resource.Resource
+	}{
+		"as it is written now": {now, lan},
+		"written again":        {got, other},
+		"by another spawnah":   {strings.Replace(now, "/usr/local/bin/spawnah", "/opt/spawnah", 1), lan},
+		"a VM's":               {strings.Replace(render(rs["vm.web"], o).Content, "KillMode=mixed\n", "", 1), rs["vm.web"]},
+		"with no record":       {"[Service]\nExecStart=/bin/true\n", lan},
+		"that runs nothing":    {"[Service]\n\n[X-Spawnah]\nName=lan\n", lan},
+		"none":                 {"", lan},
+	} {
+		if got, ok := Retext(u.content, u.r); ok || got != u.content {
+			t.Errorf("a unit %s is written again:\n%s", name, got)
+		}
+	}
 }
 
 // A switch's daemon is given its bridge and nothing to serve, and a container
