@@ -278,7 +278,7 @@ networks = ["vm-lan"]
 	f.out.Reset()
 	e := f.env
 	e.json = true
-	if err := cmdHostStatus(context.Background(), e, false); err != nil {
+	if _, err := cmdHostStatus(context.Background(), e, false); err != nil {
 		t.Fatal(err)
 	}
 	var st struct{ Resources []statusRow }

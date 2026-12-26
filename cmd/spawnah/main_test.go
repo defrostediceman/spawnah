@@ -44,6 +44,7 @@ type fakeState struct {
 	failed   map[string]bool
 	disabled map[string]bool
 	health   map[string]string
+	detail   map[string]string
 	calls    []string
 	// failOn, if set, fails the call it is, such as "stop UNIT".
 	failOn string
@@ -51,6 +52,13 @@ type fakeState struct {
 
 func (s *fakeState) Health(_ context.Context, unit string) (int, []credFailure) {
 	return parseHealth(s.health[unit])
+}
+
+func (s *fakeState) Detail(ctx context.Context, unit string) unitDetail {
+	if shown, ok := s.detail[unit]; ok {
+		return parseDetail(shown)
+	}
+	return unitDetail{active: s.State(ctx, unit), result: "success", started: true}
 }
 
 func (s *fakeState) Disabled(_ context.Context, unit string) bool { return s.disabled[unit] }
