@@ -15,11 +15,6 @@ updates:
     groups: {tools: {patterns: ["*"]}}
     commit-message: {prefix: build, include: scope}
     schedule: {interval: weekly}
-  - package-ecosystem: gomod
-    directory: /tools/nfpm
-    allow: [{dependency-name: github.com/goreleaser/nfpm/v2, dependency-type: all}]
-    commit-message: {prefix: build, include: scope}
-    schedule: {interval: weekly}
   - package-ecosystem: docker
     directory: /tools
     commit-message: {prefix: build, include: scope}

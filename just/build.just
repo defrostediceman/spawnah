@@ -1,7 +1,6 @@
 # The binaries & RPMs, & the checks on them
 
 fedora_image := shell(_pin, root / "tools/Containerfile", "fedora")
-nfpm := "go tool -modfile=tools/nfpm/go.mod nfpm"
 
 _lib := '''
 version() {
@@ -29,7 +28,7 @@ build out=dist:
     mkdir -p "{{ out }}"
     for arch in amd64 arm64; do gobuild "{{ out }}" "$v" "$arch"; done
 
-# RPMs of the binaries in dir, for dnf and for system extensions
+# RPMs of the binaries in dir, for dnf and for system extensions, built by the shared rpm-build recipe
 [group('ci')]
 [positional-arguments]
 rpm dir=dist:
@@ -37,28 +36,14 @@ rpm dir=dist:
     set -euo pipefail
     {{ _lib }}
     dir=$(realpath "${1:-{{ dist }}}") v=$(version)
-    # substituted into sed and YAML below
-    [[ "$dir" =~ ^[A-Za-z0-9._/+-]+$ ]] || { echo "rpm: $dir: use a plainer path" >&2; exit 1; }
     v=${v#v}
     if ! [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
         [[ -z "${RELEASE_TAG:-}" ]] || { echo "rpm: no RPM version for $RELEASE_TAG" >&2; exit 1; }
         v=0.0.0-dev
     fi
-    epoch=$(git log -1 --format=%ct 2>/dev/null || echo 0)
     rm -f "$dir"/spawnah-*.rpm
-    for arch in amd64 arm64; do
-        case $arch in
-            amd64) rpmarch=x86_64 firmware=edk2-ovmf recommends="swtpm-tools, seabios-bin, qemu-device-display-virtio-vga, virtiofsd" ;;
-            arm64) rpmarch=aarch64 firmware=edk2-aarch64 recommends="swtpm-tools, qemu-device-display-virtio-gpu-pci, virtiofsd" ;;
-        esac
-        conf="$dir/.nfpm-$arch.yaml"
-        sed -e "s|@ARCH@|$arch|" -e "s|@VERSION@|$v|" -e "s|@BIN@|$dir/spawnah-linux-$arch|" \
-            -e "s|@FIRMWARE@|$firmware|" -e "s|@RECOMMENDS@|$recommends|" packaging/nfpm.yaml > "$conf"
-        # the file's name keeps the tag's "-": GitHub renames a "~"
-        GO_OUT="$dir" just go env SOURCE_DATE_EPOCH="$epoch" \
-            {{ nfpm }} package -f "$conf" -p rpm -t "$dir/spawnah-$v-1.$rpmarch.rpm"
-        rm "$conf"
-    done
+    actions=$({{ just_executable() }} --justfile {{ justfile() }} _actions)
+    {{ just_executable() }} --justfile "$actions/just/shared.just" --working-directory "{{ root }}" rpm-build packaging/spawnah.spec "$v" "$dir"
     ls "$dir"/*.rpm
 
 # A systemd-sysext image of each RPM in dir, for image-based hosts such as bootc: the RPM's files,
@@ -91,7 +76,7 @@ sysext dir=dist:
         tree=$work/$arch
         mkdir "$tree"
         # the RPM's files as it installs them, owned by root; scriptlets are left out, as the host's
-        # systemd-tmpfiles makes what postinstall makes
+        # systemd-tmpfiles makes what %post makes
         podman run --rm --network=none -v "$r:/spawnah.rpm:ro,z" -v "$tree:/tree:z" {{ fedora_image }} \
             bash -euo pipefail -c 'umask 022; rpm2archive -n < /spawnah.rpm | tar -x -p --numeric-owner -C /tree'
         EXT_NAME=spawnah EXT_VERSION="$v" EXT_ARCH="$arch" EXT_TREE="$tree" EXT_FILE="spawnah_${v}_$arch.raw" \
@@ -204,7 +189,8 @@ rpm-check dir=dist:
             [[ "$arch" == x86_64 ]] || firmware=edk2-aarch64
             grep -qx "$firmware" <<<"$needs" || { echo "$r: needs $firmware" >&2; exit 1; }
             while IFS= read -r need; do
-                [[ -z "$need" || "$need" == rpmlib\(* ]] && continue
+                # /bin/sh runs the scriptlet: a path is not in the metadata fetched above, and every Fedora has it
+                [[ -z "$need" || "$need" == rpmlib\(* || "$need" == /bin/sh ]] && continue
                 [[ -n "$(dnf -q -C repoquery --forcearch="$arch" --arch="$arch,noarch" --whatprovides "$need")" ]] \
                     || { echo "$r: nothing in Fedora provides $need" >&2; exit 1; }
             done <<<"$needs"
