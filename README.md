@@ -83,8 +83,10 @@ rpm -q gpg-pubkey --qf '%{version} %{summary}\n' | grep defrostediceman
 
 They hold `/usr/bin/spawnah`, a
 `tmpfiles.d` file for spawnah's directories, firewalld's `spawnah` zone,
-completion for bash, zsh and fish, and the manual page, all under `/usr`,
-and run nothing at install beyond `systemd-tmpfiles`. Elsewhere,
+timers that [keep guests on the current image](docs/vms.md#moving-to-a-new-image)
+and [check for trouble](docs/usage.md#checking-for-trouble), off until you
+enable them, completion for bash, zsh and fish, and the manual page, all under
+`/usr`, and run nothing at install beyond `systemd-tmpfiles`. Elsewhere,
 `spawnah completion bash|zsh|fish` prints a shell's completion script.
 
 For image-based hosts, such as bootc or Fedora Atomic, each release also has
@@ -119,33 +121,43 @@ newer image is installed the same way.
 
 systemd-sysupdate can keep it up to date instead, with `Verify=yes`: from
 v0.13.0, each release's `SHA256SUMS` is also signed as `SHA256SUMS.gpg` by
-[defrostediceman's sums key](https://github.com/defrostediceman/actions#sums-signing-key),
-fingerprint `8C6B7F56D40A521D14B12B90A119E03F2C621DB5`, which the host needs in
-`/etc/systemd/import-pubring.pgp`. That file, once there, is read in place of
-an `/etc/systemd/import-pubring.gpg`: put any keys that holds in it too. A
-transfer such as
-`/etc/sysupdate.spawnah.d/spawnah.transfer`, with `systemd-sysupdate -C spawnah update`:
+[defrostediceman's sums key](https://github.com/defrostediceman/actions#sums-signing-key).
+The host needs that key, not in its ASCII form, in
+`/etc/systemd/import-pubring.pgp`:
 
-```ini
-[Transfer]
-Verify=yes
-
-[Source]
-Type=url-file
-Path=https://github.com/defrostediceman/spawnah/releases/latest/download/
-MatchPattern=spawnah_@v_%a.raw
-
-[Target]
-Type=regular-file
-Path=/var/lib/extensions.d/
-MatchPattern=spawnah_@v_%a.raw
-CurrentSymlink=/var/lib/extensions/spawnah.raw
-InstancesMax=2
+```bash
+curl -fsSL https://raw.githubusercontent.com/defrostediceman/actions/main/SUMS-GPG-KEY-defrostediceman -o sums-key.asc
+gpg --show-keys --with-colons sums-key.asc | awk -F: '/^fpr:/ {print $10; exit}'
+# 8C6B7F56D40A521D14B12B90A119E03F2C621DB5
+gpg --dearmor < sums-key.asc | sudo tee -a /etc/systemd/import-pubring.pgp >/dev/null
 ```
 
-It keeps two versions in `/var/lib/extensions.d`, and points
-`/var/lib/extensions/spawnah.raw` at the newest, so only that one merges;
-`systemd-sysext refresh` then takes it up. `latest` skips prereleases.
+That file, once there, is read in place of an
+`/etc/systemd/import-pubring.gpg`: put any keys that holds in it too.
+
+The extension brings [its transfer file](packaging/spawnah.transfer), which
+does nothing where it is. Copied into `/etc`, it has sysupdate look after
+spawnah:
+
+```bash
+sudo install -D -m 0644 /usr/share/spawnah/spawnah.transfer /etc/sysupdate.spawnah.d/spawnah.transfer
+sudo /usr/lib/systemd/systemd-sysupdate -C spawnah update
+sudo systemd-sysext refresh
+```
+
+- It keeps two versions in `/var/lib/extensions.d`, and points
+  `/var/lib/extensions/spawnah.raw` at the newest, in place of an image put
+  there by hand. Remove one there under any other name, or both are merged.
+  `latest` skips prereleases.
+- `sudo systemctl enable --now systemd-sysupdate-update.timer` does this
+  unattended, every few hours. It updates everything the host has a transfer
+  file for, not only spawnah. Where it is on already, the copy is what adds
+  spawnah to it, so leave the copy out if another tool updates spawnah.
+- Copy the file, do not link to it: sysupdate deletes the images of a
+  transfer file that has gone, as this one has while the extension is not
+  merged. For the same reason, to stop, remove all of
+  `/etc/sysupdate.spawnah.d`, not only the file in it.
+- The RPM does not have the file: sysupdate would put the extension over it.
 
 ### Updating
 

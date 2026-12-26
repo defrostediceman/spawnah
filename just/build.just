@@ -50,7 +50,9 @@ rpm dir=dist:
 # for any distribution with systemd 252 or later, and the RPM's architecture, built from the RPM's
 # unpacked files by the shared ext recipe (mkosi's tools, no packages installed): a disk image of an
 # erofs file system & its dm-verity hash tree, unsigned, which systemd-sysext's default image policy
-# merges. Its needs, such as QEMU, are not in it: the host has them. Named as systemd-sysupdate's
+# merges, and then reloads systemd for the units in it. It alone has a transfer file for
+# systemd-sysupdate, to be copied into /etc: on a host with the RPM, sysupdate would put the image
+# over it. Its needs, such as QEMU, are not in it: the host has them. Named as systemd-sysupdate's
 # pattern spawnah_@v_%a.raw reads it: spawnah_0.11.0_x86-64.raw.
 [group('ci')]
 [positional-arguments]
@@ -77,9 +79,11 @@ sysext dir=dist:
         mkdir "$tree"
         # the RPM's files as it installs them, owned by root; scriptlets are left out, as the host's
         # systemd-tmpfiles makes what %post makes
-        podman run --rm --network=none -v "$r:/spawnah.rpm:ro,z" -v "$tree:/tree:z" {{ fedora_image }} \
-            bash -euo pipefail -c 'umask 022; rpm2archive -n < /spawnah.rpm | tar -x -p --numeric-owner -C /tree'
+        podman run --rm -i --network=none -v "$r:/spawnah.rpm:ro,z" -v "$tree:/tree:z" {{ fedora_image }} \
+            bash -euo pipefail -c 'umask 022; rpm2archive -n < /spawnah.rpm | tar -x -p --numeric-owner -C /tree
+                install -D -m 0644 /dev/stdin /tree/usr/share/spawnah/spawnah.transfer' < packaging/spawnah.transfer
         EXT_NAME=spawnah EXT_VERSION="$v" EXT_ARCH="$arch" EXT_TREE="$tree" EXT_FILE="spawnah_${v}_$arch.raw" \
+            EXT_RELOAD_MANAGER=1 \
             SOURCE_DATE_EPOCH="$epoch" GITHUB_OUTPUT= \
             {{ just_executable() }} --justfile "$actions/just/shared.just" --working-directory "{{ root }}" ext-build "$dir"
     done
@@ -87,8 +91,9 @@ sysext dir=dist:
 
 # Each sysext image is a disk image of one erofs partition of the RPM's architecture & its dm-verity
 # hash tree, which checks against the root hash its partitions are named by, and holds exactly its
-# RPM's files, owned by root, and an extension-release for any distribution and the RPM's
-# architecture, marked strict=false; every path has an SELinux label, the root root_t (read where
+# RPM's files, owned by root, systemd-sysupdate's transfer file where sysupdate does not look for
+# one, and an extension-release for any distribution and the RPM's architecture, which has systemd
+# read the units, marked strict=false; every path has an SELinux label, the root root_t (read where
 # this host's SELinux does not hide them, as on GitHub's runners); and this machine's spawnah runs
 # from it
 [group('ci')]
@@ -98,13 +103,14 @@ sysext-check dir=dist:
     d=$(realpath -e "{{ dir }}")
     # erofsfuse mounts each image's file system as the systemd-sysext of a host would
     podman run --rm --security-opt label=disable --device /dev/fuse --cap-add SYS_ADMIN \
-        -v "$d:/dist:ro" {{ fedora_image }} bash -euo pipefail -c '
+        -v "$d:/dist:ro" -v "{{ root }}/packaging/spawnah.transfer:/spawnah.transfer:ro" {{ fedora_image }} bash -euo pipefail -c '
         fail() { echo "sysext-check: $1" >&2; exit 1; }
         dnf -q install -y --setopt=install_weak_deps=False erofs-fuse fuse3 attr cpio jq util-linux veritysetup diffutils >/dev/null 2>&1 \
             || fail "dnf could not install the tools to read the images"
         shopt -s failglob
         cd /dist
         id=/usr/lib/extension-release.d/extension-release.spawnah
+        transfer=/usr/share/spawnah/spawnah.transfer
         case $(uname -m) in x86_64) native=x86-64 ;; aarch64) native=arm64 ;; *) native=none ;; esac
         mnt=$(mktemp -d)
         trap "fusermount3 -u $mnt 2>/dev/null || true" EXIT
@@ -126,22 +132,23 @@ sysext-check dir=dist:
             veritysetup verify "$out/data" "$out/hash" "$hash" || fail "${raw[0]}: its data does not check against its verity root hash"
             rm "$out/data" "$out/hash"
             erofsfuse --offset="$doff" "${raw[0]}" "$mnt" >/dev/null 2>&1 || fail "${raw[0]}: its file system does not mount"
-            want=$( (rpm -qp --nosignature --qf "[%{FILEMODES:perms} %{FILENAMES}\n]" "${rpm[0]}"; echo "- $id") \
+            want=$( (rpm -qp --nosignature --qf "[%{FILEMODES:perms} %{FILENAMES}\n]" "${rpm[0]}"; echo "- $id"; echo "- $transfer") \
                 | awk "\$1 !~ /^d/ {print \$2}" | LC_ALL=C sort)
             got=$(cd "$mnt" && find . ! -type d -printf "/%P\n" | LC_ALL=C sort)
-            [[ $got == "$want" ]] || fail "${raw[0]} does not hold the files of ${rpm[0]}: $(diff <(echo "$want") <(echo "$got") || true)"
+            [[ $got == "$want" ]] || fail "${raw[0]} does not hold the files of ${rpm[0]} & the transfer file: $(diff <(echo "$want") <(echo "$got") || true)"
             release=$(<"$mnt$id")
-            [[ $release == "ID=_any"$'"'"'\n'"'"'"ARCHITECTURE=$arch"$'"'"'\n'"'"'"SYSEXT_SCOPE=system" ]] || fail "${raw[0]}: $id says: $release"
+            [[ $release == "ID=_any"$'"'"'\n'"'"'"ARCHITECTURE=$arch"$'"'"'\n'"'"'"SYSEXT_SCOPE=system"$'"'"'\n'"'"'"EXTENSION_RELOAD_MANAGER=1" ]] || fail "${raw[0]}: $id says: $release"
             [[ $(getfattr -h --absolute-names --only-values -n user.extension-release.strict "$mnt$id") == false ]] \
                 || fail "${raw[0]}: $id is not marked strict=false, so it merges only as spawnah.raw"
             [[ $(stat -c %u:%g:%a "$mnt/usr/bin/spawnah") == 0:0:755 ]] || fail "${raw[0]}: spawnah has the wrong owner or mode"
             notroot=$(cd "$mnt" && find . \( ! -uid 0 -o ! -gid 0 \) -printf "/%P\n" | head -5)
             [[ -z $notroot ]] || fail "${raw[0]}: not owned by root: $(echo $notroot)"
+            [[ $(stat -c %a "$mnt$transfer") == 644 ]] && cmp -s /spawnah.transfer "$mnt$transfer" || fail "${raw[0]}: $transfer is not the one in packaging, mode 644"
             mkdir "$out/rpm"
             rpm2cpio "${rpm[0]}" > "$out/payload.cpio"
             (cd "$out/rpm" && cpio -idm --quiet < "$out/payload.cpio")
             while IFS= read -r f; do
-                [[ $f == "$id" ]] && continue
+                [[ $f == "$id" || $f == "$transfer" ]] && continue
                 [[ $(stat -c %a "$out/rpm$f") == "$(stat -c %a "$mnt$f")" ]] || fail "${raw[0]}: $f has not the mode it has in ${rpm[0]}"
                 cmp -s "$out/rpm$f" "$mnt$f" || fail "${raw[0]}: $f is not the one in ${rpm[0]}"
             done <<<"$want"
@@ -162,8 +169,9 @@ sysext-check dir=dist:
         [[ $(ls spawnah*.raw | wc -l) == 2 ]] || fail "not exactly the two images: $(ls spawnah*.raw)"
         echo "sysext-check: 2 images"'
 
-# Each RPM's files under /usr only, its needs all in Fedora, and the x86_64
-# one installed in a clean Fedora
+# Each RPM's files the ones listed here, its needs all in Fedora, and the x86_64
+# one installed in a clean Fedora: its units run the commands they are for, without a complaint from
+# systemd, and its timers are off, and once enabled start at boot from a system extension too
 [group('ci')]
 rpm-check dir=dist:
     #!/usr/bin/env bash
@@ -180,11 +188,25 @@ rpm-check dir=dist:
                 sleep 10
             done
         done
+        # all of them, so that nothing comes along that turns a timer on, such as a link in
+        # timers.target.wants, or that systemd-sysupdate reads
+        want=$(tr -d " " <<<"/usr/bin/spawnah
+        /usr/lib/firewalld/zones/spawnah.xml
+        /usr/lib/systemd/system/spawnah-check.service
+        /usr/lib/systemd/system/spawnah-check.timer
+        /usr/lib/systemd/system/spawnah-refresh@.service
+        /usr/lib/systemd/system/spawnah-refresh@.timer
+        /usr/lib/tmpfiles.d/spawnah.conf
+        /usr/share/bash-completion/completions/spawnah
+        /usr/share/fish/vendor_completions.d/spawnah.fish
+        /usr/share/licenses/spawnah/LICENSE
+        /usr/share/man/man1/spawnah.1
+        /usr/share/zsh/site-functions/_spawnah" | LC_ALL=C sort)
         for r in /rpms/spawnah-*.rpm; do
-            files=$(rpm -qlp --nosignature "$r")
             needs=$(rpm -qp --nosignature --requires --recommends "$r")
             arch=$(rpm -qp --nosignature --qf "%{ARCH}" "$r")
-            if grep -v "^/usr/" <<<"$files"; then echo "$r: files outside /usr" >&2; exit 1; fi
+            files=$(rpm -qlp --nosignature "$r" | LC_ALL=C sort)
+            [[ "$files" == "$want" ]] || { echo "$r: not the files it should hold: $(LC_ALL=C comm -3 <(echo "$want") <(echo "$files"))" >&2; exit 1; }
             firmware=edk2-ovmf
             [[ "$arch" == x86_64 ]] || firmware=edk2-aarch64
             grep -qx "$firmware" <<<"$needs" || { echo "$r: needs $firmware" >&2; exit 1; }
@@ -198,10 +220,24 @@ rpm-check dir=dist:
         # rpm 6 refuses a package with no GPG signature; these are signed with Cosign
         rpm -i --nodeps --nosignature /rpms/spawnah-*.x86_64.rpm
         spawnah version
-        for f in /usr/bin/spawnah /usr/lib/tmpfiles.d/spawnah.conf /usr/share/bash-completion/completions/spawnah \
-            /usr/share/zsh/site-functions/_spawnah /usr/share/fish/vendor_completions.d/spawnah.fish \
-            /usr/share/man/man1/spawnah.1; do
+        for f in $want; do
             test -s "$f" || { echo "rpm-check: $f is missing" >&2; exit 1; }
+        done
+        dnf -q install -y --setopt=install_weak_deps=False systemd >/dev/null 2>&1 \
+            || { echo "rpm-check: dnf could not install systemd to check the units" >&2; exit 1; }
+        for u in spawnah-{refresh@lab,check}.{service,timer}; do
+            said=$(systemd-analyze verify --man=no "$u" 2>&1) && [[ -z "$said" ]] \
+                || { echo "rpm-check: $u: $said" >&2; exit 1; }
+        done
+        runs() { # unit command
+            [[ "$(grep "^Exec" "/usr/lib/systemd/system/$1")" == "ExecStart=$2" ]] || { echo "rpm-check: $1 does not run $2" >&2; exit 1; }
+        }
+        runs spawnah-check.service "spawnah status --check"
+        runs spawnah-refresh@.service "spawnah refresh -f /etc/spawnah/%i.toml"
+        for u in spawnah-{refresh@lab,check}.timer; do
+            [[ "$(systemctl is-enabled "$u")" == disabled ]] || { echo "rpm-check: $u is not off by default" >&2; exit 1; }
+            systemctl -q enable "$u"
+            [[ -L "/etc/systemd/system/timers.target.upholds/$u" ]] || { echo "rpm-check: $u, enabled, is not upheld by timers.target" >&2; exit 1; }
         done
         [[ "$(spawnah completion bash)" == "$(< /usr/share/bash-completion/completions/spawnah)" ]] \
             || { echo "rpm-check: the bash completion is not what spawnah makes" >&2; exit 1; }
@@ -270,7 +306,8 @@ sysext-merge-test dir=dist:
     spec=$(mktemp --suffix=.toml)
     printf '%s\n' 'project = "lab"' '[vm_template.t]' 'image = "quay.io/example/x:1"' '[vm.a]' 'template = "t"' > "$spec"
     /usr/bin/spawnah config -f "$spec" | grep -qx '  \[vm.a\]' || { echo "sysext-merge-test: spawnah config did not fill the template in" >&2; exit 1; }
-    for f in /usr/lib/tmpfiles.d/spawnah.conf /usr/share/man/man1/spawnah.1 /usr/share/bash-completion/completions/spawnah; do
+    for f in /usr/lib/tmpfiles.d/spawnah.conf /usr/share/man/man1/spawnah.1 /usr/share/bash-completion/completions/spawnah \
+        /usr/lib/systemd/system/spawnah-{refresh@,check}.{service,timer}; do
         test -s "$f" || { echo "sysext-merge-test: $f is not merged" >&2; exit 1; }
     done
     echo "sysext-merge-test: merged and ran ${raw[0]##*/}"

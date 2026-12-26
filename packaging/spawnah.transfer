@@ -1,0 +1,19 @@
+# Keeps spawnah's system extension at the latest release with systemd-sysupdate, on a host that asks
+# for it. Only the extension brings this file, and sysupdate does not read it here: it would then
+# update spawnah on every host where its timer runs for something else. Copy it, do not link it:
+# sysupdate removes the images of a transfer file that has gone, as one in an extension can.
+#   install -D -m 0644 /usr/share/spawnah/spawnah.transfer /etc/sysupdate.spawnah.d/spawnah.transfer
+[Transfer]
+Verify=yes
+
+[Source]
+Type=url-file
+Path=https://github.com/defrostediceman/spawnah/releases/latest/download/
+MatchPattern=spawnah_@v_%a.raw
+
+[Target]
+Type=regular-file
+Path=/var/lib/extensions.d/
+MatchPattern=spawnah_@v_%a.raw
+CurrentSymlink=/var/lib/extensions/spawnah.raw
+InstancesMax=2

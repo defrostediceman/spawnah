@@ -1,0 +1,11 @@
+# Off until enabled: systemctl enable --now spawnah-check.timer
+[Unit]
+Description=Check spawnah's guests and networks every 5 minutes
+Documentation=https://github.com/defrostediceman/spawnah/blob/main/docs/usage.md#checking-for-trouble
+
+[Timer]
+OnCalendar=*:0/5
+
+[Install]
+# as in spawnah-refresh@.timer
+UpheldBy=timers.target

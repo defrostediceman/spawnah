@@ -236,20 +236,29 @@ variables start afresh with the new disk.
 container whose image is all that has moved, and the writing of a network's or
 VM's unit as a new version of spawnah has it, which restarts nothing. It leaves
 the rest to `up`, so it is safe to run unattended. A timer keeps the VMs and
-containers on the current image:
+containers on the current image. The RPM and the system extension bring it, off
+until it is enabled for a spec in `/etc/spawnah`, here `/etc/spawnah/lab.toml`:
 
-```ini
-# /etc/systemd/system/spawnah-refresh.service
-[Service]
-Type=oneshot
-ExecStart=/usr/local/bin/spawnah refresh -f /etc/spawnah/lab.toml
-
-# /etc/systemd/system/spawnah-refresh.timer
-[Timer]
-OnCalendar=*:0/15
-[Install]
-WantedBy=timers.target
+```bash
+sudo systemctl enable --now spawnah-refresh@lab.timer
 ```
+
+- It runs every 15 minutes. `systemctl edit spawnah-refresh@lab.timer` changes
+  that for one spec, and `systemctl edit spawnah-refresh@.timer` for all:
+
+  ```ini
+  [Timer]
+  OnCalendar=
+  OnCalendar=hourly
+  ```
+- `systemctl disable --now` turns it off. `systemctl stop` alone does not:
+  systemd starts an enabled one again at once.
+- Units of your own that do this, such as a `spawnah-refresh.timer`, go on as
+  they were. Turn them off when you enable this one, or both look.
+- With the binary alone, copy the files of
+  [`packaging/systemd`](../packaging/systemd) to `/etc/systemd/system`. They
+  run the `spawnah` in `/usr/local/bin` or `/usr/bin`; for one elsewhere,
+  change `ExecStart=`.
 
 A VM that keeps its disk is never touched by `refresh`: its guest [upgrades
 itself](images.md#how-a-guest-upgrades-itself), or with `upgrade = "rebuild"`

@@ -1,0 +1,8 @@
+# Fails when something of spawnah's on this host is wrong: OnFailure= in a drop-in sends the alert.
+[Unit]
+Description=Check spawnah's guests and networks for trouble
+Documentation=https://github.com/defrostediceman/spawnah/blob/main/docs/usage.md#checking-for-trouble
+
+[Service]
+Type=oneshot
+ExecStart=spawnah status --check
