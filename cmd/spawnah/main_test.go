@@ -199,31 +199,37 @@ func (f *fixture) dateNetwork(name string) {
 	}
 }
 
-// What the release before wrote is shown and written again once, by up alone,
-// and with nothing restarted; until then a refresh does what it did.
+// What the release before wrote is shown and written again once, by up or by a
+// refresh, which may be all that ever runs on a host, and with nothing
+// restarted.
 func TestUpgradedNetworkUnit(t *testing.T) {
 	f := newFixture(t)
 	f.env.root = true
 	f.writeSpec(strings.Replace(spec, `networks = ["lan"]`, "networks = [\"lan\"]\nephemeral = true\nlabels = { role = \"ci\" }", 1))
 	const update = "   ~ network.lan  update: unit file (as this version of spawnah writes it, with no restart)\n\nPlan: 1 to update.\n"
-	for _, only := range [][]string{nil, {"-l", "role=ci"}} {
+	for _, args := range [][]string{{"up"}, {"up", "-l", "role=ci"}, {"refresh"}, {"refresh", "-l", "role=ci"}} {
+		name, only := args[0], args[1:]
 		f.install()
 		f.dateNetwork("spawnah-lab-net-lan.service")
-		for range 2 {
-			if code, out, calls := f.do(append([]string{"plan", "-f", f.specPath}, only...)...); code != exitChanges || out != update || len(calls) != 0 {
-				t.Errorf("plan %q: code %d, %q\n%s", only, code, calls, out)
-			}
-			if code, out, calls := f.do(append([]string{"refresh", "-f", f.specPath}, only...)...); code != exitOK || len(calls) != 0 ||
-				!strings.Contains(out, "1 other change(s) are left for spawnah up") {
-				t.Errorf("refresh %q: code %d, %q\n%s", only, code, calls, out)
-			}
+		if code, out, calls := f.do(append([]string{"plan", "-f", f.specPath}, only...)...); code != exitChanges || out != update || len(calls) != 0 {
+			t.Errorf("plan %q: code %d, %q\n%s", only, code, calls, out)
 		}
-		if code, out, calls := f.do(append([]string{"up", "-f", f.specPath}, only...)...); code != exitOK || !strings.Contains(out, update) || len(calls) != 0 {
-			t.Errorf("up %q: code %d, %q\n%s", only, code, calls, out)
+		if code, out, calls := f.do(append([]string{name, "-f", f.specPath}, only...)...); code != exitOK || !strings.Contains(out, update) || len(calls) != 0 {
+			t.Errorf("%q: code %d, %q\n%s", args, code, calls, out)
 		}
 		if code, out := f.plan(); code != exitOK {
-			t.Errorf("plan after up %q: code %d\n%s", only, code, out)
+			t.Errorf("plan after %q: code %d\n%s", args, code, out)
 		}
+		if code, out, _ := f.do("refresh", "-f", f.specPath); code != exitOK || strings.Contains(out, "network.lan") || strings.Contains(out, "left for spawnah up") {
+			t.Errorf("refresh after %q: code %d\n%s", args, code, out)
+		}
+	}
+	// One that is down is left to up, which writes it again as it starts it.
+	f.install()
+	f.dateNetwork("spawnah-lab-net-lan.service")
+	f.env.systemd.(*fakeState).stopped = map[string]bool{"spawnah-lab-net-lan.service": true}
+	if code, out, calls := f.do("refresh", "-f", f.specPath); code != exitOK || len(calls) != 0 || !strings.Contains(out, "1 other change(s) are left for spawnah up") {
+		t.Errorf("refresh, of one that is down: code %d, %q\n%s", code, calls, out)
 	}
 }
 
