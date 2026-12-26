@@ -232,6 +232,23 @@ func openUp() error {
 	return nil
 }
 
+// onceGone does what the kernel refuses while a link of a container that
+// stopped a moment ago is on its way out: a NIC takes no ipvlan while it has a
+// macvlan, nor the other way round, nor one address or MAC twice.
+func onceGone(ctx context.Context, do func() error) error {
+	for end := time.Now().Add(5 * time.Second); ; {
+		err := do()
+		if !errors.Is(err, unix.EBUSY) && !errors.Is(err, unix.EADDRINUSE) || time.Now().After(end) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
 func addLink(ctx context.Context, h *netlink.Handle, ns netns.NsHandle, i int, l Link) error {
 	var mac net.HardwareAddr
 	if l.MAC != "" {
@@ -282,7 +299,7 @@ func addLink(ctx context.Context, h *netlink.Handle, ns netns.NsHandle, i int, l
 		if l.Kind == KindIpvlan {
 			link = &netlink.IPVlan{LinkAttrs: attrs, Mode: netlink.IPVLAN_MODE_L2}
 		}
-		if err := netlink.LinkAdd(link); err != nil {
+		if err := onceGone(ctx, func() error { return netlink.LinkAdd(link) }); err != nil {
 			return fmt.Errorf("making a %s on %s: %w", l.Kind, l.Parent, err)
 		}
 	case KindInterface:
@@ -308,7 +325,7 @@ func addLink(ctx context.Context, h *netlink.Handle, ns netns.NsHandle, i int, l
 	if err != nil {
 		return err
 	}
-	return h.LinkSetUp(inner)
+	return onceGone(ctx, func() error { return h.LinkSetUp(inner) })
 }
 
 // HostNICHeld says why the host needs the NIC: it is a port of a bridge or a
@@ -372,7 +389,7 @@ func configure(ctx context.Context, h *netlink.Handle, ns netns.NsHandle, i int,
 		return nil
 	}
 	if l.Kind != KindNetwork {
-		return configureFixed(h, i, l, logf)
+		return configureFixed(ctx, h, i, l, logf)
 	}
 	var ack *dhcpv4.DHCPv4
 	var ip netip.Addr
@@ -407,10 +424,10 @@ func configure(ctx context.Context, h *netlink.Handle, ns netns.NsHandle, i int,
 		gw, _ = netip.AddrFromSlice(routers[0].To4())
 	}
 	logf("%s: %s/%d on bridge %s", l.Name(i), ip, bits, l.Bridge)
-	return setAddress(h, l.Name(i), netip.PrefixFrom(ip, bits), gw, 100+i)
+	return setAddress(ctx, h, l.Name(i), netip.PrefixFrom(ip, bits), gw, 100+i)
 }
 
-func configureFixed(h *netlink.Handle, i int, l Link, logf func(string, ...any)) error {
+func configureFixed(ctx context.Context, h *netlink.Handle, i int, l Link, logf func(string, ...any)) error {
 	where := l.Parent
 	if l.Kind == KindBridge {
 		where = l.Bridge
@@ -420,16 +437,16 @@ func configureFixed(h *netlink.Handle, i int, l Link, logf func(string, ...any))
 	} else {
 		logf("%s: %s, %s on %s", l.Name(i), l.Address, l.Kind, where)
 	}
-	return setAddress(h, l.Name(i), l.Address, l.Gateway, 50)
+	return setAddress(ctx, h, l.Name(i), l.Address, l.Gateway, 50)
 }
 
-func setAddress(h *netlink.Handle, name string, addr netip.Prefix, gw netip.Addr, metric int) error {
+func setAddress(ctx context.Context, h *netlink.Handle, name string, addr netip.Prefix, gw netip.Addr, metric int) error {
 	link, err := h.LinkByName(name)
 	if err != nil {
 		return err
 	}
 	ipnet := &net.IPNet{IP: addr.Addr().AsSlice(), Mask: net.CIDRMask(addr.Bits(), 32)}
-	if err := h.AddrAdd(link, &netlink.Addr{IPNet: ipnet}); err != nil {
+	if err := onceGone(ctx, func() error { return h.AddrAdd(link, &netlink.Addr{IPNet: ipnet}) }); err != nil {
 		return fmt.Errorf("%s: setting %s: %w", name, addr, err)
 	}
 	if gw.IsValid() {
