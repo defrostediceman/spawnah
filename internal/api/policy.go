@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The spawnah authors
 // SPDX-License-Identifier: Apache-2.0
 
+// Package api reads the policies that say what each client of the local API may
+// do.
 package api
 
 import (

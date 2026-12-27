@@ -171,14 +171,15 @@ sysext-check dir=dist:
 
 # Each RPM's files the ones listed here, its needs all in Fedora, and the x86_64
 # one installed in a clean Fedora: its units run the commands they are for, without a complaint from
-# systemd, and its timers are off, and once enabled start at boot from a system extension too
+# systemd, and its timers are off, and once enabled start at boot from a system extension too; and
+# the local API's interface is valid, by that Fedora's varlinkctl
 [group('ci')]
 rpm-check dir=dist:
     #!/usr/bin/env bash
     set -euo pipefail
     d=$(realpath "{{ dir }}")
     # tmpfiles is not run: the image has no systemd
-    podman run --rm -v "$d:/rpms:ro,z" {{ fedora_image }} bash -euo pipefail -c '
+    podman run --rm -v "$d:/rpms:ro,z" -v "{{ root }}/api/io.spawnah.Project.varlink:/api.varlink:ro,z" {{ fedora_image }} bash -euo pipefail -c '
         shopt -s failglob
         # a mirror that fails is said as such, not as a missing package
         for arch in x86_64 aarch64; do
@@ -239,6 +240,7 @@ rpm-check dir=dist:
             systemctl -q enable "$u"
             [[ -L "/etc/systemd/system/timers.target.upholds/$u" ]] || { echo "rpm-check: $u, enabled, is not upheld by timers.target" >&2; exit 1; }
         done
+        varlinkctl validate-idl /api.varlink >/dev/null || { echo "rpm-check: the interface of the local API is not valid" >&2; exit 1; }
         [[ "$(spawnah completion bash)" == "$(< /usr/share/bash-completion/completions/spawnah)" ]] \
             || { echo "rpm-check: the bash completion is not what spawnah makes" >&2; exit 1; }
         echo "rpm-check: $(ls /rpms/spawnah-*.rpm | wc -l) rpms"'
