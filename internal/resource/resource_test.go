@@ -6,6 +6,7 @@ package resource
 import (
 	"net"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -122,6 +123,49 @@ func TestCardsKeepHash(t *testing.T) {
 		"[[vm.web.cards]]\nnetwork = \"dmz\"\nip = \"10.60.0.9\"\n[[vm.web.cards]]\nbridge = \"br0\"\n")[2]
 	if fixed.VM.NICs[0].IP != "10.60.0.9" || fixed.Hash == old.Hash || fixed.DiskHash != old.DiskHash {
 		t.Errorf("nics %+v; hash moved %v; disk hash moved %v", fixed.VM.NICs, fixed.Hash != old.Hash, fixed.DiskHash != old.DiskHash)
+	}
+}
+
+// A guest's cards are listed alike wherever its spec keeps them: a VM's first
+// apart from the rest, and a container's first address apart from its cards.
+func TestResourceCards(t *testing.T) {
+	const (
+		mac  = "mac = \"52:54:00:00:00:01\"\n"
+		vm   = "\n[vm.db]\nimage = \"x\"\n"
+		ct   = "\n[container.db]\nimage = \"x\"\n"
+		mac1 = "52:54:00:00:00:01"
+		mac2 = "52:54:00:00:00:02"
+	)
+	lan, dmz := BridgeName("lab", "lan"), BridgeName("lab", "dmz")
+	for name, c := range map[string]struct {
+		toml string
+		want []NIC
+	}{
+		"vm with none":        {vm, nil},
+		"vm with one":         {vm + "networks = [\"lan\"]\nip = \"10.50.0.9\"\n" + mac, []NIC{{Network: "lan", Bridge: lan, MAC: mac1, IP: "10.50.0.9", Tap: "vt-lab-db"}}},
+		"vm on a host bridge": {vm + "bridge = \"br0\"\n" + mac, []NIC{{HostBridge: "br0", MAC: mac1, Tap: "vt-lab-db"}}},
+		"vm with several": {vm + "[[vm.db.cards]]\nbridge = \"br0\"\n" + mac + "[[vm.db.cards]]\nnetwork = \"dmz\"\nip = \"10.60.0.9\"\nmac = \"" + mac2 + "\"\n",
+			[]NIC{{HostBridge: "br0", MAC: mac1, Tap: "vt-lab-db"}, {Network: "dmz", Bridge: dmz, MAC: mac2, IP: "10.60.0.9", Tap: ExtraTap("lab", "db", "network dmz")}}},
+		"container with none": {ct, nil},
+		"container with two": {ct + "networks = [\"lan\", \"dmz\"]\nip = \"10.50.0.9\"\n" + mac,
+			[]NIC{{Network: "lan", Bridge: lan, MAC: mac1, IP: "10.50.0.9", Tap: ExtraTap("lab", "db", "container network lan")},
+				{Network: "dmz", Bridge: dmz, Tap: ExtraTap("lab", "db", "container network dmz")}}},
+	} {
+		rs := load(t, spec+c.toml)
+		r := rs[slices.IndexFunc(rs, func(r Resource) bool { return r.Name == "db" })]
+		if strings.HasPrefix(name, "container with two") {
+			c.want[1].MAC = r.Container.NICs[1].MAC
+		}
+		before := r.SpecJSON()
+		if got := r.Cards(); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %+v; want %+v", name, got, c.want)
+		}
+		if r.SpecJSON() != before {
+			t.Errorf("%s: listing its cards changed its spec", name)
+		}
+	}
+	if got := load(t, spec)[0].Cards(); got != nil {
+		t.Errorf("a network has cards %+v", got)
 	}
 }
 

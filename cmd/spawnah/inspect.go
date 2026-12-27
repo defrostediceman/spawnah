@@ -19,7 +19,6 @@ import (
 	"github.com/defrostediceman/spawnah/internal/host"
 	"github.com/defrostediceman/spawnah/internal/image"
 	"github.com/defrostediceman/spawnah/internal/resource"
-	"github.com/defrostediceman/spawnah/internal/unit"
 )
 
 const inspectUsage = "usage: spawnah inspect [-f FILE] [--format TEMPLATE] NAME..."
@@ -67,38 +66,16 @@ type inspectCard struct {
 
 func cardsOf(x host.Existing) []inspectCard {
 	out := []inspectCard{}
-	card := func(n resource.NIC) inspectCard {
+	r, ok := x.Resource()
+	if !ok {
+		return out
+	}
+	for _, n := range r.Cards() {
 		c := inspectCard{Network: n.Network, HostBridge: n.HostBridge, Bridge: n.Bridge, Tap: n.Tap, MAC: n.MAC, IP: n.IP}
 		if c.Bridge == "" {
 			c.Bridge = c.HostBridge
 		}
-		return c
-	}
-	switch x.Kind {
-	case resource.KindVM:
-		var vm resource.VM
-		if json.Unmarshal([]byte(x.Spec), &vm) != nil {
-			return out
-		}
-		if vm.Network != "" || vm.HostBridge != "" {
-			out = append(out, card(resource.NIC{Network: vm.Network, Bridge: vm.Bridge, HostBridge: vm.HostBridge,
-				MAC: vm.MAC, IP: vm.IP, Tap: unit.TapName(vm.Machine)}))
-		}
-		for _, n := range vm.NICs {
-			out = append(out, card(n))
-		}
-	case resource.KindContainer:
-		var ct resource.Container
-		if json.Unmarshal([]byte(x.Spec), &ct) != nil {
-			return out
-		}
-		for i, n := range ct.NICs {
-			c := card(n)
-			if i == 0 {
-				c.IP = ct.IP
-			}
-			out = append(out, c)
-		}
+		out = append(out, c)
 	}
 	return out
 }

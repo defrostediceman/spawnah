@@ -165,19 +165,9 @@ func header(r resource.Resource) string {
 
 func guestNetworks(r resource.Resource) []string {
 	var out []string
-	if v := r.VM; v != nil {
-		if v.Network != "" {
-			out = append(out, v.Network)
-		}
-		for _, n := range v.NICs {
-			if n.Network != "" {
-				out = append(out, n.Network)
-			}
-		}
-	}
-	if ct := r.Container; ct != nil {
-		for _, n := range ct.NICs {
-			out = append(out, n.Network)
+	for _, c := range r.Cards() {
+		if c.Network != "" {
+			out = append(out, c.Network)
 		}
 	}
 	return out
@@ -189,18 +179,10 @@ type lease struct{ mac, ip string }
 func leases(all []resource.Resource, network string) []lease {
 	var out []lease
 	for _, r := range all {
-		if v := r.VM; v != nil {
-			if v.Network == network && v.IP != "" {
-				out = append(out, lease{v.MAC, v.IP})
+		for _, c := range r.Cards() {
+			if c.Network == network && c.IP != "" {
+				out = append(out, lease{c.MAC, c.IP})
 			}
-			for _, n := range v.NICs {
-				if n.Network == network && n.IP != "" {
-					out = append(out, lease{n.MAC, n.IP})
-				}
-			}
-		}
-		if ct := r.Container; ct != nil && len(ct.NICs) > 0 && ct.NICs[0].Network == network && ct.IP != "" {
-			out = append(out, lease{ct.NICs[0].MAC, ct.IP})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ip < out[j].ip })
@@ -409,10 +391,7 @@ func (x *exporter) vm(r resource.Resource) {
 		}
 		x.portNetwork(r, tap, "tun", bridge, network != "" && x.isolated(network))
 	}
-	if v.Network != "" || v.HostBridge != "" {
-		card(unit.TapName(v.Machine), v.Network, v.HostBridge)
-	}
-	for _, n := range v.NICs {
+	for _, n := range r.Cards() {
 		card(n.Tap, n.Network, n.HostBridge)
 	}
 	if cards {
