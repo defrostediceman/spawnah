@@ -117,8 +117,7 @@ type firewall struct {
 // read it, so a rewrite that keeps the number of rules is still a change.
 func planFirewall(fw firewall) []fwChain {
 	bridge, subnet := fw.bridge, fw.subnet
-	drop := []expr.Any{&expr.Verdict{Kind: expr.VerdictDrop}}
-	accept := []expr.Any{&expr.Verdict{Kind: expr.VerdictAccept}}
+	accept, drop := verdict(expr.VerdictAccept, ""), verdict(expr.VerdictDrop, "")
 	fromBridge := matchIf(expr.MetaKeyIIFNAME, expr.CmpOpEq, bridge)
 	toBridge := matchIf(expr.MetaKeyOIFNAME, expr.CmpOpEq, bridge)
 	notFromBridge := matchIf(expr.MetaKeyIIFNAME, expr.CmpOpNeq, bridge)
@@ -192,16 +191,33 @@ func newRules() (*nftables.Conn, error) {
 }
 
 func applyFirewall(fw firewall) error {
+	return applyTable(nftables.TableFamilyINet, fw.bridge, planFirewall(fw))
+}
+
+func firewallIntact(fw firewall) (bool, error) {
+	return tableIntact(nftables.TableFamilyINet, fw.bridge, planFirewall(fw))
+}
+
+func removeFirewall(bridge string) error { return removeTable(nftables.TableFamilyINet, bridge) }
+
+// describeTable names a network's table of a family in an error.
+func describeTable(family nftables.TableFamily, bridge string) string {
+	if family == nftables.TableFamilyBridge {
+		return "nftables bridge table " + tableName(bridge)
+	}
+	return "nftables table " + tableName(bridge)
+}
+
+func applyTable(family nftables.TableFamily, bridge string, plan []fwChain) error {
 	c, err := newRules()
 	if err != nil {
 		return err
 	}
 	// Made, removed and made again in one transaction, so there is no moment
 	// without the rules.
-	t := c.AddTable(&nftables.Table{Family: nftables.TableFamilyINet, Name: tableName(fw.bridge)})
+	t := c.AddTable(&nftables.Table{Family: family, Name: tableName(bridge)})
 	c.DelTable(t)
 	t = c.AddTable(t)
-	plan := planFirewall(fw)
 	for _, ch := range plan { // all of them before a rule that jumps to one
 		chain := &nftables.Chain{Name: ch.name, Table: t, Type: ch.typ}
 		if ch.typ != "" {
@@ -217,10 +233,10 @@ func applyFirewall(fw firewall) error {
 	if err := c.Flush(); err != nil {
 		// An answer that did not fit the buffer is an error too, though the
 		// kernel has taken the rules.
-		if ok, e := firewallIntact(fw); e == nil && ok {
+		if ok, e := tableIntact(family, bridge, plan); e == nil && ok {
 			return nil
 		}
-		return fmt.Errorf("nftables table %s: %w", t.Name, err)
+		return fmt.Errorf("%s: %w", describeTable(family, bridge), err)
 	}
 	return nil
 }
@@ -241,68 +257,32 @@ func installFirewall(want firewall) (got firewall, refused, err error) {
 	return want, refused, applyFirewall(want)
 }
 
-type wantChain struct {
-	hook  nftables.ChainHook
-	prio  nftables.ChainPriority
-	rules int
-}
-
-func wantChains(mode Mode, apart bool) map[string]wantChain {
-	filter := *nftables.ChainPriorityFilter
-	forward := 2
-	if apart {
-		forward++
-	}
-	switch mode {
-	case NAT:
-		return map[string]wantChain{
-			"postrouting": {*nftables.ChainHookPostrouting, *nftables.ChainPriorityNATSource, 1},
-			"forward":     {*nftables.ChainHookForward, filter, forward},
-		}
-	case Routed:
-		return map[string]wantChain{"forward": {*nftables.ChainHookForward, filter, forward - 1}}
-	case Switch:
-		return map[string]wantChain{
-			"forward": {*nftables.ChainHookForward, filter, forward},
-			"input":   {*nftables.ChainHookInput, filter, 1},
-		}
-	}
-	return map[string]wantChain{
-		"forward": {*nftables.ChainHookForward, filter, forward},
-		"input":   {*nftables.ChainHookInput, filter, 2},
-	}
-}
-
-func firewallIntact(fw firewall) (bool, error) {
+// tableIntact reports whether the table still has these chains and rules, not
+// merely the same number of them.
+func tableIntact(family nftables.TableFamily, bridge string, plan []fwChain) (bool, error) {
 	c, err := nftables.New()
 	if err != nil {
 		return false, err
 	}
-	chains, err := c.ListChainsOfTableFamily(nftables.TableFamilyINet)
+	chains, err := c.ListChainsOfTableFamily(family)
 	if err != nil {
 		return false, err
 	}
-	want := planFirewall(fw)
-	found, ours := 0, 0
+	found := 0
 	for _, ch := range chains {
-		if ch.Table == nil || ch.Table.Name != tableName(fw.bridge) {
+		if ch.Table == nil || ch.Table.Name != tableName(bridge) {
 			continue
 		}
-		ours++
-		var w *fwChain
-		for i := range want {
-			if want[i].name == ch.Name {
-				w = &want[i]
-			}
-		}
-		if w == nil {
+		i := slices.IndexFunc(plan, func(w fwChain) bool { return w.name == ch.Name })
+		if i < 0 {
 			return false, nil
 		}
+		w := plan[i]
 		if ch.Type != w.typ || w.typ != "" &&
 			(ch.Hooknum == nil || *ch.Hooknum != w.hook || ch.Priority == nil || *ch.Priority != w.prio) {
 			return false, nil
 		}
-		rules, err := readRules(ch.Table.Name, ch.Name)
+		rules, err := readRules(family, ch.Table.Name, ch.Name)
 		if err != nil {
 			return false, err
 		}
@@ -311,13 +291,25 @@ func firewallIntact(fw firewall) (bool, error) {
 		}
 		found++
 	}
-	return found == len(want) && ours == len(want), nil
+	return found == len(plan), nil
+}
+
+func removeTable(family nftables.TableFamily, bridge string) error {
+	c, err := nftables.New()
+	if err != nil {
+		return err
+	}
+	c.DelTable(&nftables.Table{Family: family, Name: tableName(bridge)})
+	if err := c.Flush(); err != nil && !errors.Is(err, unix.ENOENT) {
+		return fmt.Errorf("removing %s: %w", describeTable(family, bridge), err)
+	}
+	return nil
 }
 
 // readRules is the library's GetRules, which (v0.3.0) reads no rule with a ct
 // expression that has a direction: it wants four bytes, and the kernel gives
 // one.
-func readRules(table, chain string) ([]*nftables.Rule, error) {
+func readRules(family nftables.TableFamily, table, chain string) ([]*nftables.Rule, error) {
 	c, err := netlink.Dial(unix.NETLINK_NETFILTER, nil)
 	if err != nil {
 		return nil, err
@@ -332,7 +324,7 @@ func readRules(table, chain string) ([]*nftables.Rule, error) {
 	}
 	msgs, err := c.Execute(netlink.Message{
 		Header: netlink.Header{Type: unix.NFNL_SUBSYS_NFTABLES<<8 | unix.NFT_MSG_GETRULE, Flags: netlink.Request | netlink.Dump},
-		Data:   append([]byte{unix.NFPROTO_INET, 0, 0, 0}, names...),
+		Data:   append([]byte{byte(family), 0, 0, 0}, names...),
 	})
 	if err != nil {
 		return nil, err
@@ -525,16 +517,4 @@ func keepFirewall(done <-chan struct{}, have firewall, logf func(string, ...any)
 			restores, said = 0, time.Now()
 		}
 	}
-}
-
-func removeFirewall(bridge string) error {
-	c, err := nftables.New()
-	if err != nil {
-		return err
-	}
-	c.DelTable(&nftables.Table{Family: nftables.TableFamilyINet, Name: tableName(bridge)})
-	if err := c.Flush(); err != nil && !errors.Is(err, unix.ENOENT) {
-		return fmt.Errorf("removing nftables table %s: %w", tableName(bridge), err)
-	}
-	return nil
 }

@@ -652,8 +652,6 @@ func TestGuardRules(t *testing.T) {
 	}
 }
 
-// What firewallIntact expects follows what applyFirewall makes, with and
-// without the guests kept apart.
 func TestExprTextSeesAChangedVerdict(t *testing.T) {
 	plan := planFirewall(firewall{bridge: "sp-x", subnet: netip.MustParsePrefix("10.9.0.0/24"), mode: Isolated})
 	text := exprText(plan[0].rules[0])
@@ -663,16 +661,18 @@ func TestExprTextSeesAChangedVerdict(t *testing.T) {
 		t.Fatal("an accept looks like the rule it replaced")
 	}
 	mac := net.HardwareAddr{2, 0, 0, 0, 0, 1}
-	if n := len(guestRules(guardRule{port: "vt-a", mac: mac})); n != rulesPerGuest {
-		t.Fatalf("%d rules for a guest, want %d", n, rulesPerGuest)
+	if n := len(guestRules(guardRule{port: "vt-a", mac: mac})); n != 10 {
+		t.Fatalf("%d rules for a guest, want 10", n)
 	}
 }
 
-func TestWantChainsCountsTheApartRule(t *testing.T) {
+func TestApartAddsAForwardRule(t *testing.T) {
 	for _, mode := range []Mode{NAT, Routed, Isolated} {
-		plain, apart := wantChains(mode, false), wantChains(mode, true)
-		if apart["forward"].rules != plain["forward"].rules+1 {
-			t.Errorf("%v: forward has %d rules apart, %d not", mode, apart["forward"].rules, plain["forward"].rules)
+		fw := firewall{bridge: "sp-x", subnet: netip.MustParsePrefix("10.9.0.0/24"), mode: mode}
+		plain := planFirewall(fw)[0]
+		fw.apart = true
+		if apart := planFirewall(fw)[0]; len(apart.rules) != len(plain.rules)+1 {
+			t.Errorf("%v: forward has %d rules apart, %d not", mode, len(apart.rules), len(plain.rules))
 		}
 	}
 }
@@ -681,13 +681,13 @@ func TestWantChainsCountsTheApartRule(t *testing.T) {
 // reaches it from elsewhere.
 func TestSwitchFirewall(t *testing.T) {
 	chains := planFirewall(firewall{bridge: "sp-x", mode: Switch})
-	want := wantChains(Switch, false)
+	want := map[string]int{"forward": 2, "input": 1}
 	if len(chains) != len(want) {
 		t.Fatalf("%d chains, want %d", len(chains), len(want))
 	}
 	for _, ch := range chains {
-		if w, ok := want[ch.name]; !ok || len(ch.rules) != w.rules {
-			t.Errorf("chain %s: %d rules, want %+v", ch.name, len(ch.rules), w)
+		if len(ch.rules) != want[ch.name] {
+			t.Errorf("chain %s: %d rules, want %d", ch.name, len(ch.rules), want[ch.name])
 		}
 		for _, r := range ch.rules {
 			if v, ok := r[len(r)-1].(*expr.Verdict); !ok || v.Kind != expr.VerdictDrop {
