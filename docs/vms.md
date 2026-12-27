@@ -154,8 +154,17 @@ minutes after its start.
 
 QEMU 10.2 and later can also hang any guest as it starts, with a CPU at 100%,
 where its main loop waits by io_uring. A VM's unit keeps QEMU from io_uring for
-that reason. That may be the cause of the stall above too, which has not been
-tried again since.
+that reason, for its disks too. That may be the cause of the stall above too,
+which has not been tried again since. It is done with `SystemCallFilter=`, so a
+drop-in of your own that lists the system calls to allow has to clear that
+first, or systemd filters none:
+
+```ini
+[Service]
+SystemCallFilter=
+SystemCallFilter=@system-service
+SystemCallFilter=~io_uring_setup
+```
 
 ## Ephemeral VMs
 
