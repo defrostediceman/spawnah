@@ -22,7 +22,10 @@ import (
 	"github.com/defrostediceman/spawnah/internal/resource"
 )
 
-const psUsage = "usage: spawnah ps [-f FILE] [--json] [VM|CONTAINER]"
+const (
+	psUsage  = "usage: spawnah ps [-f FILE] [--json] [VM|CONTAINER]"
+	topUsage = "usage: spawnah top [-f FILE] [--json] VM|CONTAINER, flags before the name; spawnah ps lists them"
+)
 
 // userHZ is the unit of the times in /proc/PID/stat: always 100 on Linux.
 const userHZ = 100
@@ -42,7 +45,7 @@ type psRow struct {
 func cmdPs(ctx context.Context, e env, cfg *config.Config, name string) error {
 	if name == "" {
 		e.running = true
-		_, err := cmdStatus(ctx, e, cfg, false)
+		_, err := cmdStatus(ctx, e, cfg)
 		return err
 	}
 	if _, ok := cfg.VMs[name]; ok {

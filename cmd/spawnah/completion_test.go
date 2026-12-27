@@ -47,8 +47,8 @@ func TestPackagingFiles(t *testing.T) {
 }
 
 // Each command's flags in the table are the ones it parses, and take a
-// value where it parses one. The commands with no flags in the table
-// parse none: only cmdSpec and cmdImport have a flag.FlagSet.
+// value where it parses one. cmdSpec parses what the table has; the commands
+// that do not act on a spec parse their own.
 func TestCompletionFlags(t *testing.T) {
 	// flag's -h lists each as "  -name" and, for one that takes a value,
 	// its type.

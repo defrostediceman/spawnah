@@ -145,6 +145,7 @@ type state interface {
 }
 
 type env struct {
+	options
 	stdin          io.Reader
 	stdout, stderr io.Writer
 	json           bool
@@ -282,9 +283,12 @@ func run(e env, args []string) int {
 		fmt.Fprint(e.stderr, usage)
 		return exitError
 	}
+	for _, c := range cliCommands {
+		if c.name == args[0] && c.run != nil {
+			return cmdSpec(e, c, args[1:])
+		}
+	}
 	switch args[0] {
-	case "plan", "up", "refresh", "down", "destroy", "status", "ps", "exec", "logs", "start", "stop", "restart", "stats", "inspect", "cp":
-		return cmdSpec(e, args[0], args[1:])
 	case "check":
 		return cmdCheck(e)
 	case "config":
@@ -309,8 +313,6 @@ func run(e env, args []string) int {
 		return e.fail(errors.New("image is gone; use spawnah images, spawnah images rm NAME... or spawnah images prune"))
 	case "rmi":
 		return e.fail(errors.New("rmi is gone; use spawnah images rm NAME"))
-	case "top":
-		return cmdSpec(e, "top", args[1:])
 	case "internal":
 		return cmdInternal(e, args[1:])
 	case "version", "--version":
@@ -323,72 +325,12 @@ func run(e env, args []string) int {
 	return e.fail(hint.New(fmt.Sprintf("unknown command %q", args[0]), "spawnah help lists the commands"))
 }
 
-func startStop(name string) bool { return name == "start" || name == "stop" || name == "restart" }
-
-func cmdSpec(e env, name string, args []string) int {
-	top, typed := name == "top", name
-	if top {
-		name = "ps"
-	}
-	fs := flag.NewFlagSet(typed, flag.ContinueOnError)
-	fs.SetOutput(e.stderr)
-	file := fs.String("f", defaultSpec, "spec file")
-	fs.BoolVar(&e.verbose, "v", false, "show the output of a command that failed")
-	yes := new(bool)
-	if name == "up" || name == "destroy" || name == "refresh" {
-		// refresh never asks; it takes the flag so that a command line made
-		// for up serves for it.
-		yes = fs.Bool("y", false, "do not ask before destroying data")
-	}
-	if name == "plan" || name == "status" || name == "ps" || name == "stats" {
-		fs.BoolVar(&e.json, "json", false, "print JSON, for a program to read")
-	}
-	if name == "status" {
-		fs.BoolVar(&e.check, "check", false, "print only what is wrong, and exit 2 if anything is")
-	}
-	if name == "stop" {
-		fs.BoolVar(&e.untilBoot, "until-boot", false, "leave them to start at the host's next boot")
-	}
-	format := new(string)
-	if name == "inspect" {
-		format = fs.String("format", "", "print each through this Go template, such as '{{.state}}'")
-	}
-	noStream := new(bool)
-	if name == "stats" {
-		noStream = fs.Bool("no-stream", false, "show the figures once, not refreshed until interrupted")
-	}
-	if name != "exec" && name != "logs" && name != "inspect" && name != "cp" && !startStop(name) {
-		fs.Var((*names)(&e.selector), "l", "only the VMs with this label, as key=value; may be given more than once")
-		fs.Func("e", "only the VMs of this environment, as -l env=NAME", func(v string) error {
-			if v == "" || strings.Contains(v, "=") {
-				return fmt.Errorf("%q: want an environment's name", v)
-			}
-			e.selector = append(e.selector, config.EnvLabel+"="+v)
-			return nil
-		})
-	}
-	if name == "plan" || name == "up" {
-		fs.Var((*names)(&e.replace), "replace", "a VM whose disk is built again, losing what is on it; may be given more than once")
-	}
-	var logs logsOpts
-	if name == "logs" {
-		fs.BoolVar(&logs.follow, "follow", false, "go on printing what comes")
-		fs.BoolVar(&logs.follow, "F", false, "the same as --follow")
-		fs.Func("n", "only the last this many lines, or all", logs.setTail)
-		fs.Func("tail", "the same as -n", logs.setTail)
-		fs.StringVar(&logs.since, "since", "", "only what came since this time, as journalctl takes it: \"-1h\", \"today\", \"2026-12-07 10:00\"")
-		fs.BoolVar(&logs.timestamps, "t", false, "show when each line came")
-		fs.BoolVar(&logs.timestamps, "timestamps", false, "the same as -t")
-	}
-	user := new(string)
-	escape := new(string)
-	pipes, terminal, attach := new(bool), new(bool), new(bool)
-	if name == "exec" {
-		attach = fs.Bool("console", false, "attach to a VM's console, whatever its guest answers")
-		escape = fs.String("escape", "^]", "the key that detaches from a VM's console, as ^A or ^]")
-		user = fs.String("u", "", "who to run as in the container: root, or a user number; default the program's user")
-		terminal = fs.Bool("t", false, "a terminal, even when this is not one")
-		pipes = fs.Bool("i", false, "pipes, even on a terminal, unless -t is given too")
+// cmdSpec runs a command that acts on a spec, or on what is installed where
+// there is none.
+func cmdSpec(e env, c cliCommand, args []string) int {
+	e.options = options{file: defaultSpec, exec: execOpts{escape: "^]"}}
+	fs := c.flagSet(&e)
+	if c.name == "exec" {
 		args = podmanFlags(args)
 	}
 	if err := fs.Parse(args); err != nil {
@@ -399,42 +341,12 @@ func cmdSpec(e env, name string, args []string) int {
 	}
 	fileSet := false
 	fs.Visit(func(f *flag.Flag) { fileSet = fileSet || f.Name == "f" })
-	if name == "exec" {
-		if fs.NArg() == 0 {
-			return e.fail(hint.New("exec takes a VM or container name", execUsage))
-		}
-	} else if name == "logs" {
-		if fs.NArg() != 1 {
-			return e.fail(hint.New("logs takes one VM or container name", logsUsage))
-		}
-	} else if startStop(name) {
-		if fs.NArg() == 0 {
-			return e.fail(hint.New(name+" takes the VMs and containers to "+name, "usage: spawnah %s [-f FILE] NAME...; spawnah up or down for all of them", name))
-		}
-	} else if top {
-		if fs.NArg() != 1 {
-			return e.fail(hint.New("top takes one VM or container name", "usage: spawnah top [-f FILE] [--json] VM|CONTAINER, flags before the name; spawnah ps lists them"))
-		}
-	} else if name == "cp" {
-		if fs.NArg() != 2 {
-			return e.fail(hint.New("cp takes where from and where to", cpUsage))
-		}
-	} else if name == "inspect" {
-		if fs.NArg() == 0 {
-			return e.fail(hint.New("inspect takes the VMs, containers or networks to show", inspectUsage))
-		}
-	} else if name == "stats" {
-	} else if name == "ps" {
-		if fs.NArg() > 1 {
-			return e.fail(hint.New(fmt.Sprintf("ps: unexpected argument %q", fs.Arg(1)), psUsage))
-		}
-	} else if fs.NArg() > 0 {
-		return e.fail(hint.New(fmt.Sprintf("%s: unexpected argument %q", name, fs.Arg(0)), "flags go before any other argument"))
+	e.args = fs.Args()
+	if err := c.checkArgs(e.args); err != nil {
+		return e.fail(err)
 	}
-	// logs is the journal's to allow: root, or a member of systemd-journal
-	// or wheel.
-	if name != "plan" && name != "status" && name != "logs" && name != "stats" && name != "inspect" && (name != "ps" || fs.NArg() == 1) && !e.root {
-		return e.fail(hint.New(typed+" must be run as root", "run it with sudo"))
+	if (c.root || c.rootNamed && len(e.args) > 0) && !e.root {
+		return e.fail(hint.New(c.name+" must be run as root", "run it with sudo"))
 	}
 
 	// SIGHUP too: a terminal that goes away must not leave what a command
@@ -442,25 +354,25 @@ func cmdSpec(e env, name string, args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 
-	cfg, err := config.Load(*file)
+	cfg, err := config.Load(e.file)
 	// The VMs, containers and networks named, or cp's two sides. No command
 	// that acts on all of a spec takes an argument.
-	named := slices.Clone(fs.Args())
-	if name == "exec" {
-		named = named[:1]
+	e.names = slices.Clone(e.args)
+	if c.name == "exec" {
+		e.names = e.names[:1]
 	}
 	// Only the spec file itself being missing: a file the spec names, such
 	// as a key, can be missing too.
 	var missing *os.PathError
-	noSpec := errors.As(err, &missing) && missing.Path == *file && errors.Is(missing, os.ErrNotExist)
+	noSpec := errors.As(err, &missing) && missing.Path == e.file && errors.Is(missing, os.ErrNotExist)
 	switch {
 	case !noSpec:
-	case fileSet || len(named) == 0 && name != "status" && name != "ps":
+	case fileSet || len(e.names) == 0 && c.noSpec == nil:
 		return e.fail(hint.Wrap(err, "name the spec file with -f FILE"))
 	case len(e.selector) > 0:
 		return e.fail(hint.New("labels and environments need a spec", "name the spec file with -f FILE, or omit -l and -e to show every installed project"))
-	case len(named) == 0:
-		code, err := cmdHostStatus(ctx, e, name == "ps")
+	case len(e.names) == 0:
+		code, err := c.noSpec(ctx, e)
 		if err != nil {
 			return e.fail(err)
 		}
@@ -469,27 +381,27 @@ func cmdSpec(e env, name string, args []string) int {
 		// What is installed says which project the names are in, as ps lists
 		// them.
 		e.installed = true
-		if name == "cp" {
-			cfg, err = installedCp(e, named)
+		if c.name == "cp" {
+			cfg, err = installedCp(e, e.names)
 		} else {
-			cfg, err = installedTargets(e, named, name == "inspect")
+			cfg, err = installedTargets(e, e.names, c.name == "inspect")
 		}
 		if err != nil {
 			return e.fail(err)
 		}
 	}
 	if err != nil {
-		return e.fail(specError(*file, err))
+		return e.fail(specError(e.file, err))
 	}
 	// A login file that is encrypted is decrypted for the commands that use
 	// one, into a file in memory that goes when the command ends.
-	if resource.Encrypted(cfg.AuthFile) && (name == "plan" || name == "up" || name == "refresh") {
+	if c.login && resource.Encrypted(cfg.AuthFile) {
 		plain, cleanup, err := e.decryptAuthFile(ctx, cfg.AuthFile)
 		switch {
 		case err == nil:
 			defer cleanup()
 			e.authPlain = plain
-		case name != "refresh":
+		case c.name != "refresh":
 			// Said with whatever else is wrong with the plan, and up goes no
 			// further.
 			e.authErr = err
@@ -505,67 +417,13 @@ func cmdSpec(e env, name string, args []string) int {
 	if err := e.checkSelector(cfg); err != nil {
 		return e.fail(err)
 	}
-	target := ""
-	if name != "cp" && len(named) > 0 {
-		for i := range named {
-			named[i] = specName(cfg, named[i])
-		}
-		target = named[0]
+	for i, name := range e.names {
+		e.names[i] = specName(cfg, name)
 	}
-	if name == "logs" {
-		code, err := cmdLogs(ctx, e, cfg, target, logs)
-		if err != nil {
-			return e.fail(err)
-		}
-		return code
-	}
-	if name == "cp" {
-		if err := cmdCp(ctx, e, cfg, fs.Arg(0), fs.Arg(1)); err != nil {
-			return e.fail(err)
-		}
-		return exitOK
-	}
-	if name == "inspect" {
-		if err := cmdInspect(ctx, e, cfg, named, *format); err != nil {
-			return e.fail(err)
-		}
-		return exitOK
-	}
-	if name == "stats" {
-		// JSON is one sample: a program asks again when it wants another.
-		if err := cmdStats(ctx, e, cfg, named, !*noStream && !e.json); err != nil {
-			return e.fail(err)
-		}
-		return exitOK
-	}
-	if name == "ps" {
-		if err := cmdPs(ctx, e, cfg, target); err != nil {
-			return e.fail(err)
-		}
-		return exitOK
-	}
-	if name == "exec" {
-		argv := fs.Args()[1:]
-		if len(argv) > 0 && argv[0] == "--" {
-			argv = argv[1:]
-		}
-		mode := console.Auto
-		switch {
-		case *terminal:
-			mode = console.Terminal
-		case *pipes:
-			mode = console.Pipes
-		}
-		code, err := cmdExec(ctx, e, cfg, target, argv, execOpts{user: *user, mode: mode, console: *attach, escape: *escape})
-		if err != nil {
-			return e.fail(err)
-		}
-		return code
-	}
-	if (name == "up" || name == "refresh" || name == "down" || name == "destroy" || startStop(name)) && e.lockDir != "" {
+	if c.lock && e.lockDir != "" {
 		unlock, err := lockProject(e.lockDir, cfg.Project, false)
 		if errors.Is(err, image.ErrBusy) {
-			if name == "refresh" {
+			if c.name == "refresh" {
 				// A timer's refresh that finds an `up` at work has nothing to add.
 				fmt.Fprintf(e.stdout, "Another spawnah command is changing project %s; nothing was done.\n", cfg.Project)
 				return exitOK
@@ -578,16 +436,7 @@ func cmdSpec(e env, name string, args []string) int {
 		defer unlock()
 		defer e.besideNetworkd(ctx, cfg.Project)
 	}
-	if startStop(name) {
-		code, err := cmdStartStop(ctx, e, cfg, name, named)
-		if err != nil {
-			return e.fail(err)
-		}
-		return code
-	}
-	code, err := map[string]func(context.Context, env, *config.Config, bool) (int, error){
-		"plan": cmdPlan, "up": cmdUp, "refresh": cmdRefresh, "down": cmdDown, "destroy": cmdDestroy, "status": cmdStatus,
-	}[name](ctx, e, cfg, *yes)
+	code, err := c.run(ctx, e, cfg)
 	if err != nil {
 		return e.fail(err)
 	}
@@ -668,6 +517,15 @@ func (n *names) Set(v string) error {
 		return errors.New("a name is needed")
 	}
 	*n = append(*n, v)
+	return nil
+}
+
+// selectEnv is -e: -l for the label of an environment's VMs.
+func (e *env) selectEnv(v string) error {
+	if v == "" || strings.Contains(v, "=") {
+		return fmt.Errorf("%q: want an environment's name", v)
+	}
+	e.selector = append(e.selector, config.EnvLabel+"="+v)
 	return nil
 }
 
@@ -917,7 +775,7 @@ func (e env) applier(cfg *config.Config) *apply.Applier {
 	}
 }
 
-func cmdPlan(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error) {
+func cmdPlan(ctx context.Context, e env, cfg *config.Config) (int, error) {
 	existing, err := discover(ctx, e, cfg.Project)
 	if err != nil {
 		return exitError, err
@@ -1195,7 +1053,7 @@ func superseded(actions []plan.Action) []string {
 
 // cmdRefresh applies the part of a plan that can be left to a timer: see
 // refreshes.
-func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error) {
+func cmdRefresh(ctx context.Context, e env, cfg *config.Config) (int, error) {
 	e.leaveStopped = true
 	existing, err := discover(ctx, e, cfg.Project)
 	if err != nil {
@@ -1298,7 +1156,7 @@ func refreshes(a plan.Action) bool {
 	return a.UnitOnly || a.ImageOnly && a.Existing.Active && (manual || !a.Existing.Disabled)
 }
 
-func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error) {
+func cmdUp(ctx context.Context, e env, cfg *config.Config) (int, error) {
 	existing, err := discover(ctx, e, cfg.Project)
 	if err != nil {
 		return exitError, err
@@ -1327,7 +1185,7 @@ func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error
 	if len(actions) == 0 {
 		return exitOK, nil
 	}
-	if !confirm(e, runnable, yes) {
+	if !confirm(e, runnable, e.yes) {
 		return exitError, errNotConfirmed
 	}
 	fmt.Fprintln(e.stdout)
@@ -1340,7 +1198,7 @@ func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error
 	return exitOK, nil
 }
 
-func cmdDown(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error) {
+func cmdDown(ctx context.Context, e env, cfg *config.Config) (int, error) {
 	existing, err := discover(ctx, e, cfg.Project)
 	if err != nil {
 		return exitError, err
@@ -1351,7 +1209,7 @@ func cmdDown(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error
 	return exitOK, nil
 }
 
-func cmdDestroy(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error) {
+func cmdDestroy(ctx context.Context, e env, cfg *config.Config) (int, error) {
 	existing, err := discover(ctx, e, cfg.Project)
 	if err != nil {
 		return exitError, err
@@ -1369,7 +1227,7 @@ func cmdDestroy(ctx context.Context, e env, cfg *config.Config, yes bool) (int, 
 	}
 	plan.RenderLeft(e.stdout, actions, left)
 	if len(actions) > 0 || len(left) > 0 {
-		if !confirm(e, actions, yes, left...) {
+		if !confirm(e, actions, e.yes, left...) {
 			return exitError, errNotConfirmed
 		}
 		fmt.Fprintln(e.stdout)
@@ -1459,7 +1317,7 @@ func confirm(e env, actions []plan.Action, yes bool, volumes ...string) bool {
 	return strings.TrimSpace(line) == "yes"
 }
 
-func cmdStatus(ctx context.Context, e env, cfg *config.Config, _ bool) (int, error) {
+func cmdStatus(ctx context.Context, e env, cfg *config.Config) (int, error) {
 	rows := e.statusRows(ctx, cfg)
 	if e.check {
 		installed, err := host.Discover(e.unitDir, cfg.Project)

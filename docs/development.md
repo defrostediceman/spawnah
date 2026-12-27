@@ -63,7 +63,7 @@ GitHub's releases. `just release-dry-run` does the same locally.
 
 The completion scripts and the manual page the RPMs install, under
 `packaging/`, are made from the commands' table in
-`cmd/spawnah/completion.go` and the usage text. A test fails when they are
+`cmd/spawnah/commands.go` and the usage text. A test fails when they are
 out of date; `go test ./cmd/spawnah -run TestPackagingFiles -update` writes
 them again. Another test fails when a command parses a flag the table lacks.
 
