@@ -6,6 +6,7 @@ package config
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -39,7 +40,7 @@ func usesTemplates(c *Config) bool {
 // which expandTemplates relies on being nothing.
 func templateErrors(c *Config) []error {
 	var errs []error
-	for _, name := range sortedKeys(c.Templates) {
+	for _, name := range slices.Sorted(maps.Keys(c.Templates)) {
 		if !nameRe.MatchString(name) {
 			errs = append(errs, fmt.Errorf("vm_template.%s: name "+nameRule, name))
 		}
@@ -48,7 +49,7 @@ func templateErrors(c *Config) []error {
 		}
 	}
 	check := func(at string, vms map[string]VM) {
-		for _, name := range sortedKeys(vms) {
+		for _, name := range slices.Sorted(maps.Keys(vms)) {
 			t := vms[name].Template
 			if _, ok := c.Templates[t]; t != "" && !ok {
 				errs = append(errs, fmt.Errorf("%s.%s: template %q: there is no vm_template.%s", at, name, t, t))
@@ -56,7 +57,7 @@ func templateErrors(c *Config) []error {
 		}
 	}
 	check("vm", c.VMs)
-	for _, env := range sortedKeys(c.Envs) {
+	for _, env := range slices.Sorted(maps.Keys(c.Envs)) {
 		check("env."+env+".vm", c.Envs[env].VMs)
 	}
 	return errs
@@ -133,7 +134,7 @@ var freeNames = []string{"network", "vm", "vm_template", "container", "env", "la
 // table's own name with a dot, and free is for a table of freeNames. Tables
 // in lists, such as cards, are looked through too.
 func oneSpelling(at string, table map[string]any, free bool) error {
-	keys := sortedKeys(table)
+	keys := slices.Sorted(maps.Keys(table))
 	for i, k := range keys {
 		for _, other := range keys[:i] {
 			if !free && strings.EqualFold(k, other) {

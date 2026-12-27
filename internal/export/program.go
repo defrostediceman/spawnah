@@ -4,7 +4,9 @@
 package export
 
 import (
+	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/defrostediceman/spawnah/internal/resource"
@@ -63,7 +65,7 @@ func runArgs(ct *resource.Container) ([]string, error) {
 		args = append(args, m[part(2)])
 		delete(run.Env, part(2))
 	}
-	for _, name := range sortedNames(run.Env) {
+	for _, name := range slices.Sorted(maps.Keys(run.Env)) {
 		args = append(args, "--setenv="+name+"="+run.Env[name])
 	}
 	switch run.Dir {

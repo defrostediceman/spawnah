@@ -9,8 +9,10 @@ package export
 
 import (
 	"fmt"
+	"maps"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -395,7 +397,7 @@ func (x *exporter) vm(r resource.Resource) {
 		args = append(args, "--set-credential="+unit.CredHostname+":"+credential(v.Hostname))
 	}
 	var service strings.Builder
-	for _, cred := range sortedNames(v.Credentials) {
+	for _, cred := range slices.Sorted(maps.Keys(v.Credentials)) {
 		from := v.Credentials[cred]
 		if resource.Encrypted(from) {
 			fmt.Fprintf(&service, "LoadCredentialEncrypted=%s:%s\n", cred, strings.ReplaceAll(from, "%", "%%"))
@@ -434,7 +436,7 @@ func (x *exporter) vm(r resource.Resource) {
 	if v.Data > 0 {
 		reads = append(reads, resource.DataPath(r.Project, r.Name))
 	}
-	for _, cred := range sortedNames(v.Credentials) {
+	for _, cred := range slices.Sorted(maps.Keys(v.Credentials)) {
 		reads = append(reads, v.Credentials[cred])
 	}
 	wants, mounted := x.mountsFor(r, reads...)
@@ -652,7 +654,7 @@ func (x *exporter) container(r resource.Resource) {
 		from, _, _ := strings.Cut(bind, ":")
 		reads = append(reads, from)
 	}
-	for _, cred := range sortedNames(ct.Credentials) {
+	for _, cred := range slices.Sorted(maps.Keys(ct.Credentials)) {
 		reads = append(reads, ct.Credentials[cred])
 	}
 	wants, mounted := x.mountsFor(r, reads...)
@@ -689,7 +691,7 @@ func (x *exporter) container(r resource.Resource) {
 		// is given again, with them.
 		args := []string{"/usr/bin/systemd-nspawn", "--quiet", "--keep-unit", "--boot", "--link-journal=try-guest",
 			"--network-veth", "-U", "--settings=override", "--machine=" + instance}
-		for _, cred := range sortedNames(ct.Credentials) {
+		for _, cred := range slices.Sorted(maps.Keys(ct.Credentials)) {
 			from := ct.Credentials[cred]
 			if resource.Encrypted(from) {
 				fmt.Fprintf(&service, "LoadCredentialEncrypted=%s:%s\n", cred, strings.ReplaceAll(from, "%", "%%"))
@@ -815,13 +817,4 @@ func list(words []string) string {
 		return words[0] + " and " + words[1]
 	}
 	return strings.Join(words[:len(words)-1], ", ") + " and " + words[len(words)-1]
-}
-
-func sortedNames[V any](m map[string]V) []string {
-	names := make([]string, 0, len(m))
-	for name := range m {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
 }

@@ -6,6 +6,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -170,7 +171,7 @@ func tooManyPorts(vms map[string]VM, cts map[string]Container) []error {
 		count[ct.portNetwork()] += len(ct.Ports)
 	}
 	var errs []error
-	for _, name := range sortedKeys(count) {
+	for _, name := range slices.Sorted(maps.Keys(count)) {
 		if n := count[name]; name != "" && n > MaxPorts {
 			errs = append(errs, fmt.Errorf("network.%s: its guests have %d ports published; at most %d on one network: put some of the guests on another", name, n, MaxPorts))
 		}
@@ -192,10 +193,10 @@ func portClashes(vms map[string]VM, cts map[string]Container) []error {
 			}
 		}
 	}
-	for _, name := range sortedKeys(vms) {
+	for _, name := range slices.Sorted(maps.Keys(vms)) {
 		add("vm."+name, vms[name].Ports)
 	}
-	for _, name := range sortedKeys(cts) {
+	for _, name := range slices.Sorted(maps.Keys(cts)) {
 		add("container."+name, cts[name].Ports)
 	}
 	var errs []error

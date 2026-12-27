@@ -4,6 +4,7 @@
 package config
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -662,9 +663,9 @@ labels = { tier = "front" }
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(sortedKeys(c.Networks), []string{"link", "prod-lan", "staging-lan"}) ||
-		!slices.Equal(sortedKeys(c.VMs), []string{"prod-web", "staging-db", "staging-web"}) {
-		t.Fatalf("networks %v, vms %v", sortedKeys(c.Networks), sortedKeys(c.VMs))
+	if !slices.Equal(slices.Sorted(maps.Keys(c.Networks)), []string{"link", "prod-lan", "staging-lan"}) ||
+		!slices.Equal(slices.Sorted(maps.Keys(c.VMs)), []string{"prod-web", "staging-db", "staging-web"}) {
+		t.Fatalf("networks %v, vms %v", slices.Sorted(maps.Keys(c.Networks)), slices.Sorted(maps.Keys(c.VMs)))
 	}
 	web := c.VMs["staging-web"]
 	if !slices.Equal(web.Networks, []string{"staging-lan", "link"}) || !slices.Equal(web.DependsOn, []string{"staging-db"}) ||

@@ -84,7 +84,7 @@ func (c *Config) expandEnvs() []error {
 	for name := range c.VMs {
 		from["vm."+name] = "vm." + name
 	}
-	for _, env := range sortedKeys(c.Envs) {
+	for _, env := range slices.Sorted(maps.Keys(c.Envs)) {
 		e := c.Envs[env]
 		if !nameRe.MatchString(env) {
 			errs = append(errs, fmt.Errorf("env.%s: name "+nameRule, env))
@@ -99,7 +99,7 @@ func (c *Config) expandEnvs() []error {
 			}
 			return n, true
 		}
-		for _, name := range sortedKeys(e.Networks) {
+		for _, name := range slices.Sorted(maps.Keys(e.Networks)) {
 			n, ok := full("network", name)
 			if !ok {
 				continue
@@ -117,7 +117,7 @@ func (c *Config) expandEnvs() []error {
 			}
 			return name
 		}
-		for _, name := range sortedKeys(e.VMs) {
+		for _, name := range slices.Sorted(maps.Keys(e.VMs)) {
 			n, ok := full("vm", name)
 			if !ok {
 				continue
@@ -523,7 +523,7 @@ func parse(data string, b base) (*Config, error) {
 		}
 		// Each template was found above, so none can be left.
 		left := func(at string, vms map[string]VM) error {
-			for _, name := range sortedKeys(vms) {
+			for _, name := range slices.Sorted(maps.Keys(vms)) {
 				if t := vms[name].Template; t != "" {
 					return fmt.Errorf("%s.%s: template %q was not filled in", at, name, t)
 				}
@@ -533,7 +533,7 @@ func parse(data string, b base) (*Config, error) {
 		if err := left("vm", c.VMs); err != nil {
 			return nil, err
 		}
-		for _, env := range sortedKeys(c.Envs) {
+		for _, env := range slices.Sorted(maps.Keys(c.Envs)) {
 			if err := left("env."+env+".vm", c.Envs[env].VMs); err != nil {
 				return nil, err
 			}
@@ -559,7 +559,7 @@ func parse(data string, b base) (*Config, error) {
 	}
 
 	errs = append(errs, c.expandEnvs()...)
-	for _, name := range sortedKeys(c.Networks) {
+	for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
 		n := c.Networks[name]
 		if err := n.validate(); err != nil {
 			errs = append(errs, fmt.Errorf("network.%s: %w", name, err))
@@ -571,7 +571,7 @@ func parse(data string, b base) (*Config, error) {
 	}
 	errs = append(errs, overlaps(c.Networks)...)
 
-	for _, name := range sortedKeys(c.VMs) {
+	for _, name := range slices.Sorted(maps.Keys(c.VMs)) {
 		v := c.VMs[name]
 		if !nameRe.MatchString(name) {
 			errs = append(errs, fmt.Errorf("vm.%s: name "+nameRule, name))
@@ -624,7 +624,7 @@ func parse(data string, b base) (*Config, error) {
 		}
 		c.VMs[name] = v
 	}
-	for _, name := range sortedKeys(c.Containers) {
+	for _, name := range slices.Sorted(maps.Keys(c.Containers)) {
 		ct := c.Containers[name]
 		if !nameRe.MatchString(name) || strings.HasSuffix(name, "-") {
 			errs = append(errs, fmt.Errorf("container.%s: name "+nameRule+", and not ending in \"-\"", name))
@@ -695,7 +695,7 @@ func parse(data string, b base) (*Config, error) {
 func dependencyErrors(deps map[string][]string, kinds map[string]string) []error {
 	var errs []error
 	sound := true
-	for _, name := range sortedKeys(deps) {
+	for _, name := range slices.Sorted(maps.Keys(deps)) {
 		seen := map[string]bool{}
 		for _, dep := range deps[name] {
 			_, known := deps[dep]
@@ -736,7 +736,7 @@ func dependencyErrors(deps map[string][]string, kinds map[string]string) []error
 		state[name] = 2
 		return nil
 	}
-	for _, name := range sortedKeys(deps) {
+	for _, name := range slices.Sorted(maps.Keys(deps)) {
 		if err := follow(name, nil); err != nil {
 			return append(errs, err)
 		}
@@ -787,7 +787,7 @@ func (n *Network) validate() error {
 
 func overlaps(nets map[string]Network) []error {
 	var errs []error
-	names := sortedKeys(nets)
+	names := slices.Sorted(maps.Keys(nets))
 	for i, a := range names {
 		for _, b := range names[i+1:] {
 			pa, pb := nets[a].Prefix, nets[b].Prefix
@@ -998,7 +998,7 @@ func (v *VM) validate(nets map[string]Network, b base) []error {
 		keys = append(keys, key)
 	}
 	v.Inject.RootSSHKeys = keys
-	for _, name := range sortedKeys(v.Inject.Credentials) {
+	for _, name := range slices.Sorted(maps.Keys(v.Inject.Credentials)) {
 		path, err := resolveCredential(name, v.Inject.Credentials[name], b.path, b)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("inject.credentials: %w", err))
@@ -1006,7 +1006,7 @@ func (v *VM) validate(nets map[string]Network, b base) []error {
 		}
 		v.Inject.Credentials[name] = path
 	}
-	for _, name := range sortedKeys(v.Inject.CredentialCommands) {
+	for _, name := range slices.Sorted(maps.Keys(v.Inject.CredentialCommands)) {
 		err := checkCredentialName(name)
 		if _, both := v.Inject.Credentials[name]; both && err == nil {
 			err = fmt.Errorf("%q: is in inject.credentials too", name)
@@ -1018,7 +1018,7 @@ func (v *VM) validate(nets map[string]Network, b base) []error {
 			errs = append(errs, fmt.Errorf("inject.credential_commands: %w", err))
 		}
 	}
-	for _, name := range sortedKeys(v.Inject.Secrets) {
+	for _, name := range slices.Sorted(maps.Keys(v.Inject.Secrets)) {
 		path, err := resolveCredential(name, v.Inject.Secrets[name], b.unused, b)
 		_, guest := v.Inject.Credentials[name]
 		_, made := v.Inject.CredentialCommands[name]
@@ -1038,14 +1038,14 @@ func (v *VM) validate(nets map[string]Network, b base) []error {
 	// An encrypted file's path goes into a unit setting of its own, where
 	// nothing quotes it.
 	for _, table := range []map[string]string{v.Inject.Secrets, v.Inject.Credentials} {
-		for _, name := range sortedKeys(table) {
+		for _, name := range slices.Sorted(maps.Keys(table)) {
 			encrypted := strings.HasSuffix(table[name], ".cred") || table[name] == v.Inject.Secrets[name]
 			if encrypted && strings.ContainsAny(table[name], " \t%") {
 				errs = append(errs, fmt.Errorf(`%q: the path of an encrypted file must not contain a space or "%%"`, name))
 			}
 		}
 	}
-	for _, name := range sortedKeys(v.Inject.CredentialEnv) {
+	for _, name := range slices.Sorted(maps.Keys(v.Inject.CredentialEnv)) {
 		switch value := v.Inject.CredentialEnv[name]; {
 		case !envRe.MatchString(name):
 			errs = append(errs, fmt.Errorf("inject.credential_env: %q: not a variable's name", name))
@@ -1073,7 +1073,7 @@ func (v *VM) resolveFiles(b base) []error {
 	if _, both := v.Inject.CredentialCommands[tmpfilesCred]; both {
 		errs = append(errs, fmt.Errorf("inject.files: the VM's inject.credential_commands has %s too, which they reach the guest in", tmpfilesCred))
 	}
-	guests := sortedKeys(v.Inject.Files)
+	guests := slices.Sorted(maps.Keys(v.Inject.Files))
 	for i, guest := range guests {
 		// The path goes on a line of systemd-tmpfiles', which splits at
 		// spaces and expands "%" and backslashes.
@@ -1292,7 +1292,7 @@ func matches(labels map[string]string, selector []string) bool {
 
 func labelErrors(labels map[string]string) []error {
 	var errs []error
-	for _, key := range sortedKeys(labels) {
+	for _, key := range slices.Sorted(maps.Keys(labels)) {
 		if !labelKeyRe.MatchString(key) {
 			errs = append(errs, fmt.Errorf("labels: %q: a key starts with a letter and has only a-z, 0-9, \"_\", \".\" and \"-\", at most 63 characters", key))
 		}
@@ -1398,7 +1398,7 @@ func addressClashes(vms map[string]VM, cts map[string]Container) []error {
 		networks []string
 	}
 	var all []cards
-	for _, name := range sortedKeys(vms) {
+	for _, name := range slices.Sorted(maps.Keys(vms)) {
 		v := vms[name]
 		if len(v.Cards) == 0 {
 			all = append(all, cards{"vm." + name, v.MAC, v.IP, v.ExtraMACs, v.Networks})
@@ -1415,7 +1415,7 @@ func addressClashes(vms map[string]VM, cts map[string]Container) []error {
 			all = append(all, c)
 		}
 	}
-	for _, name := range sortedKeys(cts) {
+	for _, name := range slices.Sorted(maps.Keys(cts)) {
 		ct := cts[name]
 		extra := ct.ExtraMACs
 		if ct.HostMAC != "" {
@@ -1425,7 +1425,7 @@ func addressClashes(vms map[string]VM, cts map[string]Container) []error {
 	}
 	var errs []error
 	macs, ips := map[string]string{}, map[string]string{}
-	for _, name := range sortedKeys(cts) {
+	for _, name := range slices.Sorted(maps.Keys(cts)) {
 		if a, err := netip.ParsePrefix(cts[name].Address); err == nil {
 			key := "address " + a.Addr().String()
 			if other, ok := ips[key]; ok {
@@ -1574,15 +1574,6 @@ func expandHome(path string) (string, error) {
 		home = h
 	}
 	return filepath.Join(home, strings.TrimPrefix(path, "~")), nil
-}
-
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }
 
 // ValidName is whether name is one a spec may give a VM, a container or a

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path"
 	"slices"
 	"sort"
@@ -159,7 +160,7 @@ func Convert(data []byte, opts Options) (Result, error) {
 	for _, p := range pods {
 		c.pod(p, names)
 	}
-	for _, port := range sortedKeys(c.ports) {
+	for _, port := range slices.Sorted(maps.Keys(c.ports)) {
 		if who := c.ports[port]; len(who) > 1 {
 			c.warn("input", "port %s: %s all listen on it, and on the host's network only one of them can", port, strings.Join(who, ", "))
 		}
@@ -277,7 +278,7 @@ func (c *converter) object(o object) ([]pod, error) {
 		}
 		c.configMaps[o.Metadata.Name] = data
 		if len(o.BinaryData) > 0 {
-			c.warn(who, "binaryData %s: not converted: binary values cannot be environment variables", strings.Join(sortedKeys(o.BinaryData), ", "))
+			c.warn(who, "binaryData %s: not converted: binary values cannot be environment variables", strings.Join(slices.Sorted(maps.Keys(o.BinaryData)), ", "))
 		}
 		return nil, nil
 	case "Secret":
@@ -448,7 +449,7 @@ func (c *converter) pod(p pod, names map[string]string) {
 		c.warn(p.who, "restartPolicy %q: not converted; want Always, OnFailure or Never", s.RestartPolicy)
 	}
 	var labels map[string]string
-	for _, k := range sortedKeys(p.meta.Labels) {
+	for _, k := range slices.Sorted(maps.Keys(p.meta.Labels)) {
 		if v := p.meta.Labels[k]; config.ValidLabel(k, v) {
 			if labels == nil {
 				labels = map[string]string{}
@@ -520,7 +521,7 @@ func (c *converter) pod(p pod, names map[string]string) {
 
 func (c *converter) metaExtra(who string, m meta) {
 	c.extra(who, "metadata.", m.Rest)
-	for _, k := range sortedKeys(m.Annotations) {
+	for _, k := range slices.Sorted(maps.Keys(m.Annotations)) {
 		// podman's record of the pod it made the container in.
 		if strings.HasPrefix(k, "io.kubernetes.cri-o.SandboxID/") {
 			continue
@@ -580,7 +581,7 @@ var reasons = map[string]string{
 // An empty one, or one with a value a spawnah container has anyway, such as
 // false for tty, says nothing, and is left out silently.
 func (c *converter) extra(who, prefix string, rest map[string]any) {
-	for _, k := range sortedKeys(rest) {
+	for _, k := range slices.Sorted(maps.Keys(rest)) {
 		v := rest[k]
 		if d, ok := metDefaults[k]; ok && d == v || empty(v) {
 			continue
@@ -769,7 +770,7 @@ func (c *converter) env(who string, kc kubeContainer) (map[string]string, map[st
 				unknown["*"] = orList(unknown["*"], "ConfigMap "+ef.ConfigMapRef.Name)
 				continue
 			}
-			for _, k := range sortedKeys(cm) {
+			for _, k := range slices.Sorted(maps.Keys(cm)) {
 				set(ef.Prefix+k, cm[k], " (ConfigMap "+ef.ConfigMapRef.Name+")")
 			}
 		case ef.SecretRef != nil:
@@ -829,12 +830,12 @@ func (c *converter) env(who string, kc kubeContainer) (map[string]string, map[st
 			delete(env, e.Name)
 			unknown[e.Name] = "the value of Secret " + vf.SecretKeyRef.Name + ", which is not converted"
 		default:
-			c.warn(who, "env %s: valueFrom %s: not converted, as spawnah has no equivalent", e.Name, strings.Join(sortedKeys(vf.Rest), ", "))
+			c.warn(who, "env %s: valueFrom %s: not converted, as spawnah has no equivalent", e.Name, strings.Join(slices.Sorted(maps.Keys(vf.Rest)), ", "))
 			delete(env, e.Name)
 			unknown[e.Name] = "a valueFrom that is not converted"
 		}
 	}
-	for _, name := range sortedKeys(env) {
+	for _, name := range slices.Sorted(maps.Keys(env)) {
 		if looksSecret(name) {
 			c.warn(who, "env %s: looks like a secret, and is in the spec as it was in the YAML, in plain text; env_files keeps it out: put the value in a file on the host and write env_files = { %s = \"/path/of/the/file\" } in its place", name, name)
 		}
@@ -986,9 +987,9 @@ func (c *converter) capabilities(who string, sc security) []string {
 func (c *converter) resources(who string, r resources, ct *container) {
 	c.extra(who, "resources.", r.Rest)
 	if len(r.Requests) > 0 {
-		c.warn(who, "resources.requests %s: ignored: spawnah sets limits only", strings.Join(sortedKeys(r.Requests), ", "))
+		c.warn(who, "resources.requests %s: ignored: spawnah sets limits only", strings.Join(slices.Sorted(maps.Keys(r.Requests)), ", "))
 	}
-	for _, k := range sortedKeys(r.Limits) {
+	for _, k := range slices.Sorted(maps.Keys(r.Limits)) {
 		v := r.Limits[k]
 		switch k {
 		case "memory":
@@ -1221,12 +1222,12 @@ func safeName(s string) bool {
 
 // unused warns of the ConfigMaps, Secrets and claims no container used.
 func (c *converter) unused() {
-	for _, n := range sortedKeys(c.configMaps) {
+	for _, n := range slices.Sorted(maps.Keys(c.configMaps)) {
 		if !c.used["ConfigMap/"+n] {
 			c.warn("configmap "+n, "no container uses it; not converted")
 		}
 	}
-	for _, n := range sortedKeys(c.secrets) {
+	for _, n := range slices.Sorted(maps.Keys(c.secrets)) {
 		if !c.used["Secret/"+n] {
 			keys := ""
 			if k := c.secrets[n]; len(k) > 0 {
@@ -1235,20 +1236,11 @@ func (c *converter) unused() {
 			c.warn("secret "+n, "no container uses it%s; not converted, as a secret is never written into the spec", keys)
 		}
 	}
-	for _, n := range sortedKeys(c.claims) {
+	for _, n := range slices.Sorted(maps.Keys(c.claims)) {
 		if !c.used["PersistentVolumeClaim/"+n] {
 			c.warn("persistentvolumeclaim "+n, "no container uses it; not converted")
 		}
 	}
-}
-
-func sortedKeys[K int | string, V any](m map[K]V) []K {
-	keys := make([]K, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	return keys
 }
 
 // orList is list with one more source of env variables named in it.
