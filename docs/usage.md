@@ -372,6 +372,9 @@ Wrong is:
   command failed;
 - a VM, container or network whose last run failed and that is waiting to be
   started again;
+- a VM or container that keeps failing to start, as one whose data disk is
+  missing: after its third restart if it has not been up since the host
+  booted, or else once it has not been up for five minutes;
 - one whose restart systemd could not carry out, most often because its
   network was not up. systemd does not try it again, nor does `refresh`, even
   once the network is up: `start` or `up` starts it;
