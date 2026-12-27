@@ -37,13 +37,7 @@ func cmdExport(e env, args []string) int {
 	arch := fs.String("arch", "amd64", "the architecture of the host the files are for, amd64 or arm64")
 	baseDir := fs.String("base-dir", "", "the directory on the host the files are for that relative paths in the spec start from")
 	fs.Var((*names)(&e.selector), "l", "only the VMs and containers with this label, as key=value; may be given more than once")
-	fs.Func("e", "only the VMs of this environment, as -l env=NAME", func(v string) error {
-		if v == "" || strings.Contains(v, "=") {
-			return fmt.Errorf("%q: want an environment's name", v)
-		}
-		e.selector = append(e.selector, config.EnvLabel+"="+v)
-		return nil
-	})
+	fs.Func("e", "only the VMs of this environment, as -l env=NAME", e.selectEnv)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return exitOK
