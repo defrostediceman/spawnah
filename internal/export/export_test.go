@@ -12,6 +12,7 @@ import (
 
 	"github.com/defrostediceman/spawnah/internal/config"
 	"github.com/defrostediceman/spawnah/internal/resource"
+	"github.com/defrostediceman/spawnah/internal/unit"
 )
 
 // load is a spec as cmdExport reads it, in a directory whose other files are
@@ -200,7 +201,7 @@ inject = { hostname = "web", root_ssh_keys = ["ssh-ed25519 AAAA one", "ssh-ed255
 		"RuntimeDirectory=vmspawn-lab-web\n",
 		"Restart=always\nRuntimeMaxSec=3600\n",
 		"\nAfter=vmspawn-lab-db.service\n",
-		"Wants=systemd-networkd.service\n", "TemporaryFileSystem=/var/tmp:mode=0700\n",
+		"Wants=systemd-networkd.service\n", unit.NoIOUring + "TemporaryFileSystem=/var/tmp:mode=0700\n",
 		"Requires=prepare-vmspawn-lab-web.service\nAfter=prepare-vmspawn-lab-web.service\n",
 		"Requires=prepare-data-lab-web.service\nAfter=prepare-data-lab-web.service\n",
 		"WantsMountsFor=/var/lib/vmspawn/lab-web\nWantsMountsFor=/var/lib/storage/spawnah-lab-web.volume\n",

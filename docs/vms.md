@@ -152,6 +152,11 @@ host with QEMU 10.2 did not stall. With `log_console = true` the firmware's
 `BdsDxe` lines are in the VM's journal, so a VM held there shows none for
 minutes after its start.
 
+QEMU 10.2 and later can also hang any guest as it starts, with a CPU at 100%,
+where its main loop waits by io_uring. A VM's unit keeps QEMU from io_uring for
+that reason. That may be the cause of the stall above too, which has not been
+tried again since.
+
 ## Ephemeral VMs
 
 `ephemeral = true` gives a VM a root that is new at every start, for jobs that

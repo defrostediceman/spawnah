@@ -96,8 +96,9 @@ restarts what it runs. One that was kept from starting at boot with
 Units written by an older spawnah are not checked until they are next
 written.
 
-A new version of spawnah may write a network's unit in another way, or the
-part of a VM's that is about its data disk. The plan then shows an update of
+A new version of spawnah may write a network's unit in another way, or two
+parts of a VM's: what is about its data disk, and what keeps QEMU from
+hanging as it starts. The plan then shows an update of
 the `unit file`, once: `up` or `refresh` writes it again, and restarts neither
 the network, what is on it, nor the VM. `refresh` does so for one that is down
 too, and leaves it down. The rest of a VM's unit, and a container's, is written
