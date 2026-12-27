@@ -225,11 +225,7 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 				if digest != "" {
 					r.ImageDigest = digest
 				}
-				f := unit.Render(r, a.Unit)
-				if err := writeFile(f.Path, f.Content, 0o644); err != nil {
-					return err
-				}
-				if err := a.Systemd.DaemonReload(ctx); err != nil {
+				if err := a.writeUnit(ctx, r); err != nil {
 					return err
 				}
 			}
@@ -590,11 +586,16 @@ func (a *Applier) refresh(ctx context.Context, r resource.Resource) error {
 			r.ImageDigest = d
 		}
 	}
+	return a.writeUnit(ctx, r)
+}
+
+// writeUnit writes the unit of a resource that differs only in what it
+// records; reloading restarts nothing.
+func (a *Applier) writeUnit(ctx context.Context, r resource.Resource) error {
 	f := unit.Render(r, a.Unit)
 	if err := writeFile(f.Path, f.Content, 0o644); err != nil {
 		return err
 	}
-	// The unit differs only in what it records; reloading restarts nothing.
 	return a.Systemd.DaemonReload(ctx)
 }
 
