@@ -24,6 +24,7 @@ import (
 	"github.com/defrostediceman/spawnah/api"
 	iapi "github.com/defrostediceman/spawnah/internal/api"
 	"github.com/defrostediceman/spawnah/internal/config"
+	"github.com/defrostediceman/spawnah/internal/image"
 	"github.com/defrostediceman/spawnah/internal/resource"
 	"github.com/defrostediceman/spawnah/internal/unit"
 )
@@ -443,6 +444,36 @@ func TestAPIEnable(t *testing.T) {
 	}
 }
 
+// A command fails at once while another changes the project; a caller of the
+// API waits for it to finish.
+func TestAPIWaitsItsTurn(t *testing.T) {
+	f := apiFixture(t)
+	f.env.root = true
+	f.env.lockDir = filepath.Join(f.dir, "locks")
+	unlock, err := lockProject(f.env.lockDir, "lb0", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lockProject(f.env.lockDir, "lb0", false); !errors.Is(err, image.ErrBusy) {
+		t.Errorf("a second command: %v", err)
+	}
+	answer := make(chan map[string]any, 1)
+	go func() {
+		defer close(answer)
+		answer <- f.call(1000, "Apply", map[string]any{"namespace": "lab-a", "expected_revision": "",
+			"spec": json.RawMessage(`{"network": {"left": {"mode": "switch"}}}`)})
+	}()
+	select {
+	case r := <-answer:
+		t.Fatalf("it did not wait: %v", r)
+	case <-time.After(200 * time.Millisecond):
+	}
+	unlock()
+	if r := <-answer; errorOf(r) != "" || param(r, "complete") != true {
+		t.Errorf("after the other finished: %v", r)
+	}
+}
+
 func TestAPIApply(t *testing.T) {
 	f := apiFixture(t)
 	f.env.root = true
@@ -522,6 +553,44 @@ func TestAPIApply(t *testing.T) {
 	}
 	if l := f.call(1000, "List", map[string]any{"namespace": "lab-a"}); param(l, "revision") != "" {
 		t.Errorf("after destroy: %v", l)
+	}
+}
+
+// A VM given its new disk but not started has moved off the old one all the
+// same, and the API, unlike up, does not keep that for it.
+func TestAPIDropsTheDiskOfAFailedStart(t *testing.T) {
+	f := apiFixture(t)
+	f.env.root = true
+	f.env.cacheDir = filepath.Join(f.dir, "images")
+	now := "sha256:" + strings.Repeat("a", 64)
+	f.env.digest = func(context.Context, string, string) (string, error) { return now, nil }
+	f.env.run = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		if args[0] == "image" {
+			return []byte(now + " id-" + now[7:19] + "\n"), nil
+		}
+		return nil, nil
+	}
+	apply := func() (complete any, cached []string) {
+		t.Helper()
+		rev := param(f.call(1000, "List", map[string]any{"namespace": "lab-a"}), "revision")
+		r := f.call(1000, "Apply", map[string]any{"namespace": "lab-a", "expected_revision": rev, "allow_data_loss": true,
+			"spec": json.RawMessage(`{"vm": {"r1": {"image": "quay.io/a/b:1", "ephemeral": true}}}`)})
+		cached, _ = filepath.Glob(filepath.Join(f.env.cacheDir, "*.raw"))
+		if errorOf(r) != "" || len(cached) != 1 {
+			t.Fatalf("cached disks %q: %v", cached, r)
+		}
+		return param(r, "complete"), cached
+	}
+	complete, old := apply()
+	if complete != true {
+		t.Fatal("the VM was not made")
+	}
+	now = "sha256:" + strings.Repeat("b", 64)
+	const service = "spawnah-lb0-vm-r1.service"
+	sd := f.env.systemd.(*fakeState)
+	sd.stopped, sd.failOn = map[string]bool{service: true}, "start "+service
+	if complete, left := apply(); complete != false || left[0] == old[0] {
+		t.Errorf("complete %v, cached disk %s, was %s", complete, left[0], old[0])
 	}
 }
 

@@ -1155,7 +1155,7 @@ func TestRefreshCommand(t *testing.T) {
 	}
 	// Another command at work on the project: a timer's refresh stands aside.
 	f.env.lockDir = t.TempDir()
-	unlock, err := lockProject(f.env.lockDir, "lab")
+	unlock, err := lockProject(f.env.lockDir, "lab", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2306,6 +2306,15 @@ func TestRefreshSaysEveryProblem(t *testing.T) {
 	f.writeSpec("project = \"lab\"\n[vm.a]\nimage = \"quay.io/example/os:1\"\nephemeral = true\ninject.credentials = { key = \"" + key + "\" }\n")
 	if out := refresh(); !strings.HasSuffix(out, "\nspawnah: vm.a: credential \"key\": "+key+" "+why) {
 		t.Errorf("one:\n%s", out)
+	}
+	// So is one that is no VM's: the disk cache cannot be locked.
+	f.env.cacheDir = filepath.Join(f.dir, "images")
+	lock := filepath.Join(f.env.cacheDir, ".lock")
+	if err := os.MkdirAll(lock, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out := refresh(); !strings.HasSuffix(out, "\nspawnah: open "+lock+": is a directory\n") {
+		t.Errorf("the cache's lock:\n%s", out)
 	}
 }
 

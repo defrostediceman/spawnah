@@ -202,8 +202,6 @@ type env struct {
 	listening func() ([]apply.Listener, error)
 	// published, if set, waits for a network to publish its guests' ports.
 	published func(ctx context.Context, project, network string, ports map[string][]string) error
-	// failed, if set, is told of each action of a plan that fails.
-	failed    func(id string, err error)
 	onConsole func(ctx context.Context, socket, command string, out io.Writer) (int, error)
 	running   bool
 	// installed is for a command run without a spec: its config is only what
@@ -565,7 +563,7 @@ func cmdSpec(e env, name string, args []string) int {
 		return code
 	}
 	if (name == "up" || name == "refresh" || name == "down" || name == "destroy" || startStop(name)) && e.lockDir != "" {
-		unlock, err := lockProject(e.lockDir, cfg.Project)
+		unlock, err := lockProject(e.lockDir, cfg.Project, false)
 		if errors.Is(err, image.ErrBusy) {
 			if name == "refresh" {
 				// A timer's refresh that finds an `up` at work has nothing to add.
@@ -916,7 +914,6 @@ func (e env) applier(cfg *config.Config) *apply.Applier {
 		Unprivileged: !e.root,
 		Root:         e.dataRoot,
 		LeaveStopped: e.leaveStopped,
-		Failed:       e.failed,
 	}
 }
 
@@ -1216,7 +1213,6 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 	}
 	var actions []plan.Action
 	var failed []apply.Problem
-	e.failed = func(id string, err error) { failed = append(failed, apply.Problem{ID: id, Err: err}) }
 	rest := 0
 	for _, a := range all {
 		if refreshes(a) {
@@ -1256,17 +1252,8 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 			if len(batch) == 0 {
 				continue
 			}
-			before := len(failed)
-			ok, err := e.applyDone(ctx, cfg, batch, e.vmspawnCheck(ctx, batch))
-			done = append(done, ok...)
-			var refused *apply.Refused
-			switch {
-			case err == nil || len(failed) > before:
-			case errors.As(err, &refused):
-				failed = append(failed, refused.Problems...)
-			default:
-				failed = append(failed, apply.Problem{Err: err})
-			}
+			ok, problems, _ := e.apply(ctx, cfg, batch, e.vmspawnCheck(ctx, batch))
+			done, failed = append(done, ok...), append(failed, problems...)
 		}
 		e.dropSuperseded(superseded(done))
 		if len(failed) == 0 {
@@ -1344,7 +1331,7 @@ func cmdUp(ctx context.Context, e env, cfg *config.Config, yes bool) (int, error
 		return exitError, errNotConfirmed
 	}
 	fmt.Fprintln(e.stdout)
-	done, err := e.applyDone(ctx, cfg, actions, check)
+	done, _, err := e.apply(ctx, cfg, actions, check)
 	e.dropSuperseded(superseded(done))
 	if err != nil {
 		return exitError, err
@@ -1701,8 +1688,9 @@ func (e env) leasedAddress(row *statusRow, project, netName, mac string) bool {
 	return true
 }
 
-// lockProject keeps two commands from each acting on a plan the other made stale.
-func lockProject(dir, project string) (unlock func(), err error) {
+// lockProject keeps two commands from each acting on a plan the other made
+// stale: it waits for the other to finish, or without wait is image.ErrBusy.
+func lockProject(dir, project string, wait bool) (unlock func(), err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -1710,7 +1698,11 @@ func lockProject(dir, project string) (unlock func(), err error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil { //nolint:gosec // a descriptor fits an int
+	how := syscall.LOCK_EX
+	if !wait {
+		how |= syscall.LOCK_NB
+	}
+	if err := syscall.Flock(int(f.Fd()), how); err != nil { //nolint:gosec // a descriptor fits an int
 		_ = f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
 			return nil, image.ErrBusy
@@ -1720,41 +1712,30 @@ func lockProject(dir, project string) (unlock func(), err error) {
 	return func() { _ = f.Close() }, nil
 }
 
-// applyLocked applies a plan while holding the disk cache shared, so that
-// nothing prunes a disk between its being asked for and being recorded.
-func (e env) applyLocked(ctx context.Context, cfg *config.Config, actions []plan.Action, check func(*resource.VM) error) error {
+// apply applies a plan while holding the disk cache shared, so that nothing
+// prunes a disk between its being asked for and being recorded. It returns the
+// actions that did not fail, and each problem apart: every action that failed,
+// or with nothing done all that the plan was refused for. err says it in one.
+func (e env) apply(ctx context.Context, cfg *config.Config, actions []plan.Action, check func(*resource.VM) error) (done []plan.Action, problems []apply.Problem, err error) {
 	if e.cacheDir != "" {
 		unlock, err := image.Lock(e.cacheDir, false)
 		if err != nil {
-			return err
+			return nil, []apply.Problem{{Err: err}}, err
 		}
 		defer unlock()
 	}
 	a := e.applier(cfg)
 	a.VMSpawn = check
-	return a.Apply(ctx, actions)
-}
-
-// applyDone applies a plan as applyLocked does, and returns with its error
-// the actions that did not fail. A plan refused before anything was done has
-// none.
-func (e env) applyDone(ctx context.Context, cfg *config.Config, actions []plan.Action, check func(*resource.VM) error) ([]plan.Action, error) {
-	var failed []string
-	told := e.failed
-	e.failed = func(id string, err error) {
-		failed = append(failed, id)
-		if told != nil {
-			told(id, err)
-		}
+	a.Failed = func(id string, err error) { problems = append(problems, apply.Problem{ID: id, Err: err}) }
+	err = a.Apply(ctx, actions)
+	var refused *apply.Refused
+	if errors.As(err, &refused) {
+		return nil, refused.Problems, err
 	}
-	err := e.applyLocked(ctx, cfg, actions, check)
-	if err == nil {
-		return actions, nil
-	}
-	if len(failed) == 0 {
-		return nil, err
-	}
-	return slices.DeleteFunc(slices.Clone(actions), func(a plan.Action) bool { return slices.Contains(failed, a.ID()) }), err
+	done = slices.DeleteFunc(slices.Clone(actions), func(act plan.Action) bool {
+		return slices.ContainsFunc(problems, func(p apply.Problem) bool { return p.ID == act.ID() })
+	})
+	return done, problems, err
 }
 
 // vmspawnCheck refuses each VM's unit where this host's systemd-vmspawn is

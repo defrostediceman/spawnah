@@ -6,14 +6,12 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
-	"syscall"
 
 	"github.com/defrostediceman/spawnah/internal/apply"
 	"github.com/defrostediceman/spawnah/internal/config"
@@ -42,10 +40,10 @@ func withoutPaths(s string) string {
 	})
 }
 
-func toResourceErrors(failed []failure) []resourceError {
+func toResourceErrors(failed []apply.Problem) []resourceError {
 	out := []resourceError{}
 	for _, f := range failed {
-		out = append(out, resourceError{f.id, withoutPaths(f.err.Error()), withoutPaths(hint.Of(f.err))})
+		out = append(out, resourceError{f.ID, withoutPaths(f.Err.Error()), withoutPaths(hint.Of(f.Err))})
 	}
 	return out
 }
@@ -63,18 +61,7 @@ func (s *apiServer) locked(ctx context.Context, ns string, f func(project string
 		if s.e.lockDir == "" {
 			return func() {}, nil
 		}
-		if err := os.MkdirAll(s.e.lockDir, 0o700); err != nil {
-			return nil, err
-		}
-		l, err := os.OpenFile(filepath.Join(s.e.lockDir, ".lock-"+name), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // a validated name
-		if err != nil {
-			return nil, err
-		}
-		if err := syscall.Flock(int(l.Fd()), syscall.LOCK_EX); err != nil { //nolint:gosec // a descriptor fits an int
-			_ = l.Close()
-			return nil, err
-		}
-		return func() { _ = l.Close() }, nil
+		return lockProject(s.e.lockDir, name, true)
 	}
 	unlock, err := lock("api-" + s.pol.Name)
 	if err != nil {
@@ -114,20 +101,11 @@ func (s *apiServer) writeRecord(project, ns string, spec json.RawMessage, made m
 
 // run applies actions, and says which failed. A plan refused before
 // anything was done has a failure for each thing it was refused for.
-func (s *apiServer) run(ctx context.Context, cfg *config.Config, actions []plan.Action) []failure {
-	var failed []failure
-	e := s.e
-	e.failed = func(id string, err error) { failed = append(failed, failure{id, err}) }
-	err := e.applyLocked(ctx, cfg, actions, e.vmspawnCheck(ctx, actions))
-	var refused *apply.Refused
-	if errors.As(err, &refused) {
-		for _, p := range refused.Problems {
-			failed = append(failed, failure{p.ID, p.Err})
-		}
-	} else if err != nil && len(failed) == 0 {
-		failed = append(failed, failure{specIDRe.FindString(err.Error()), err})
-	}
-	e.dropSuperseded(superseded(actions))
+// It drops the superseded disks of all of them, not only of those done as up
+// does.
+func (s *apiServer) run(ctx context.Context, cfg *config.Config, actions []plan.Action) []apply.Problem {
+	_, failed, _ := s.e.apply(ctx, cfg, actions, s.e.vmspawnCheck(ctx, actions))
+	s.e.dropSuperseded(superseded(actions))
 	return failed
 }
 
@@ -194,13 +172,13 @@ func (s *apiServer) apply(ctx context.Context, c *varlink.Call) (any, error) {
 // noteMade notes what each resource was made from after an Apply: what is
 // on the host as the spec says, and did not fail, was made from it; the rest
 // from what it was before, if it is there.
-func (s *apiServer) noteMade(project, ns string, cfg *config.Config, spec json.RawMessage, made map[string]json.RawMessage, after []host.Existing, failed []failure) error {
+func (s *apiServer) noteMade(project, ns string, cfg *config.Config, spec json.RawMessage, made map[string]json.RawMessage, after []host.Existing, failed []apply.Problem) error {
 	left := map[string]bool{}
 	for _, a := range plan.DiffReplacing(resource.FromConfig(cfg), after, nil) {
 		left[a.ID()] = true
 	}
 	for _, f := range failed {
-		left[f.id] = true
+		left[f.ID] = true
 	}
 	sent := specByID(spec)
 	kept := map[string]json.RawMessage{}
@@ -347,7 +325,7 @@ func (s *apiServer) reset(ctx context.Context, c *varlink.Call) (any, error) {
 			}
 		}
 		if failed := s.run(ctx, cfg, actions); len(failed) > 0 {
-			return nil, failed[0].err
+			return nil, failed[0].Err
 		}
 		made := rec.madeFrom()
 		if own, ok := specByID(rec.Spec)[id]; ok {
