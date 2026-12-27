@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -879,20 +880,6 @@ func (a *Applier) prepareFiles(r resource.Resource, dir string) error {
 	if err := os.MkdirAll(creds, 0o700); err != nil {
 		return err
 	}
-	want := map[string]string{}
-	if r.VM.ConsoleAutologin {
-		want[unit.ConsoleCred(r.VM, runtime.GOARCH)] = unit.ConsoleDropIn
-	}
-	if r.VM.RebootOnPanic {
-		want[unit.CredSysctl] = unit.PanicSysctl
-	}
-	if len(r.VM.RootSSHKeys) > 0 {
-		want[unit.CredSSHKeys] = strings.Join(r.VM.RootSSHKeys, "\n") + "\n"
-	}
-	if r.VM.Hostname != "" {
-		// No trailing newline: systemd rejects the hostname with one.
-		want[unit.CredHostname] = r.VM.Hostname
-	}
 	// inject.files are written by vm-run at each start; what an earlier
 	// one wrote goes once the spec has none.
 	if len(r.VM.Files) == 0 {
@@ -900,16 +887,17 @@ func (a *Applier) prepareFiles(r resource.Resource, dir string) error {
 			return err
 		}
 	}
+	own := unit.OwnCreds(r.VM, runtime.GOARCH)
 	for _, name := range []string{unit.CredConsole, unit.CredSerialConsole, unit.CredSysctl, unit.CredSSHKeys, unit.CredHostname} {
-		path := filepath.Join(creds, name)
-		content, ok := want[name]
-		if !ok {
-			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
+		if slices.ContainsFunc(own, func(c unit.Cred) bool { return c.Name == name }) {
 			continue
 		}
-		if err := writeFile(path, content, 0o600); err != nil {
+		if err := os.Remove(filepath.Join(creds, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	for _, c := range own {
+		if err := writeFile(filepath.Join(creds, c.Name), c.Content, 0o600); err != nil {
 			return err
 		}
 	}
