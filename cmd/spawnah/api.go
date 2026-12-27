@@ -597,13 +597,10 @@ func (s *apiServer) ceilings(ctx context.Context, project string, desired []reso
 	return nil
 }
 
-// asMade is what an existing resource takes, as its unit was made.
+// asMade is what an existing resource takes, as its unit was made: of a record
+// that cannot all be read, what could be.
 func asMade(x host.Existing) resource.Resource {
-	r := resource.Resource{Kind: x.Kind, Name: x.Name}
-	if x.Kind == resource.KindVM {
-		r.VM = &resource.VM{}
-		_ = json.Unmarshal([]byte(x.Spec), r.VM)
-	}
+	r, _ := x.Resource()
 	return r
 }
 

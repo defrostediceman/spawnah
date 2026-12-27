@@ -5,7 +5,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 
 	"github.com/defrostediceman/spawnah/internal/host"
@@ -74,9 +73,8 @@ func bridgeCards(x host.Existing) []network.Card {
 	for _, c := range cardsOf(x) {
 		out = append(out, network.Card{Tap: c.Tap, Bridge: c.Bridge})
 	}
-	var ct resource.Container
-	if x.Kind == resource.KindContainer && json.Unmarshal([]byte(x.Spec), &ct) == nil && ct.HostLink != nil && ct.HostLink.Tap != "" {
-		out = append(out, network.Card{Tap: ct.HostLink.Tap, Bridge: ct.HostLink.Parent})
+	if r, ok := x.Resource(); ok && r.Container != nil && r.Container.HostLink != nil && r.Container.HostLink.Tap != "" {
+		out = append(out, network.Card{Tap: r.Container.HostLink.Tap, Bridge: r.Container.HostLink.Parent})
 	}
 	return out
 }

@@ -130,42 +130,27 @@ func statusAddress(row statusRow) string {
 // fillAddress fills in a network's subnet and bridge, or a guest's address and
 // MAC, from the spec x records.
 func (e env) fillAddress(ctx context.Context, row *statusRow, x host.Existing, switches map[string]bool) {
-	var cards []resource.NIC
-	switch x.Kind {
-	case resource.KindNetwork:
-		var n resource.Network
-		if json.Unmarshal([]byte(x.Spec), &n) == nil {
-			row.Bridge = n.Bridge
-			if n.Subnet.IsValid() {
-				row.Subnet = n.Subnet.String()
-			}
-		}
-	case resource.KindContainer:
-		var c resource.Container
-		if json.Unmarshal([]byte(x.Spec), &c) != nil {
-			return
-		}
-		switch {
-		case len(c.NICs) > 0 || c.HostLink == nil:
-		case c.HostLink.DHCP():
-			row.MAC = c.HostLink.MAC
-			if row.State == "active" {
-				row.Address, row.awaited = e.dhcpAddress(ctx, c)
-			}
-		default:
-			row.Address, _, _ = strings.Cut(c.HostLink.Address, "/")
-		}
-		cards = c.NICs
-	case resource.KindVM:
-		var vm resource.VM
-		if json.Unmarshal([]byte(x.Spec), &vm) != nil {
-			return
-		}
-		if vm.Network != "" || vm.HostBridge != "" {
-			cards = append(cards, resource.NIC{Network: vm.Network, HostBridge: vm.HostBridge, MAC: vm.MAC})
-		}
-		cards = append(cards, vm.NICs...)
+	r, ok := x.Resource()
+	if !ok {
+		return
 	}
+	ct := r.Container
+	switch {
+	case r.Network != nil:
+		row.Bridge = r.Network.Bridge
+		if r.Network.Subnet.IsValid() {
+			row.Subnet = r.Network.Subnet.String()
+		}
+	case ct == nil || len(ct.NICs) > 0 || ct.HostLink == nil:
+	case ct.HostLink.DHCP():
+		row.MAC = ct.HostLink.MAC
+		if row.State == "active" {
+			row.Address, row.awaited = e.dhcpAddress(ctx, *ct)
+		}
+	default:
+		row.Address, _, _ = strings.Cut(ct.HostLink.Address, "/")
+	}
+	cards := r.Cards()
 	if len(cards) == 0 {
 		return
 	}

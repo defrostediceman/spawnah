@@ -9,6 +9,7 @@ import (
 	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -58,6 +59,25 @@ func (e Existing) UnitName() string { return filepath.Base(e.UnitPath) }
 
 func (e Existing) ID() string {
 	return resource.Resource{Kind: e.Kind, Name: e.Name}.ID()
+}
+
+// Resource is the resource as its unit records it, and false if the record
+// cannot be read, when it holds only what could be.
+func (e Existing) Resource() (resource.Resource, bool) {
+	r := resource.Resource{Project: e.Project, Kind: e.Kind, Name: e.Name}
+	var err error
+	switch e.Kind {
+	case resource.KindNetwork:
+		r.Network = &resource.Network{}
+		err = json.Unmarshal([]byte(e.Spec), r.Network)
+	case resource.KindVM:
+		r.VM = &resource.VM{}
+		err = json.Unmarshal([]byte(e.Spec), r.VM)
+	case resource.KindContainer:
+		r.Container = &resource.Container{}
+		err = json.Unmarshal([]byte(e.Spec), r.Container)
+	}
+	return r, err == nil
 }
 
 // Discover returns the project's resources found in unitDir, sorted by kind

@@ -128,15 +128,9 @@ func (a *Applier) publishes(ctx context.Context, x host.Existing, port string) b
 	if a.Published == nil {
 		return false
 	}
-	r := resource.Resource{Kind: x.Kind}
-	var err error
-	if x.Kind == resource.KindContainer {
-		err = json.Unmarshal([]byte(x.Spec), &r.Container)
-	} else {
-		err = json.Unmarshal([]byte(x.Spec), &r.VM)
-	}
+	r, ok := x.Resource()
 	_, network, ip := r.Published()
-	if err != nil || network == "" {
+	if !ok || network == "" {
 		return false
 	}
 	// With its time already up, it looks once and waits for nothing.

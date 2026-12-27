@@ -6,9 +6,7 @@
 package unit
 
 import (
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"fmt"
 	"github.com/defrostediceman/spawnah/internal/hint"
 	"io"
@@ -308,7 +306,7 @@ func vmService(r resource.Resource, o Options) string {
 	// that says the VM is attached.
 	if bridge != "" {
 		attaches = append(attaches, []string{o.Bin, "internal", "tap-attach",
-			"--tap", TapName(v.Machine), "--bridge", bridge, "--timeout", "30s"})
+			"--tap", resource.TapName(v.Machine), "--bridge", bridge, "--timeout", "30s"})
 	}
 
 	// Command credentials are made before every start and kept in the runtime
@@ -424,7 +422,7 @@ func QEMUExtra(v *resource.VM, vnc, arch string) []string {
 	}
 	first := 0
 	if v.Bridge != "" || v.HostBridge != "" {
-		card(0, TapName(v.Machine), v.MAC)
+		card(0, resource.TapName(v.Machine), v.MAC)
 		first = 1
 	}
 	for i, n := range v.NICs {
@@ -450,17 +448,8 @@ const PanicDevice = "-device pvpanic"
 // QuoteArgs is a command line as a unit file's Exec lines take it.
 func QuoteArgs(args ...string) string { return quoteArgs(args...) }
 
-// TapName is the host's interface for a VM's first card.
-func TapName(machine string) string {
-	// An interface name holds 15 characters. A machine whose name does not
-	// fit gets a sum instead, as further cards do; one that fits keeps the
-	// name it always had, so its unit does not change.
-	if len("vt-"+machine) <= 15 {
-		return "vt-" + machine
-	}
-	sum := sha256.Sum256([]byte(machine))
-	return "vt-" + hex.EncodeToString(sum[:])[:10]
-}
+// TapName is resource.TapName, kept here for programs built on this package.
+func TapName(machine string) string { return resource.TapName(machine) }
 
 // displaySlot is the PCI device number of a VM's graphics card, and the one
 // below it of its keyboard and pointer: clear of systemd-vmspawn's own

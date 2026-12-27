@@ -6,7 +6,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -152,40 +151,22 @@ func guests(unitDir, project, name string) ([]network.Guest, error) {
 		return nil, err
 	}
 	var out []network.Guest
-	// publish gives the guest whose cards were listed from first on its ports,
-	// if they are published on this network.
-	publish := func(first int, ports []string, on, ip string) {
-		if on == name && first < len(out) {
+	for _, x := range existing {
+		r, ok := x.Resource()
+		if !ok {
+			continue
+		}
+		first := len(out)
+		for _, c := range r.Cards() {
+			if c.Network == name && c.MAC != "" && c.Tap != "" {
+				out = append(out, network.Guest{Port: c.Tap, MAC: c.MAC})
+			}
+		}
+		// The first of its cards on the network has its ports, if they are
+		// published on this one.
+		if ports, on, ip := r.Published(); on == name && first < len(out) {
 			out[first].Forwards = forwards(ports, ip)
 		}
-	}
-	for _, e := range existing {
-		first := len(out)
-		var ct resource.Container
-		if e.Kind == resource.KindContainer && json.Unmarshal([]byte(e.Spec), &ct) == nil {
-			for _, n := range ct.NICs {
-				if n.Network == name && n.MAC != "" && n.Tap != "" {
-					out = append(out, network.Guest{Port: n.Tap, MAC: n.MAC})
-				}
-			}
-			on, ip := ct.PortNetwork()
-			publish(first, ct.Ports, on, ip)
-			continue
-		}
-		var vm resource.VM
-		if e.Kind != resource.KindVM || json.Unmarshal([]byte(e.Spec), &vm) != nil {
-			continue
-		}
-		if vm.Network == name && vm.MAC != "" {
-			out = append(out, network.Guest{Port: unit.TapName(vm.Machine), MAC: vm.MAC})
-		}
-		for _, n := range vm.NICs {
-			if n.Network == name && n.MAC != "" && n.Tap != "" {
-				out = append(out, network.Guest{Port: n.Tap, MAC: n.MAC})
-			}
-		}
-		on, ip := vm.PortNetwork()
-		publish(first, vm.Ports, on, ip)
 	}
 	return out, nil
 }
@@ -240,24 +221,14 @@ func reservedAddresses(unitDir, project, name string) (map[string]netip.Addr, er
 	if err != nil {
 		return nil, err
 	}
-	for _, e := range existing {
-		var ct resource.Container
-		if e.Kind == resource.KindContainer && json.Unmarshal([]byte(e.Spec), &ct) == nil {
-			if ip, err := netip.ParseAddr(ct.IP); err == nil && len(ct.NICs) > 0 && ct.NICs[0].Network == name {
-				out[ct.NICs[0].MAC] = ip
-			}
+	for _, x := range existing {
+		r, ok := x.Resource()
+		if !ok {
 			continue
 		}
-		var vm resource.VM
-		if e.Kind != resource.KindVM || json.Unmarshal([]byte(e.Spec), &vm) != nil {
-			continue
-		}
-		if ip, err := netip.ParseAddr(vm.IP); err == nil && vm.Network == name && vm.MAC != "" {
-			out[vm.MAC] = ip
-		}
-		for _, n := range vm.NICs {
-			if ip, err := netip.ParseAddr(n.IP); err == nil && n.Network == name && n.MAC != "" {
-				out[n.MAC] = ip
+		for _, c := range r.Cards() {
+			if ip, err := netip.ParseAddr(c.IP); err == nil && c.Network == name && c.MAC != "" {
+				out[c.MAC] = ip
 			}
 		}
 	}

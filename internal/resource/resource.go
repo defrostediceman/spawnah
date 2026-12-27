@@ -217,6 +217,18 @@ type NIC struct {
 	Switch bool `json:"switch,omitempty"`
 }
 
+// TapName is the host's interface for a VM's first card.
+func TapName(machine string) string {
+	// An interface name holds 15 characters. A machine whose name does not
+	// fit gets a sum instead, as further cards do; one that fits keeps the
+	// name it always had, so its unit does not change.
+	if len("vt-"+machine) <= 15 {
+		return "vt-" + machine
+	}
+	sum := sha256.Sum256([]byte(machine))
+	return "vt-" + hex.EncodeToString(sum[:])[:10]
+}
+
 // ExtraTap is a stable host interface name, within 15 characters, for a VM's
 // card beyond its first.
 func ExtraTap(project, vm, card string) string {
@@ -306,6 +318,27 @@ func (r Resource) Published() (ports []string, network, ip string) {
 		return r.Container.Ports, network, ip
 	}
 	return nil, "", ""
+}
+
+// Cards are a VM's network cards, or a container's on the spec's networks, in
+// the guest's order, each with its tap and its reserved address. A VM keeps its
+// first card apart from the rest, and a container only its first's address.
+func (r Resource) Cards() []NIC {
+	var out []NIC
+	switch {
+	case r.VM != nil:
+		if v := r.VM; v.Network != "" || v.HostBridge != "" {
+			out = append(out, NIC{Network: v.Network, Bridge: v.Bridge, HostBridge: v.HostBridge,
+				MAC: v.MAC, IP: v.IP, Tap: TapName(v.Machine)})
+		}
+		out = append(out, r.VM.NICs...)
+	case r.Container != nil:
+		out = slices.Clone(r.Container.NICs)
+		if len(out) > 0 {
+			out[0].IP = r.Container.IP
+		}
+	}
+	return out
 }
 
 func (r Resource) UnitName() string { return UnitName(r.Project, r.Kind, r.Name) }
