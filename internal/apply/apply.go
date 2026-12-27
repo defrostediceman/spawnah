@@ -338,7 +338,15 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 			}
 		}
 	}
+	left, err := a.install(ctx, act)
+	newUnitLeft = left
+	return err
+}
 
+// install makes what a resource needs that it has not got, writes its unit
+// and has systemd take it up. left reports, when it fails, that the unit there
+// was before could not be put back, and the new one is still in its place.
+func (a *Applier) install(ctx context.Context, act plan.Action) (left bool, err error) {
 	r := *act.Desired
 	// The registry's digest from the plan is recorded, not podman's: behind a
 	// lagging mirror podman's would read as a move for ever.
@@ -347,7 +355,7 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 	}
 	if r.Kind == resource.KindContainer {
 		if err := a.prepareContainer(ctx, &r, r.ImageDigest != "", act.Existing); err != nil {
-			return err
+			return false, err
 		}
 		if r.ImageDigest == "" && act.Existing != nil && act.Existing.Base == r.Base {
 			r.ImageDigest = act.Existing.ImageDigest
@@ -357,7 +365,7 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 		// A disk put by for an ephemeral VM that is ephemeral no longer has
 		// nothing to change it over at a start.
 		if _, err := image.TakeNext(a.path(resource.VMDir(r.Project, r.Name))); err != nil {
-			return err
+			return false, err
 		}
 	}
 	if r.Kind == resource.KindVM {
@@ -368,13 +376,13 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 		}
 		from, digest, err := a.prepareVM(ctx, r, act.Desired.ImageDigest != "")
 		if err != nil {
-			return err
+			return false, err
 		}
 		if act.Op == plan.Update && act.Existing.DiskHash != r.DiskHash {
 			// Before the unit records the size: cut short here, the next
 			// run plans the same again.
 			if err := growDisk(filepath.Join(a.path(resource.VMDir(r.Project, r.Name)), "disk.raw"), r.VM.Disk); err != nil {
-				return fmt.Errorf("growing the disk: %w", err)
+				return false, fmt.Errorf("growing the disk: %w", err)
 			}
 		}
 		if from != "" {
@@ -393,7 +401,7 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 	if act.Existing != nil {
 		var err error
 		if was, err = os.ReadFile(f.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+			return false, err
 		}
 	}
 	if act.Op == plan.Replace && r.Kind == resource.KindVM {
@@ -403,33 +411,32 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 		// unit is left with the new disk, and a replace is planned again.
 		kept := a.path(replacedDir(r.Project, r.Name))
 		if err := os.RemoveAll(kept + ".gone"); err != nil {
-			return err
+			return false, err
 		}
 		if err := os.Rename(kept, kept+".gone"); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+			return false, err
 		}
 	}
 	if err := writeFile(f.Path, f.Content, 0o644); err != nil {
-		return err
+		return false, err
 	}
 	// Whether systemd has the new unit: not if its reload failed.
 	reloaded := false
 	err = a.takeUp(ctx, r, act, &reloaded)
-	if err != nil && act.Existing != nil && was == nil {
-		newUnitLeft = true
+	if err == nil || act.Existing == nil {
+		return false, err
 	}
-	if err != nil && was != nil {
-		if werr := writeFile(f.Path, string(was), 0o644); werr != nil {
-			newUnitLeft = true
-			return errors.Join(err, fmt.Errorf("putting back the unit it replaces: %w", werr))
-		}
-		if rerr := a.Systemd.DaemonReload(context.WithoutCancel(ctx)); rerr != nil {
-			// systemd still has the new one, if it took it up.
-			newUnitLeft = reloaded
-			return errors.Join(err, fmt.Errorf("putting back the unit it replaces: %w", rerr))
-		}
+	if was == nil {
+		return true, err
 	}
-	return err
+	if werr := writeFile(f.Path, string(was), 0o644); werr != nil {
+		return true, errors.Join(err, fmt.Errorf("putting back the unit it replaces: %w", werr))
+	}
+	if rerr := a.Systemd.DaemonReload(context.WithoutCancel(ctx)); rerr != nil {
+		// systemd still has the new one, if it took it up.
+		return reloaded, errors.Join(err, fmt.Errorf("putting back the unit it replaces: %w", rerr))
+	}
+	return false, err
 }
 
 // startAgain starts a unit that was running, leaving it enabled or not.
