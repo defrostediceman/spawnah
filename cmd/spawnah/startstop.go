@@ -59,11 +59,11 @@ func cmdStartStop(ctx context.Context, e env, cfg *config.Config, verb string, n
 	}
 	var failed []string
 	for _, f := range e.startStopEach(ctx, cfg, verb, picked, manual, existing) {
-		fmt.Fprintf(e.stderr, "spawnah: %v\n", f.err)
-		if h := hint.Of(f.err); h != "" {
+		fmt.Fprintf(e.stderr, "spawnah: %v\n", f.Err)
+		if h := hint.Of(f.Err); h != "" {
 			fmt.Fprintf(e.stderr, "hint: %s\n", h)
 		}
-		failed = append(failed, f.id)
+		failed = append(failed, f.ID)
 	}
 	if len(failed) > 0 {
 		return exitError, fmt.Errorf("%s failed for %s", verb, strings.Join(failed, ", "))
@@ -71,16 +71,11 @@ func cmdStartStop(ctx context.Context, e env, cfg *config.Config, verb string, n
 	return exitOK, nil
 }
 
-type failure struct {
-	id  string
-	err error
-}
-
 // startStopEach starts, stops or restarts each of picked, and says which
 // failed. manual marks those kept from starting at boot.
-func (e env) startStopEach(ctx context.Context, cfg *config.Config, verb string, picked []host.Existing, manual map[string]bool, existing []host.Existing) []failure {
+func (e env) startStopEach(ctx context.Context, cfg *config.Config, verb string, picked []host.Existing, manual map[string]bool, existing []host.Existing) []apply.Problem {
 	a := e.applier(cfg)
-	var failed []failure
+	var failed []apply.Problem
 	down := map[string]error{}
 	for _, x := range picked {
 		var err error
@@ -98,7 +93,7 @@ func (e env) startStopEach(ctx context.Context, cfg *config.Config, verb string,
 			err = e.startOne(ctx, cfg, x, verb, !manual[x.ID()], existing, down)
 		}
 		if err != nil {
-			failed = append(failed, failure{x.ID(), err})
+			failed = append(failed, apply.Problem{ID: x.ID(), Err: err})
 		}
 	}
 	return failed
