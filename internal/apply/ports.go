@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -286,7 +287,7 @@ func (a *Applier) awaitPorts(ctx context.Context, actions []plan.Action, failed 
 			project = act.Desired.Project
 		}
 	}
-	for _, name := range sortedNames(wanted) {
+	for _, name := range slices.Sorted(maps.Keys(wanted)) {
 		if err := a.Published(ctx, project, name, wanted[name]); err != nil {
 			a.Logf("network.%s: %v", name, err)
 			if h := hint.Of(err); h != "" {

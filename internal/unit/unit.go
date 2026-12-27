@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"github.com/defrostediceman/spawnah/internal/hint"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -251,7 +252,7 @@ func vmService(r resource.Resource, o Options) string {
 	}
 	if len(v.Files) > 0 {
 		run = append(run, "--tmpfiles", filepath.Join(dir, "creds", CredTmpfiles))
-		for _, guest := range sortedNames(v.Files) {
+		for _, guest := range slices.Sorted(maps.Keys(v.Files)) {
 			run = append(run, "--file", guest+"="+v.Files[guest])
 		}
 	}
@@ -340,10 +341,10 @@ func vmService(r resource.Resource, o Options) string {
 	}
 	// systemd decrypts encrypted files, in memory, into the unit's credentials
 	// directory.
-	for _, name := range sortedNames(v.Secrets) {
+	for _, name := range slices.Sorted(maps.Keys(v.Secrets)) {
 		mac += "LoadCredentialEncrypted=" + name + ":" + v.Secrets[name] + "\n"
 	}
-	for _, name := range sortedNames(v.Credentials) {
+	for _, name := range slices.Sorted(maps.Keys(v.Credentials)) {
 		if resource.Encrypted(v.Credentials[name]) {
 			mac += "LoadCredentialEncrypted=" + name + ":" + v.Credentials[name] + "\n"
 		}
@@ -351,10 +352,10 @@ func vmService(r resource.Resource, o Options) string {
 	// CredentialEnv goes to each command, not the unit, so vmspawn does not
 	// inherit it.
 	credRun := []string{o.Bin, "internal", "cred-run"}
-	for _, name := range sortedNames(v.CredentialEnv) {
+	for _, name := range slices.Sorted(maps.Keys(v.CredentialEnv)) {
 		credRun = append(credRun, "--env", name+"="+v.CredentialEnv[name])
 	}
-	for _, name := range sortedNames(v.CredentialCommands) {
+	for _, name := range slices.Sorted(maps.Keys(v.CredentialCommands)) {
 		argv := append(append([]string{}, credRun...), "--state", note, "--name", name,
 			"--out", commandCredPath(v.Machine, name), "--")
 		mac += "ExecStartPre=" + quoteArgs(append(argv, v.CredentialCommands[name]...)...) + "\n"
@@ -540,7 +541,7 @@ const MaxTmpfiles = 36 << 10
 // mode and base64 content.
 func TmpfilesLines(files map[string]string) (string, error) {
 	var b strings.Builder
-	for _, guest := range sortedNames(files) {
+	for _, guest := range slices.Sorted(maps.Keys(files)) {
 		from := files[guest]
 		f, err := os.Open(from) //nolint:gosec // the spec names the file
 		if err != nil {
@@ -684,14 +685,14 @@ func vmSpawnArgs(v *resource.VM, dir, volume string) []string {
 	}
 	// The script is not here: vm-run writes it there before each start, from
 	// the files as they are then.
-	for _, name := range sortedNames(v.Credentials) {
+	for _, name := range slices.Sorted(maps.Keys(v.Credentials)) {
 		from := v.Credentials[name]
 		if resource.Encrypted(from) {
 			from = credsDir + "/" + name
 		}
 		args = append(args, "--load-credential="+name+":"+from)
 	}
-	for _, name := range sortedNames(v.CredentialCommands) {
+	for _, name := range slices.Sorted(maps.Keys(v.CredentialCommands)) {
 		args = append(args, "--load-credential="+name+":"+commandCredPath(v.Machine, name))
 	}
 	return args
@@ -703,15 +704,6 @@ const credsDir = "\x00creds\x00"
 
 func commandCredPath(machine, name string) string {
 	return filepath.Join(filepath.Dir(console.SocketPath(machine)), "cred-"+name)
-}
-
-func sortedNames[V any](m map[string]V) []string {
-	names := make([]string, 0, len(m))
-	for name := range m {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
 }
 
 // mountsFor has a unit start the mounts that hold the host's paths, and wait

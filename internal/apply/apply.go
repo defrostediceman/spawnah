@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -743,15 +742,6 @@ var (
 	uplinkResolvConf = "/run/systemd/resolve/resolv.conf"
 	networkd         = ctnet.Networkd
 )
-
-func sortedNames[V any](m map[string]V) []string {
-	names := make([]string, 0, len(m))
-	for name := range m {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
-}
 
 func (a *Applier) prepareVM(ctx context.Context, r resource.Resource, lookedUp bool) (from, digest string, err error) {
 	dir := a.path(resource.VMDir(r.Project, r.Name))

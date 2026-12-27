@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -170,7 +171,7 @@ func nicBridges(v *resource.VM) []string {
 func (c *checks) credentials(ctx context.Context, v *resource.VM) {
 	// What is there and encrypted is tried, too.
 	encrypted := map[string]string{}
-	for _, name := range sortedNames(v.Credentials) {
+	for _, name := range slices.Sorted(maps.Keys(v.Credentials)) {
 		path := v.Credentials[name]
 		if err := plainFile(path, fmt.Sprintf("credential %q: %s is not a file that is there", name, path)); err != nil {
 			c.add(fmt.Sprintf("credential %q", name), hint.Wrap(err, "create it, or take the credential out of the spec"))
@@ -178,7 +179,7 @@ func (c *checks) credentials(ctx context.Context, v *resource.VM) {
 			encrypted[name] = path
 		}
 	}
-	for _, name := range sortedNames(v.Secrets) {
+	for _, name := range slices.Sorted(maps.Keys(v.Secrets)) {
 		path := v.Secrets[name]
 		if err := plainFile(path, fmt.Sprintf("secret %q: %s is not a file that is there", name, path)); err != nil {
 			c.add(fmt.Sprintf("secret %q", name), hint.Wrap(err,
@@ -191,7 +192,7 @@ func (c *checks) credentials(ctx context.Context, v *resource.VM) {
 	c.files(v.Files)
 	// A command that is not there fails the VM's every start; said here, it
 	// is said before the VM that runs now is stopped. It is not run.
-	for _, name := range sortedNames(v.CredentialCommands) {
+	for _, name := range slices.Sorted(maps.Keys(v.CredentialCommands)) {
 		prog := v.CredentialCommands[name][0]
 		what := fmt.Sprintf("the program of credential %q", name)
 		msg := fmt.Sprintf("credential %q: %s is not a program that can be run", name, prog)
@@ -213,7 +214,7 @@ func (c *checks) credentials(ctx context.Context, v *resource.VM) {
 
 // decrypt tries each encrypted file under the name it is for.
 func (c *checks) decrypt(ctx context.Context, encrypted map[string]string) {
-	for _, name := range sortedNames(encrypted) {
+	for _, name := range slices.Sorted(maps.Keys(encrypted)) {
 		what := fmt.Sprintf("that %s decrypts as %q", encrypted[name], name)
 		if c.a.Decrypts == nil {
 			continue
@@ -232,7 +233,7 @@ func (c *checks) decrypt(ctx context.Context, encrypted map[string]string) {
 // envFiles never says what is in a file.
 func (c *checks) envFiles(ctx context.Context, files map[string]string) {
 	encrypted := map[string]string{}
-	for _, name := range sortedNames(files) {
+	for _, name := range slices.Sorted(maps.Keys(files)) {
 		path, what := files[name], "env_files."+name
 		if err := plainFile(path, fmt.Sprintf("%s: %s is not a file that is there", what, path)); err != nil {
 			c.add(what, hint.Wrap(err, "create it, or take the variable out of env_files"))
@@ -256,7 +257,7 @@ func (c *checks) envFiles(ctx context.Context, files map[string]string) {
 // files tries each of inject.files on its own, and then whether they fit.
 func (c *checks) files(files map[string]string) {
 	all := true
-	for _, guest := range sortedNames(files) {
+	for _, guest := range slices.Sorted(maps.Keys(files)) {
 		if _, err := unit.TmpfilesLines(map[string]string{guest: files[guest]}); err != nil {
 			c.add("inject.files "+guest, err)
 			all = false

@@ -5,6 +5,7 @@ package unit
 
 import (
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -85,10 +86,10 @@ func containerService(r resource.Resource, o Options) string {
 		dir = "/"
 	}
 	args = append(args, "--chdir="+dir)
-	for _, name := range sortedNames(run.Env) {
+	for _, name := range slices.Sorted(maps.Keys(run.Env)) {
 		args = append(args, "--setenv="+name+"="+run.Env[name])
 	}
-	for _, name := range sortedNames(ct.EnvFiles) {
+	for _, name := range slices.Sorted(maps.Keys(ct.EnvFiles)) {
 		args = append(args, "--setenv="+name)
 	}
 	for _, b := range ct.Binds {
@@ -104,7 +105,7 @@ func containerService(r resource.Resource, o Options) string {
 	// systemd decrypts encrypted files into the credentials directory; plain
 	// ones are passed as they are.
 	var load string
-	for _, name := range sortedNames(ct.Credentials) {
+	for _, name := range slices.Sorted(maps.Keys(ct.Credentials)) {
 		from := ct.Credentials[name]
 		if resource.Encrypted(from) {
 			load += "LoadCredentialEncrypted=" + name + ":" + from + "\n"
@@ -117,7 +118,7 @@ func containerService(r resource.Resource, o Options) string {
 	// line, or a unit, would show them to every user of the host.
 	if len(ct.EnvFiles) > 0 {
 		wrap := []string{o.Bin, "internal", "ct-run"}
-		for _, name := range sortedNames(ct.EnvFiles) {
+		for _, name := range slices.Sorted(maps.Keys(ct.EnvFiles)) {
 			from := ct.EnvFiles[name]
 			setting := "LoadCredential="
 			if resource.Encrypted(from) {

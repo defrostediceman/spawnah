@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/netip"
 	"path/filepath"
 	"slices"
@@ -390,7 +391,7 @@ func MachineName(project, vm string) string { return project + "-" + vm }
 // name, then VMs, each after the ones it depends on and otherwise by name.
 func FromConfig(c *config.Config) []Resource {
 	var out []Resource
-	for _, name := range sortedKeys(c.Networks) {
+	for _, name := range slices.Sorted(maps.Keys(c.Networks)) {
 		n := c.Networks[name]
 		spec := &Network{
 			Bridge:  BridgeName(c.Project, name),
@@ -542,7 +543,7 @@ func startOrder(deps map[string][]string) []string {
 		}
 		out = append(out, name)
 	}
-	for _, name := range sortedKeys(deps) {
+	for _, name := range slices.Sorted(maps.Keys(deps)) {
 		place(name)
 	}
 	return out
@@ -576,13 +577,4 @@ func hash(version string, v any) string {
 	}
 	sum := sha256.Sum256(append([]byte(version+"\n"), data...))
 	return hex.EncodeToString(sum[:])[:16]
-}
-
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }

@@ -6,6 +6,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"path"
 	"regexp"
@@ -176,7 +177,7 @@ func (ct *Container) validate(nets map[string]Network, b base) []error {
 			}
 		}
 	}
-	for _, name := range sortedKeys(ct.Env) {
+	for _, name := range slices.Sorted(maps.Keys(ct.Env)) {
 		if !envRe.MatchString(name) || !printable(ct.Env[name]) {
 			errs = append(errs, fmt.Errorf("env.%s: a name of letters, digits and \"_\", and a value with no control characters", name))
 		}
@@ -248,7 +249,7 @@ func (ct *Container) validate(nets map[string]Network, b base) []error {
 
 func (ct *Container) resolveEnvFiles(b base) []error {
 	var errs []error
-	for _, name := range sortedKeys(ct.EnvFiles) {
+	for _, name := range slices.Sorted(maps.Keys(ct.EnvFiles)) {
 		fail := func(why string) { errs = append(errs, fmt.Errorf("env_files.%s: %s", name, why)) }
 		_, env := ct.Env[name]
 		_, cred := ct.Credentials[name]
@@ -338,7 +339,7 @@ func (ct *Container) validateHostLink(nets map[string]Network) []error {
 			prefix = p
 			ct.Address = p.String()
 		}
-		for _, name := range sortedKeys(nets) {
+		for _, name := range slices.Sorted(maps.Keys(nets)) {
 			if n := nets[name]; prefix.IsValid() && n.Prefix.IsValid() && n.Prefix.Overlaps(prefix.Masked()) {
 				errs = append(errs, fmt.Errorf("address %s: overlaps network %s (%s)", ct.Address, name, n.Prefix))
 			}
@@ -369,7 +370,7 @@ func isBroadcast(p netip.Prefix, ip netip.Addr) bool {
 func hostLinkClashes(vms map[string]VM, cts map[string]Container) []error {
 	type use struct{ who, how string }
 	uses := map[string][]use{}
-	for _, name := range sortedKeys(vms) {
+	for _, name := range slices.Sorted(maps.Keys(vms)) {
 		v := vms[name]
 		for _, card := range v.NetCards() {
 			if card.Bridge != "" {
@@ -377,14 +378,14 @@ func hostLinkClashes(vms map[string]VM, cts map[string]Container) []error {
 			}
 		}
 	}
-	for _, name := range sortedKeys(cts) {
+	for _, name := range slices.Sorted(maps.Keys(cts)) {
 		ct := cts[name]
 		if kind, parent := ct.HostLink(); kind != "" {
 			uses[parent] = append(uses[parent], use{"container." + name, kind})
 		}
 	}
 	var errs []error
-	for _, nic := range sortedKeys(uses) {
+	for _, nic := range slices.Sorted(maps.Keys(uses)) {
 		list := uses[nic]
 		for i, u := range list {
 			for _, other := range list[:i] {

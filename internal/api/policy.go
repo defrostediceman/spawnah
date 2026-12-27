@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -211,7 +212,7 @@ func vet(pattern, path string, v any) error {
 		if !listed {
 			return &SpecError{ID: idOf(path), Message: fmt.Sprintf("%s: not allowed through the API", path)}
 		}
-		for _, k := range sortedKeys(v) {
+		for _, k := range slices.Sorted(maps.Keys(v)) {
 			sub, p := k, k
 			if path != "" {
 				p = path + "." + k
@@ -260,15 +261,6 @@ func idOf(path string) string {
 		return ""
 	}
 	return parts[0] + "." + parts[1]
-}
-
-func sortedKeys(m map[string]any) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
 }
 
 // TOML is the spec as a spec file of project's.
