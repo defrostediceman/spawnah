@@ -230,8 +230,11 @@ func TestWaitForwarding(t *testing.T) {
 		t.Errorf("still held back: %v", err)
 	}
 	began := time.Now()
-	time.AfterFunc(200*time.Millisecond, func() { set("2") })
-	time.AfterFunc(400*time.Millisecond, func() { set("3") })
+	// One after the other: two timers of their own overlap on a busy machine.
+	time.AfterFunc(200*time.Millisecond, func() {
+		set("2")
+		time.AfterFunc(200*time.Millisecond, func() { set("3") })
+	})
 	err := wait(time.Minute, "vt-1")
 	if took := time.Since(began); took < 400*time.Millisecond {
 		t.Errorf("waited only %s", took)
