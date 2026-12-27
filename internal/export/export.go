@@ -384,17 +384,8 @@ func (x *exporter) vm(r resource.Resource) {
 		args = append(args, "--secure-boot=no", "--efi-nvram-state="+filepath.Join(dir, "efi-vars"))
 	}
 	// What spawnah writes to files before each start is given as it is.
-	if v.ConsoleAutologin {
-		args = append(args, "--set-credential="+unit.ConsoleCred(v, x.opts.Arch)+":"+credential(unit.ConsoleDropIn))
-	}
-	if v.RebootOnPanic {
-		args = append(args, "--set-credential="+unit.CredSysctl+":"+credential(unit.PanicSysctl))
-	}
-	if len(v.RootSSHKeys) > 0 {
-		args = append(args, "--set-credential="+unit.CredSSHKeys+":"+credential(strings.Join(v.RootSSHKeys, "\n")+"\n"))
-	}
-	if v.Hostname != "" {
-		args = append(args, "--set-credential="+unit.CredHostname+":"+credential(v.Hostname))
+	for _, c := range unit.OwnCreds(v, x.opts.Arch) {
+		args = append(args, "--set-credential="+c.Name+":"+credential(c.Content))
 	}
 	var service strings.Builder
 	for _, cred := range slices.Sorted(maps.Keys(v.Credentials)) {

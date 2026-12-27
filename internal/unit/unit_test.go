@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -260,6 +262,15 @@ func TestVMUnit(t *testing.T) {
 		"ExecStop=/usr/local/bin/spawnah internal vm-poweroff --machine lab-web --timeout 90s --runtime "+dir+"/run\n",
 		"KillMode=mixed",
 		"DiskHash="+web.DiskHash+"\n")
+
+	// Their order is part of the unit's text, and another would restart the VM.
+	var order []string
+	for _, m := range regexp.MustCompile(`--load-credential=([^:]+):`).FindAllStringSubmatch(render(web, o).Content, -1) {
+		order = append(order, m[1])
+	}
+	if want := []string{"systemd.unit-dropin.serial-getty@hvc0.service", "sysctl.extra", "ssh.authorized_keys.root", "system.hostname"}; !slices.Equal(order, want) {
+		t.Errorf("credentials in the order %q, want %q", order, want)
+	}
 
 	solo := render(rs["vm.solo"], o).Content
 	for _, absent := range []string{"virtio-net-pci", "Requires=", "--load-credential", "tap-attach"} {

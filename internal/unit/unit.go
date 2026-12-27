@@ -616,6 +616,31 @@ func serialConsole(arch string) string {
 // CredSerialConsole is this host's CredConsole for a VM with console "serial".
 var CredSerialConsole = serialConsole(runtime.GOARCH)
 
+// Cred is a credential spawnah makes itself.
+type Cred struct{ Name, Content string }
+
+// OwnCreds are the credentials spawnah makes for the VM, on a host of the
+// architecture arch, in the order its unit loads them. That order is part of
+// the unit: a new one goes at the end. What inject.files makes is not here, as
+// it is written at each start.
+func OwnCreds(v *resource.VM, arch string) []Cred {
+	var out []Cred
+	if v.ConsoleAutologin {
+		out = append(out, Cred{ConsoleCred(v, arch), ConsoleDropIn})
+	}
+	if v.RebootOnPanic {
+		out = append(out, Cred{CredSysctl, PanicSysctl})
+	}
+	if len(v.RootSSHKeys) > 0 {
+		out = append(out, Cred{CredSSHKeys, strings.Join(v.RootSSHKeys, "\n") + "\n"})
+	}
+	if v.Hostname != "" {
+		// No trailing newline: systemd rejects the hostname with one.
+		out = append(out, Cred{CredHostname, v.Hostname})
+	}
+	return out
+}
+
 // UKIRoot is the empty directory a VM that boots a UKI is given as its root
 // file system: vmspawn takes no VM without one, and a UKI whose root is in
 // its own initrd never looks at it.
@@ -668,17 +693,8 @@ func vmSpawnArgs(v *resource.VM, dir, volume string) []string {
 		args = append(args, "--secure-boot=no", "--efi-nvram-state="+filepath.Join(dir, "efi-vars"))
 	}
 	creds := filepath.Join(dir, "creds")
-	if v.ConsoleAutologin {
-		args = append(args, "--load-credential="+ConsoleCred(v, runtime.GOARCH)+":"+filepath.Join(creds, ConsoleCred(v, runtime.GOARCH)))
-	}
-	if v.RebootOnPanic {
-		args = append(args, "--load-credential="+CredSysctl+":"+filepath.Join(creds, CredSysctl))
-	}
-	if len(v.RootSSHKeys) > 0 {
-		args = append(args, "--load-credential="+CredSSHKeys+":"+filepath.Join(creds, CredSSHKeys))
-	}
-	if v.Hostname != "" {
-		args = append(args, "--load-credential="+CredHostname+":"+filepath.Join(creds, CredHostname))
+	for _, c := range OwnCreds(v, runtime.GOARCH) {
+		args = append(args, "--load-credential="+c.Name+":"+filepath.Join(creds, c.Name))
 	}
 	if len(v.Files) > 0 {
 		args = append(args, "--load-credential="+CredTmpfiles+":"+filepath.Join(creds, CredTmpfiles))
