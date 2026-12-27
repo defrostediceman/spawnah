@@ -1066,6 +1066,39 @@ func TestDatedUnitIsWrittenAgain(t *testing.T) {
 	}
 }
 
+// So is a VM's for its data disk, before it is started if it is down. Its
+// ports, which are as they were, are not looked at.
+func TestDatedDataDiskUnitIsWrittenAgain(t *testing.T) {
+	f := newFixture(t)
+	spec := portGuest("web", "10.50.0.20", `"8443:443"`) + "data = \"64M\"\n"
+	f.converge("project = \"lab\"\n" + portNet + spec)
+	f.a.Published = func(context.Context, string, string, map[string][]string) error {
+		t.Error("asked about ports")
+		return nil
+	}
+	f.a.Listening = func() ([]Listener, error) { return []Listener{{Port: 8443}}, nil }
+	path := filepath.Join(f.unitDir, "spawnah-lab-vm-web.service")
+	now := read(t, path)
+	old, _, _ := strings.Cut(strings.NewReplacer(",create=open", "", "WantsMountsFor=\"/var/lib/storage/spawnah-lab-web.volume\"\n", "").Replace(now), "Sum=")
+	old += "Sum=" + host.Sum(old) + "\n"
+	for _, up := range []bool{true, false} {
+		if err := os.WriteFile(path, []byte(old), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		existing, want := f.existing(), []string{"reload"}
+		if !up {
+			f.a.Published, f.a.Listening = nil, nil
+			existing[1].Active = false
+			want = append(want, "enable spawnah-lab-vm-web.service", "start spawnah-lab-vm-web.service")
+		}
+		f.sd.calls = nil
+		err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(parsed(t, spec)), existing))
+		if err != nil || !slices.Equal(f.sd.calls, want) || read(t, path) != now {
+			t.Errorf("up %v: %v, systemd calls: %q\n%s", up, err, f.sd.calls, read(t, path))
+		}
+	}
+}
+
 func TestStartAndDown(t *testing.T) {
 	f := newFixture(t)
 	f.converge(spec)

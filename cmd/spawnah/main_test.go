@@ -224,12 +224,75 @@ func TestUpgradedNetworkUnit(t *testing.T) {
 			t.Errorf("refresh after %q: code %d\n%s", args, code, out)
 		}
 	}
-	// One that is down is left to up, which writes it again as it starts it.
+	// So is one that is down, and up is left to start it.
 	f.install()
 	f.dateNetwork("spawnah-lab-net-lan.service")
 	f.env.systemd.(*fakeState).stopped = map[string]bool{"spawnah-lab-net-lan.service": true}
-	if code, out, calls := f.do("refresh", "-f", f.specPath); code != exitOK || len(calls) != 0 || !strings.Contains(out, "1 other change(s) are left for spawnah up") {
+	if code, out, calls := f.do("refresh", "-f", f.specPath); code != exitOK || len(calls) != 0 || !strings.Contains(out, update) || !strings.Contains(out, "1 other change(s) are left for spawnah up") {
 		t.Errorf("refresh, of one that is down: code %d, %q\n%s", code, calls, out)
+	}
+	if code, out := f.plan(); code != exitChanges || strings.Contains(out, "unit file") || !strings.Contains(out, "network.lan  start (stopped)") {
+		t.Errorf("plan after the refresh of one that is down: code %d\n%s", code, out)
+	}
+}
+
+// So is the unit of a VM with a data disk, one that is not there now included:
+// that VM most of all.
+func TestUpgradedDataDiskUnit(t *testing.T) {
+	f := newFixture(t)
+	f.env.root = true
+	f.writeSpec(spec + "data = \"1G\"\n")
+	const update = "   ~ vm.web  update: unit file (as this version of spawnah writes it, with no restart)\n\nPlan: 1 to update.\n"
+	path := filepath.Join(f.env.unitDir, "spawnah-lab-vm-web.service")
+	date := func() {
+		t.Helper()
+		f.install()
+		now, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old, _, _ := strings.Cut(strings.Replace(string(now), "::read-only=no,create=open ", "::read-only=no ", 1), "Sum=")
+		if err := os.WriteFile(path, []byte(old+"Sum="+host.Sum(old)+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"up", "refresh"} {
+		date()
+		if code, out := f.plan(); code != exitChanges || out != update {
+			t.Errorf("plan: code %d\n%s", code, out)
+		}
+		if code, out, calls := f.do(name, "-f", f.specPath); code != exitOK || !strings.Contains(out, update) || len(calls) != 0 {
+			t.Errorf("%s: code %d, %q\n%s", name, code, calls, out)
+		}
+		if code, out := f.plan(); code != exitOK {
+			t.Errorf("plan after %s: code %d\n%s", name, code, out)
+		}
+	}
+	// One that is down, or between two tries, may next be started by something
+	// else than up.
+	date()
+	sd := f.env.systemd.(*fakeState)
+	sd.stopped = map[string]bool{"spawnah-lab-vm-web.service": true}
+	if code, out, calls := f.do("refresh", "-f", f.specPath); code != exitOK || !strings.Contains(out, update) || !strings.Contains(out, "1 other change(s) are left for spawnah up") || len(calls) != 0 {
+		t.Errorf("refresh, of one that is down: code %d, %q\n%s", code, calls, out)
+	}
+	if code, out := f.plan(); !strings.HasPrefix(out, "   > vm.web  start (stopped)\n") {
+		t.Errorf("plan after the refresh of one that is down: code %d\n%s", code, out)
+	}
+	sd.stopped = nil
+	// One up does it with new ports too.
+	f.writeSpec(spec + "data = \"1G\"\nip = \"10.50.0.20\"\n")
+	date()
+	disk := filepath.Join(f.env.dataRoot, resource.DataPath("lab", "web"))
+	if err := errors.Join(os.MkdirAll(filepath.Dir(disk), 0o755), os.WriteFile(disk, nil, 0o600), os.Truncate(disk, 1<<30)); err != nil {
+		t.Fatal(err)
+	}
+	f.writeSpec(spec + "data = \"1G\"\nip = \"10.50.0.20\"\nports = [\"8080:80\"]\n")
+	if code, out, calls := f.do("up", "-f", f.specPath); code != exitOK || !strings.Contains(out, "update: ports, unit file (") || len(calls) != 0 {
+		t.Errorf("up, with new ports: code %d, %q\n%s", code, calls, out)
+	}
+	if code, out := f.plan(); code != exitOK {
+		t.Errorf("plan after new ports: code %d\n%s", code, out)
 	}
 }
 

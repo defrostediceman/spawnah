@@ -158,6 +158,42 @@ func TestRetext(t *testing.T) {
 	}
 }
 
+// A VM's unit gets what keeps systemd from making something in place of a data
+// disk that is not there, and nothing else: not another version's way with the
+// rest. It is then not written again.
+func TestRetextDataDisk(t *testing.T) {
+	c, err := config.Parse("project = \"lab\"\n[vm.job]\nimage = \"x\"\nephemeral = true\ndata = \"1G\"\n[vm.sec]\nimage = \"x\"\ndata = \"1G\"\ninject = { credentials = { \"a.b\" = \"/etc/a\" } }\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range resource.FromConfig(c) {
+		now := render(r, opts(t)).Content
+		wants := `WantsMountsFor="/var/lib/storage/spawnah-lab-` + r.Name + `.volume"` + "\n"
+		check := "ExecStartPre=/usr/local/bin/spawnah internal mounts-ready --unit spawnah-lab-vm-" + r.Name + ".service\n"
+		wantAll(t, r.Name, now, wants, check)
+		without := func(s string) string {
+			s = strings.NewReplacer(wants, "", ",create=open", "").Replace(s)
+			if r.Name == "job" {
+				s = strings.Replace(s, check, "", 1)
+			}
+			s, _, _ = strings.Cut(s, "Sum=")
+			return s + "Sum=" + host.Sum(s) + "\n"
+		}
+		old := without(strings.Replace(now, "KillMode=mixed\n", "KillMode=mixed\nNice=1\n", 1))
+		got, ok := Retext(old, r)
+		if !ok || strings.Count(got, wants) != 1 || strings.Count(got, check) != 1 || strings.Count(got, "::read-only=no,create=open ") != 1 || without(got) != old {
+			t.Errorf("%s: %v\n%s", r.Name, ok, got)
+		}
+		if again, ok := Retext(got, r); ok || again != got {
+			t.Errorf("%s is written a third time:\n%s", r.Name, again)
+		}
+		elsewhere := strings.ReplaceAll(old, "/usr/local/bin/spawnah", `"/opt/a b/spawnah"`)
+		if got, _ := Retext(elsewhere, r); strings.Count(got, `ExecStartPre="/opt/a b/spawnah" internal mounts-ready`) != 1 {
+			t.Errorf("%s, by a spawnah elsewhere:\n%s", r.Name, got)
+		}
+	}
+}
+
 // A switch's daemon is given its bridge and nothing to serve, and a container
 // on it is given a link that waits for no address.
 func TestSwitchUnits(t *testing.T) {

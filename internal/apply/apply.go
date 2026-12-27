@@ -185,7 +185,7 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 			}
 		}
 	}
-	if act.Kind() == resource.KindNetwork && (act.UnitOnly || act.Op == plan.Start) {
+	if act.UnitOnly || act.PortsOnly || act.Op == plan.Start {
 		if err := a.retext(ctx, *act.Desired); err != nil || act.UnitOnly {
 			return err
 		}
