@@ -385,14 +385,7 @@ func TestFailedReplaceKeepsTheOldDisk(t *testing.T) {
 			}
 		}
 		if how == "copy" {
-			// The second time is the copy, once the VM is stopped.
-			base, calls := f.a.Base, 0
-			f.a.Base = func(ctx context.Context, vm *resource.VM, mustPull bool) (string, error) {
-				if calls++; calls == 2 {
-					return "", errors.New("no space left on device")
-				}
-				return base(ctx, vm, mustPull)
-			}
+			f.failCopy()
 		} else {
 			f.sd.failOn = how
 		}
@@ -796,6 +789,18 @@ func (f *fixture) nothingPutBy() {
 	}
 }
 
+// failCopy has the copy of a replace fail, once the old disk is put by.
+func (f *fixture) failCopy() {
+	base, calls := f.a.Base, 0
+	f.a.Base = func(ctx context.Context, vm *resource.VM, mustPull bool) (string, error) {
+		// The first time is before the VM is stopped.
+		if calls++; calls == 2 {
+			return "", errors.New("no space left on device")
+		}
+		return base(ctx, vm, mustPull)
+	}
+}
+
 // A replace whose disk_from or uki has gone since the spec was read is
 // refused with the VM still running, as one whose image cannot be had is.
 func TestReplaceWithItsFileGoneLeavesTheVMAlone(t *testing.T) {
@@ -880,14 +885,7 @@ func TestFailedReplaceLeavesAStoppedVMStopped(t *testing.T) {
 	for i := range existing {
 		existing[i].Active = existing[i].Kind != resource.KindVM
 	}
-	base, calls := f.a.Base, 0
-	f.a.Base = func(ctx context.Context, vm *resource.VM, mustPull bool) (string, error) {
-		// The second time is the copy, once the old disk is put by.
-		if calls++; calls == 2 {
-			return "", errors.New("no space left on device")
-		}
-		return base(ctx, vm, mustPull)
-	}
+	f.failCopy()
 	c, _ := config.Parse(strings.Replace(spec, `memory = "4G"`, `disk = "8G"`, 1), t.TempDir())
 	f.sd.calls = nil
 	err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), existing))
@@ -958,6 +956,132 @@ func TestFailedReplaceThatCannotWriteTheOldUnitKeepsTheDiskAside(t *testing.T) {
 	}
 	if slices.Contains(f.sd.calls, "start spawnah-lab-vm-web.service") {
 		t.Errorf("started again on a unit that failed: %q", f.sd.calls)
+	}
+}
+
+// A replace that cannot stop the VM leaves it alone: its disk is not moved
+// from under it.
+func TestReplaceOfAVMThatDoesNotStopLeavesItAlone(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	f.guestWrote()
+	f.sd.failOn = "stop spawnah-lab-vm-web"
+	c, _ := config.Parse(strings.Replace(spec, `memory = "4G"`, `disk = "8G"`, 1), t.TempDir())
+	f.sd.calls = nil
+	if err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing())); err == nil {
+		t.Error("no error")
+	}
+	f.guestKept()
+	if got := strings.Join(f.sd.calls, ", "); got != "stop spawnah-lab-vm-web.service" {
+		t.Errorf("systemd calls = %s", got)
+	}
+}
+
+// A replace that fails holds the old disk until it is put back: a start from
+// outside spawnah does not put it back at the same time.
+func TestFailedReplaceHoldsTheOldDiskUntilItIsPutBack(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	f.guestWrote()
+	f.failCopy()
+	tried := false
+	f.sd.onCall = func(call string) {
+		// The second stop is the undo's, with the old disk still put by.
+		if _, err := os.Stat(filepath.Join(f.root, replacedDir("lab", "web"))); err != nil || !strings.HasPrefix(call, "stop ") {
+			return
+		}
+		tried = true
+		if back, err := RestoreReplaced(f.root, "lab", "web"); back || !errors.Is(err, ErrReplacing) {
+			t.Errorf("while it is put back: %v, %v", back, err)
+		}
+	}
+	c, _ := config.Parse(strings.Replace(spec, `memory = "4G"`, `disk = "8G"`, 1), t.TempDir())
+	err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
+	if err == nil || !strings.Contains(err.Error(), "were put back") || !tried {
+		t.Errorf("err = %v, tried = %v", err, tried)
+	}
+	f.guestKept()
+}
+
+// When the undo of a failed replace fails too, both errors are said. The old
+// disk is not put under a VM that does not stop, and where it is kept is said.
+func TestFailedUndoOfAReplaceIsSaid(t *testing.T) {
+	for _, fails := range []string{"stop", "start"} {
+		t.Run(fails, func(t *testing.T) {
+			f := newFixture(t)
+			f.converge(spec)
+			f.guestWrote()
+			f.failCopy()
+			kept := filepath.Join(f.root, replacedDir("lab", "web"))
+			f.sd.failIf = func(call string) bool {
+				// Not the stop before the old disk is put by.
+				_, err := os.Stat(kept)
+				return call == fails+" spawnah-lab-vm-web.service" && (fails == "start" || err == nil)
+			}
+			c, _ := config.Parse(strings.Replace(spec, `memory = "4G"`, `disk = "8G"`, 1), t.TempDir())
+			f.sd.calls = nil
+			err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
+			if err == nil || !strings.Contains(err.Error(), "no space left on device") || !strings.Contains(err.Error(), "systemd said no") {
+				t.Fatalf("err = %v", err)
+			}
+			if fails == "start" {
+				f.guestKept()
+				return
+			}
+			if !strings.Contains(err.Error(), "kept in "+kept) {
+				t.Errorf("err = %v", err)
+			}
+			if disk, tpm := read(t, filepath.Join(kept, "disk.raw")), read(t, filepath.Join(kept, "tpm/state")); disk != "guest wrote this" || tpm != "sealed" {
+				t.Errorf("kept: disk = %q, TPM state = %q", disk, tpm)
+			}
+			if slices.Contains(f.sd.calls, "start spawnah-lab-vm-web.service") {
+				t.Errorf("started without its disk: %q", f.sd.calls)
+			}
+		})
+	}
+}
+
+// A replace whose new unit cannot be written puts the old disk back: the unit
+// there is still the old disk's.
+func TestReplaceThatCannotWriteItsUnitPutsBack(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	f.guestWrote()
+	// In the way of the file the unit is written to first.
+	if err := os.Mkdir(filepath.Join(f.unitDir, "spawnah-lab-vm-web.service.tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := config.Parse(strings.Replace(spec, `memory = "4G"`, `disk = "8G"`, 1), t.TempDir())
+	err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
+	if err == nil || !strings.Contains(err.Error(), "were put back") {
+		t.Errorf("err = %v", err)
+	}
+	f.guestKept()
+}
+
+// Where the old disk is kept is said when it cannot be made the VM's again.
+func TestOldDiskThatCannotBePutBackIsSaid(t *testing.T) {
+	f := newFixture(t)
+	f.converge(spec)
+	f.guestWrote()
+	kept := filepath.Join(f.root, replacedDir("lab", "web"))
+	f.sd.failOn = "restart spawnah-lab-vm-web"
+	f.sd.onCall = func(call string) {
+		if strings.HasPrefix(call, f.sd.failOn) {
+			// No directory is renamed over a link, and one to nowhere reads
+			// as nothing there.
+			if err := os.Symlink("nowhere", kept); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	c, _ := config.Parse(strings.Replace(spec, `memory = "4G"`, `disk = "8G"`, 1), t.TempDir())
+	err := f.a.Apply(context.Background(), plan.Diff(resource.FromConfig(c), f.existing()))
+	if err == nil || !strings.Contains(err.Error(), "systemd said no") || !strings.Contains(err.Error(), "kept in "+kept+".gone") {
+		t.Errorf("err = %v", err)
+	}
+	if got := read(t, filepath.Join(kept+".gone", "disk.raw")); got != "guest wrote this" {
+		t.Errorf("kept: disk = %q", got)
 	}
 }
 
