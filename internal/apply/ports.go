@@ -238,11 +238,12 @@ func (a *Applier) publish(ctx context.Context, r resource.Resource) error {
 	return a.rewrite(ctx, path, string(was), now)
 }
 
-// retext writes a network's unit again if this version writes it otherwise.
-// systemd takes that up as it reloads: the network, and what is on it, runs on.
+// retext writes a unit again if this version writes it otherwise: see
+// unit.Retext. systemd takes that up as it reloads: the network, and what is on
+// it, or the VM runs on.
 func (a *Applier) retext(ctx context.Context, r resource.Resource) error {
 	path := unit.Path(r.Project, r.Kind, r.Name, a.Unit)
-	was, err := os.ReadFile(path) //nolint:gosec // the network's own unit
+	was, err := os.ReadFile(path) //nolint:gosec // the resource's own unit
 	if err != nil {
 		return err
 	}
@@ -274,7 +275,7 @@ func (a *Applier) awaitPorts(ctx context.Context, actions []plan.Action, failed 
 	wanted := map[string]map[string][]string{}
 	project := ""
 	for _, act := range actions {
-		if act.Desired == nil || slices.Contains(failed, act.ID()) {
+		if act.Desired == nil || act.UnitOnly || slices.Contains(failed, act.ID()) {
 			continue
 		}
 		if ports, network, ip := act.Desired.Published(); len(ports) > 0 {

@@ -116,6 +116,33 @@ func TestDiffDatedUnit(t *testing.T) {
 	}
 }
 
+// So is a VM's of which the older version did not keep the data disk, one
+// that is started by hand too, up or down, and neither is started for it.
+func TestDiffDatedDataDisk(t *testing.T) {
+	c, err := config.Parse("project = \"lab\"\n[vm.db]\nimage = \"x\"\ndata = \"1G\"\n[vm.hand]\nimage = \"x\"\ndata = \"1G\"\nautostart = false\n", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	desired := resource.FromConfig(c)
+	var existing []host.Existing
+	for _, r := range desired {
+		e := have(r)
+		e.Spec, e.Content = r.SpecJSON(), strings.Replace(unit.Render(r, unit.Options{Bin: "/opt/spawnah"}).Content, ",create=open", "", 1)
+		existing = append(existing, e)
+	}
+	for _, down := range []bool{false, true} {
+		existing[1].Active, existing[1].Disabled = !down, true
+		got := Diff(desired, existing)
+		if len(got) != 2 || !got[0].UnitOnly || !got[1].UnitOnly || got[0].Op != Update || got[1].Op != Update {
+			t.Errorf("down %v: %+v", down, got)
+		}
+	}
+	existing[0].Active = false
+	if got := Diff(desired, existing); len(got) != 2 || got[0].Op != Start || !strings.HasPrefix(describe(got[0]), "start (stopped); unit file (") {
+		t.Errorf("a stopped one: %+v", got)
+	}
+}
+
 func TestDiffOpsAndOrder(t *testing.T) {
 	desired := []resource.Resource{
 		net("lan", "new"),             // hash changed -> update

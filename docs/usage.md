@@ -96,11 +96,12 @@ restarts what it runs. One that was kept from starting at boot with
 Units written by an older spawnah are not checked until they are next
 written.
 
-A new version of spawnah may write a network's unit in another way. The plan
-then shows an update of the network's `unit file`, once: `up` or `refresh`
-writes it again, and restarts neither the network nor what is on it. The unit
-of a VM or container is written the new way when it is next written for
-another change.
+A new version of spawnah may write a network's unit in another way, or the
+part of a VM's that is about its data disk. The plan then shows an update of
+the `unit file`, once: `up` or `refresh` writes it again, and restarts neither
+the network, what is on it, nor the VM. `refresh` does so for one that is down
+too, and leaves it down. The rest of a VM's unit, and a container's, is written
+the new way when it is next written for another change.
 
 The spec is `spawnah.toml` in the current directory unless `-f` names
 another. Where neither is there, `exec`, `logs`, `start`, `stop`, `restart`,

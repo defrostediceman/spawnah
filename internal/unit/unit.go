@@ -75,23 +75,49 @@ func Respec(content, spec string) (string, error) {
 	return summed(head, strings.Replace(section, line, "Spec="+spec+"\n", 1)), nil
 }
 
-// Retext returns a network's unit as Render writes it now, but for the command
-// it runs and what it records, and whether that is any other: for a change to
-// what systemd alone reads, which it takes up from a unit that is running. The
-// command stays as what runs was started by it, from wherever spawnah was then.
-// Any other unit is returned as it is.
+// Retext returns a unit as this version writes it, where that is another way
+// and systemd takes it up from one that is running, and whether it is any
+// other. Of a network's that is all but the command it runs, which stays as
+// what runs was started by it, from wherever spawnah was then. Of a VM's it is
+// what keeps its data disk: see dataDisk. A container's is returned as it is.
 func Retext(content string, r resource.Resource) (string, bool) {
 	head, section, ok := strings.Cut(content, recordHead)
 	was, runs := lineOf(head, "ExecStart=")
-	if r.Kind != resource.KindNetwork || r.Network == nil || !ok || !runs {
+	if !ok || !runs {
 		return content, false
 	}
-	now, _, _ := strings.Cut(networkService(r, Options{}), recordHead)
-	line, _ := lineOf(now, "ExecStart=")
-	if now = strings.Replace(now, line, was, 1); now == head {
+	now := head
+	switch {
+	case r.Kind == resource.KindNetwork && r.Network != nil:
+		now, _, _ = strings.Cut(networkService(r, Options{}), recordHead)
+		line, _ := lineOf(now, "ExecStart=")
+		now = strings.Replace(now, line, was, 1)
+	case r.Kind == resource.KindVM && r.VM != nil && r.VM.Data > 0:
+		now = dataDisk(head, was, r)
+	}
+	if now == head {
 		return content, false
 	}
 	return summed(now, section), true
+}
+
+// dataDisk is the unit, before its record, of a VM that v0.21.0 or older gave a
+// data disk, with what such a unit has now: the VM waits for a disk that is
+// late, and systemd makes nothing in place of one that is not there, which
+// would keep it from coming back. It holds from the VM's next start.
+func dataDisk(head, run string, r resource.Resource) string {
+	disk := "--bind-volume=fs:" + resource.DataVolume(r.Project, r.Name) + "::read-only=no"
+	if !strings.Contains(run, disk+" ") {
+		return head
+	}
+	wants, check := mountsFor(Options{}, r.UnitName(), resource.DataPath(r.Project, r.Name))
+	if strings.Contains(head, " internal mounts-ready ") {
+		check = ""
+	}
+	bin, _, _ := strings.Cut(strings.TrimPrefix(run, "ExecStart="), " internal ")
+	check = strings.Replace(check, quoteArgs(""), bin, 1)
+	head = strings.Replace(head, run, check+strings.Replace(run, disk, disk+",create=open", 1), 1)
+	return strings.Replace(head, "\n[Service]\n", wants+"\n[Service]\n", 1)
 }
 
 const recordHead = "\n[" + host.Section + "]\n"

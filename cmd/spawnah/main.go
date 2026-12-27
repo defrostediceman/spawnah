@@ -1220,6 +1220,12 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 			actions = append(actions, a)
 		} else {
 			rest++
+			// Something else than up may start it, so its unit is written
+			// again all the same.
+			if a.Op == plan.Start && len(a.Changes) > 0 {
+				a.Op, a.UnitOnly = plan.Update, true
+				actions = append(actions, a)
+			}
 		}
 	}
 	if len(actions) > 0 {
@@ -1289,8 +1295,8 @@ func cmdRefresh(ctx context.Context, e env, cfg *config.Config, _ bool) (int, er
 
 // refreshes reports whether a refresh does a, leaving the rest to up: a new
 // disk for an ephemeral VM, the restart of a running container whose image is
-// all that moved, or a network's unit as this version writes it, as nothing
-// but refresh may ever run on a host. One that is stopped stays so. A
+// all that moved, or a network's or VM's unit as this version writes it, as
+// nothing but refresh may ever run on a host. One that is stopped stays so. A
 // container started by hand is never enabled, so only one kept down by down
 // reads as disabled.
 func refreshes(a plan.Action) bool {

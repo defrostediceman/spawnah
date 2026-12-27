@@ -91,6 +91,8 @@ func (c *checks) add(what string, err error) {
 // command of the spec's.
 func (a *Applier) Check(ctx context.Context, actions []plan.Action) ([]Problem, []Skipped) {
 	c := &checks{a: a}
+	// A unit that is only written again uses nothing of what is checked.
+	actions = slices.DeleteFunc(slices.Clone(actions), func(act plan.Action) bool { return act.UnitOnly })
 	for _, act := range actions {
 		if act.Desired == nil || act.Op == plan.Delete {
 			continue

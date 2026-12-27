@@ -228,8 +228,8 @@ since such a VM keeps nothing on its disk. The TPM's state and the firmware's
 variables start afresh with the new disk.
 
 `spawnah refresh` does only that part of a plan, the restart of a running
-container whose image is all that has moved, and the writing of a network's
-unit as a new version of spawnah has it, which restarts nothing. It leaves
+container whose image is all that has moved, and the writing of a network's or
+VM's unit as a new version of spawnah has it, which restarts nothing. It leaves
 the rest to `up`, so it is safe to run unattended. A timer keeps the VMs and
 containers on the current image:
 
@@ -320,7 +320,8 @@ away with an ephemeral VM's root.
 - If that mount is late when the host boots, the VM waits for it and tries
   again, unless it has `restart = "never"`: start that one with
   `spawnah start`. Nothing is made in place of a disk that is not there: the
-  VM does not start without it.
+  VM does not start without it. A VM that an older spawnah made does the same
+  from its next start once `up` or `refresh` has written its unit again.
 - The disk is the file `/var/lib/storage/spawnah-PROJECT-NAME.volume`.
 
 ## UKIs

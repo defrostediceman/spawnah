@@ -43,7 +43,8 @@ type Action struct {
 	Desired *resource.Resource
 	// Existing is set for everything except Create.
 	Existing *host.Existing
-	// Changes names the settings that differ, for Update and Replace.
+	// Changes names the settings that differ, for Update and Replace. A Start
+	// has one only for a unit that this version writes otherwise.
 	Changes []string
 	// ImageOnly marks the Update of a container whose image has moved and
 	// nothing else: the restart a refresh may do.
@@ -55,8 +56,9 @@ type Action struct {
 	// ports have changed: its network takes them up, and nothing restarts. One
 	// that is not running is started besides.
 	PortsOnly bool
-	// UnitOnly marks the Update of a network of which only the unit is written
-	// otherwise by this version, in what systemd takes up without a restart.
+	// UnitOnly marks the Update of a network or VM of which only the unit is
+	// written otherwise by this version, in what systemd takes up without a
+	// restart.
 	UnitOnly bool
 }
 
@@ -205,11 +207,14 @@ func DiffReplacing(desired []resource.Resource, existing []host.Existing, replac
 			}
 		case d.PortsDiffer(e.Spec):
 			a = Action{Op: Update, Desired: d, Existing: e, Changes: []string{"ports"}, PortsOnly: true}
-		case startedByHand(d):
+			if dated {
+				a.Changes = append(a.Changes, rewritten)
+			}
+		case startedByHand(d) && !dated:
 			// Neither stopped nor kept from boot is anything to put right
 			// for a VM that is started by hand.
 			continue
-		case !e.Active || e.Disabled:
+		case !startedByHand(d) && (!e.Active || e.Disabled):
 			a = Action{Op: Start, Desired: d, Existing: e}
 			if dated {
 				a.Changes = []string{rewritten}
