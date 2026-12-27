@@ -158,10 +158,7 @@ func WritesVMUnit(act plan.Action) bool {
 	return act.Op != plan.Start || act.Existing == nil || !act.Existing.Active
 }
 
-func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
-	// Set when a new unit that was not taken up could not be taken back: the
-	// old disk is then not put under it.
-	newUnitLeft := false
+func (a *Applier) one(ctx context.Context, act plan.Action) error {
 	// Refused before anything changes, so the rest go on and no unit is
 	// written that would fail at start.
 	if a.VMSpawn != nil && WritesVMUnit(act) {
@@ -247,88 +244,7 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 		}
 		return a.start(ctx, act.Desired.UnitName(), false)
 	case plan.Replace:
-		// The new base disk first: if the image cannot be had, the VM and
-		// its old disk are left as they were.
-		if act.Desired.VM.UKI != "" {
-			if _, err := os.Stat(act.Desired.VM.UKI); err != nil {
-				return err
-			}
-		} else if noImage(act.Desired.VM) {
-			src, _, err := a.diskSource(act.Desired.VM)
-			if err != nil {
-				return err
-			}
-			if _, err := os.Stat(src); err != nil {
-				return err
-			}
-		} else if _, err := a.Base(ctx, act.Desired.VM, act.Desired.ImageDigest != ""); err != nil {
-			return err
-		}
-		// Held from before it is put by until the replace is done, the lock
-		// going with the directory when it is renamed: a start from outside
-		// spawnah while the replace runs fails, and never puts it back from
-		// under the replace.
-		dir := a.path(resource.VMDir(act.Desired.Project, act.Desired.Name))
-		lock, lerr := os.Open(dir)
-		switch {
-		case lerr == nil:
-			defer lock.Close()
-			if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil { //nolint:gosec // a descriptor fits an int
-				return err
-			}
-		case !errors.Is(lerr, os.ErrNotExist):
-			return lerr
-		}
-		if err := a.Systemd.Stop(ctx, act.Desired.UnitName()); err != nil {
-			return err
-		}
-		// The TPM state goes with the disk: keys sealed for the old
-		// installation mean nothing to the new one. All of it is put by
-		// until the new VM is in place, and back if it cannot be: a replace
-		// that fails loses nothing.
-		kept := a.path(replacedDir(act.Desired.Project, act.Desired.Name))
-		if err := os.Rename(dir, kept); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		defer func() {
-			if err == nil {
-				// The new VM is in place: what is left is only space.
-				a.dropReplaced(act.Desired.Project, act.Desired.Name)
-				return
-			}
-			if newUnitLeft {
-				// Not put under a unit that is not its own; kept, and said.
-				if _, serr := os.Stat(kept + ".gone"); serr == nil {
-					err = fmt.Errorf("%w (its old disk, TPM state and firmware variables are kept in %s.gone, removed at the VM's next change)", err, kept)
-				}
-				return
-			}
-			// Given up at the new unit, which is not there now: the old
-			// disk is the VM's again.
-			if _, serr := os.Stat(kept); errors.Is(serr, os.ErrNotExist) {
-				if rerr := os.Rename(kept+".gone", kept); rerr != nil {
-					if !errors.Is(rerr, os.ErrNotExist) {
-						err = errors.Join(err, fmt.Errorf("putting back the VM's old disk, kept in %s.gone: %w", kept, rerr))
-					}
-					return
-				}
-			}
-			back, rerr := a.putBack(context.WithoutCancel(ctx), act.Desired.Project, act.Desired.Name, false)
-			if rerr != nil {
-				err = errors.Join(err, rerr)
-				return
-			}
-			if !back {
-				return
-			}
-			err = fmt.Errorf("%w (its old disk, TPM state and firmware variables were put back)", err)
-			// As it was: running, if it was.
-			if act.Existing.Active {
-				if serr := a.startAgain(context.WithoutCancel(ctx), act.Desired.UnitName()); serr != nil {
-					err = errors.Join(err, serr)
-				}
-			}
-		}()
+		return a.replace(ctx, act)
 	case plan.Create:
 		// Leftovers of a create, delete or replace that failed part-way: no
 		// unit owned them.
@@ -338,8 +254,101 @@ func (a *Applier) one(ctx context.Context, act plan.Action) (err error) {
 			}
 		}
 	}
-	left, err := a.install(ctx, act)
-	newUnitLeft = left
+	_, err := a.install(ctx, act)
+	return err
+}
+
+// replace makes a VM anew, its disk and TPM state included, or puts it back as
+// it was.
+func (a *Applier) replace(ctx context.Context, act plan.Action) error {
+	// The new base disk first: if the image cannot be had, the VM and
+	// its old disk are left as they were.
+	if act.Desired.VM.UKI != "" {
+		if _, err := os.Stat(act.Desired.VM.UKI); err != nil {
+			return err
+		}
+	} else if noImage(act.Desired.VM) {
+		src, _, err := a.diskSource(act.Desired.VM)
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(src); err != nil {
+			return err
+		}
+	} else if _, err := a.Base(ctx, act.Desired.VM, act.Desired.ImageDigest != ""); err != nil {
+		return err
+	}
+	// Held from before it is put by until the replace is done or undone, the
+	// lock going with the directory when it is renamed: a start from outside
+	// spawnah while the replace runs fails, and never puts it back from
+	// under the replace.
+	dir := a.path(resource.VMDir(act.Desired.Project, act.Desired.Name))
+	lock, lerr := os.Open(dir)
+	switch {
+	case lerr == nil:
+		defer lock.Close()
+		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil { //nolint:gosec // a descriptor fits an int
+			return err
+		}
+	case !errors.Is(lerr, os.ErrNotExist):
+		return lerr
+	}
+	if err := a.Systemd.Stop(ctx, act.Desired.UnitName()); err != nil {
+		return err
+	}
+	// The TPM state goes with the disk: keys sealed for the old
+	// installation mean nothing to the new one. All of it is put by
+	// until the new VM is in place, and back if it cannot be: a replace
+	// that fails loses nothing.
+	kept := a.path(replacedDir(act.Desired.Project, act.Desired.Name))
+	if err := os.Rename(dir, kept); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if left, err := a.install(ctx, act); err != nil {
+		return a.undoReplace(ctx, act, left, err)
+	}
+	// The new VM is in place: what is left is only space.
+	a.dropReplaced(act.Desired.Project, act.Desired.Name)
+	return nil
+}
+
+// undoReplace puts back what a replace that failed with err put by, and
+// returns err with what came of that. unitLeft is set if the new unit could
+// not be taken back: the old disk is then not put under it.
+func (a *Applier) undoReplace(ctx context.Context, act plan.Action, unitLeft bool, err error) error {
+	kept := a.path(replacedDir(act.Desired.Project, act.Desired.Name))
+	if unitLeft {
+		// Not put under a unit that is not its own; kept, and said.
+		if _, serr := os.Stat(kept + ".gone"); serr == nil {
+			return fmt.Errorf("%w (its old disk, TPM state and firmware variables are kept in %s.gone, removed at the VM's next change)", err, kept)
+		}
+		return err
+	}
+	// Given up at the new unit, which is not there now: the old disk is the
+	// VM's again.
+	if _, serr := os.Stat(kept); errors.Is(serr, os.ErrNotExist) {
+		rerr := os.Rename(kept+".gone", kept)
+		if errors.Is(rerr, os.ErrNotExist) {
+			return err
+		}
+		if rerr != nil {
+			return errors.Join(err, fmt.Errorf("putting back the VM's old disk, kept in %s.gone: %w", kept, rerr))
+		}
+	}
+	back, rerr := a.putBack(context.WithoutCancel(ctx), act.Desired.Project, act.Desired.Name, false)
+	if rerr != nil {
+		return errors.Join(err, rerr)
+	}
+	if !back {
+		return err
+	}
+	err = fmt.Errorf("%w (its old disk, TPM state and firmware variables were put back)", err)
+	// As it was: running, if it was.
+	if act.Existing.Active {
+		if serr := a.startAgain(context.WithoutCancel(ctx), act.Desired.UnitName()); serr != nil {
+			return errors.Join(err, serr)
+		}
+	}
 	return err
 }
 
