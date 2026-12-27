@@ -116,6 +116,7 @@ GitHub's Actions OIDC issuer; it takes no other repository or signer.
 | `internal/vmctl` | Clean power-off through `systemd-vmspawn`'s control socket |
 | `internal/convert` | podman's kube YAML as a spec, for `spawnah convert`. `testdata` has two outputs of `podman kube generate` |
 | `internal/hint` | The "what to do about it" line of an error |
-| `internal/api` | Checks the local API's interface, `api/io.spawnah.Project.varlink` |
+| `api` | The local API's interface, `io.spawnah.Project.varlink` |
+| `internal/api` | The policies that say what a client of the local API may do |
 | `docs/vmspawn-notes.md` | `systemd-vmspawn` behaviour, as measured |
 | `docs/roadmap.md` | Scope, what is planned and what was turned down |
