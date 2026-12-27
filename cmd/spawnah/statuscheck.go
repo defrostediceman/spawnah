@@ -100,6 +100,8 @@ func (e env) wrong(ctx context.Context, row statusRow, installed []host.Existing
 	// waits are over ten seconds after the fifth.
 	case d.waits() && x.Kind == resource.KindContainer && d.restarts >= 5:
 		return []string{fmt.Sprintf("%s keeps ending (%d restarts since it was last started) and is held back before it is started again%s", id, d.restarts, why)}, true
+	case d.neverUp() && x.Kind != resource.KindNetwork:
+		return []string{fmt.Sprintf("%s keeps failing to start (%d restarts since it was last started)%s", id, d.restarts, why)}, true
 	case d.active != "inactive" || d.queued:
 		return nil, true
 	case x.Kind == resource.KindNetwork:

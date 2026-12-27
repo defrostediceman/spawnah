@@ -26,6 +26,8 @@ const (
 	shownMaxUptime   = "ActiveState=activating\nSubState=auto-restart\nInactiveExitTimestampMonotonic=4850355\nActiveExitTimestampMonotonic=4832065\nJob=\nResult=timeout\nExecMainExitTimestampMonotonic=4849738\n"
 	shownStarting    = "ActiveState=activating\nSubState=start-pre\nInactiveExitTimestampMonotonic=3710607\nActiveExitTimestampMonotonic=0\nJob=17\nResult=success\nExecMainExitTimestampMonotonic=0\n"
 	shownBackOff     = "ActiveState=activating\nSubState=auto-restart\nNRestarts=5\nInactiveExitTimestampMonotonic=23855269\nActiveExitTimestampMonotonic=23854929\nJob=\nResult=success\nExecMainExitTimestampMonotonic=23854693\n"
+	// Caught at its fifth try, of which none came up.
+	shownNeverComesUp = "ActiveState=activating\nSubState=start-pre\nNRestarts=4\nInactiveExitTimestampMonotonic=9939941628\nActiveExitTimestampMonotonic=0\nJob=17\nResult=success\nExecMainExitTimestampMonotonic=0\n"
 	// The two after a network that would not start: the restart's job has failed.
 	shownStranded      = "ActiveState=activating\nSubState=auto-restart-queued\nNRestarts=1\nInactiveExitTimestampMonotonic=9502272\nActiveExitTimestampMonotonic=9502032\nJob=\nResult=success\nExecMainExitTimestampMonotonic=9501757\n"
 	shownStrandedCrash = "ActiveState=activating\nSubState=auto-restart-queued\nNRestarts=1\nInactiveExitTimestampMonotonic=9508409\nActiveExitTimestampMonotonic=9508139\nJob=\nResult=exit-code\nExecMainExitTimestampMonotonic=9507852\n"
@@ -73,6 +75,11 @@ func stopped(shown string) string {
 	return strings.NewReplacer("ActiveState=activating", "ActiveState=inactive", "SubState=auto-restart-queued", "SubState=dead", "SubState=auto-restart", "SubState=dead").Replace(shown)
 }
 
+// lastUp is shownNeverComesUp, of a unit that was up until then.
+func lastUp(until string) string {
+	return strings.Replace(shownNeverComesUp, "ActiveExitTimestampMonotonic=0", "ActiveExitTimestampMonotonic="+until, 1)
+}
+
 func checkFixture(t *testing.T) *fixture {
 	t.Helper()
 	f := newFixture(t)
@@ -112,12 +119,19 @@ func TestStatusCheck(t *testing.T) {
 		{name: "a restart queued", detail: map[string]string{run1: shownRestartQueued, keep: shownRestartQueued, app: shownRestartQueued}},
 		{name: "ended by max_uptime", detail: map[string]string{run1: shownMaxUptime}},
 		{name: "starting", detail: map[string]string{web: shownStarting, app: shownQueued}},
+		{name: "starting again, for the second time", detail: map[string]string{web: strings.Replace(shownNeverComesUp, "NRestarts=4", "NRestarts=2", 1), app: strings.Replace(shownNeverComesUp, "NRestarts=4", "NRestarts=2", 1)}},
+		{name: "starting again, as often before", detail: map[string]string{run1: lastUp("9849941628"), keep: lastUp("9849941628"), app: lastUp("9849941628")}},
+		{name: "a network that is tried again", detail: map[string]string{net: shownNeverComesUp}},
 		{name: "finished", detail: map[string]string{once: shownEndedItself, app: shownEndedItself}},
 
 		{name: "failed", detail: map[string]string{web: shownUnitFailed, manual: shownUnitFailed},
 			want: [][2]string{{"lab/vm.manual is not up", manual}, {"lab/vm.web is not up", web}}},
 		{name: "crashing", detail: map[string]string{app: shownCrashed, web: shownMaxUptime},
 			want: [][2]string{{"lab/container.app failed (exit-code) and is waiting to be started again", app}, {"lab/vm.web failed (timeout)", web}}},
+		{name: "never comes up", detail: map[string]string{web: shownNeverComesUp, app: shownNeverComesUp},
+			want: [][2]string{{"lab/container.app keeps failing to start (4 restarts since it was last started)", app}, {"lab/vm.web keeps failing to start (4 restarts", web}}},
+		{name: "comes up no more", detail: map[string]string{web: lastUp("9539941628"), run1: lastUp("9539941628")},
+			want: [][2]string{{"lab/vm.run1 keeps failing to start", run1}, {"lab/vm.web keeps failing to start", web}}},
 		{name: "never started", detail: map[string]string{web: shownNeverUp, app: shownNeverUp},
 			want: [][2]string{{"lab/container.app should start at boot", app}, {"lab/vm.web should start at boot", web}}},
 		{name: "powered itself off", detail: map[string]string{web: shownEndedItself},

@@ -115,6 +115,8 @@ type unitDetail struct {
 	// lastStart is when it was last started, as systemd counts, and "0" if it
 	// has not been since the host booted.
 	lastStart string
+	// lastUp is when it last stopped being up, or 0.
+	lastUp int64
 	// endedItself is whether its program ended before systemd set about
 	// stopping it, and not after.
 	endedItself bool
@@ -129,6 +131,15 @@ func (d unitDetail) waits() bool {
 // whose network fails to start: systemd leaves the unit waiting for good.
 func (d unitDetail) stranded() bool {
 	return d.sub == "auto-restart-queued" && !d.queued
+}
+
+// neverUp reports whether the unit is in one more start after some that failed.
+// Its result is success again by then, and an ephemeral VM has as many restarts
+// with nothing wrong. But a start comes as soon as the last run has been
+// stopped, which takes less than five minutes, unless others came between.
+func (d unitDetail) neverUp() bool {
+	const stop = int64(5 * time.Minute / time.Microsecond)
+	return d.active == "activating" && d.restarts >= 3 && (d.lastUp == 0 || number(d.lastStart)-d.lastUp > stop)
 }
 
 func (s systemctl) Detail(ctx context.Context, unit string) unitDetail {
@@ -150,6 +161,7 @@ func parseDetail(shown string) unitDetail {
 		restarts:    number(props["NRestarts"]),
 		queued:      number(props["Job"]) > 0,
 		lastStart:   props["InactiveExitTimestampMonotonic"],
+		lastUp:      stopped,
 		endedItself: ended > 0 && ended <= stopped,
 	}
 }
