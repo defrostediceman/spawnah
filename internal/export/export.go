@@ -453,6 +453,7 @@ func (x *exporter) vm(r resource.Resource) {
 	if len(extra) > 0 {
 		fmt.Fprintf(&service, "Environment=\"SYSTEMD_VMSPAWN_QEMU_EXTRA=%s\"\n", strings.Join(extra, " "))
 	}
+	service.WriteString(unit.NoIOUring)
 	// vmspawn copies credentials to /var/tmp for QEMU, and a killed vmspawn
 	// leaves them there.
 	fmt.Fprintf(&service, "TemporaryFileSystem=/var/tmp:mode=0700\n%sExecStart=%s\nKillMode=mixed\nTimeoutStopSec=120\n", mounted, execLine(args...))

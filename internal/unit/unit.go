@@ -75,11 +75,17 @@ func Respec(content, spec string) (string, error) {
 	return summed(head, strings.Replace(section, line, "Spec="+spec+"\n", 1)), nil
 }
 
+// NoIOUring has QEMU wait by epoll. From QEMU 10.2 its main loop waits by
+// io_uring where it can, and may miss what should wake it: a guest then hangs as
+// it starts, until something talks to QEMU. vmspawn sees for itself that it
+// cannot use io_uring for the disks.
+const NoIOUring = "SystemCallFilter=~io_uring_setup\nSystemCallErrorNumber=ENOSYS\n"
+
 // Retext returns a unit as this version writes it, where that is another way
 // and systemd takes it up from one that is running, and whether it is any
 // other. Of a network's that is all but the command it runs, which stays as
 // what runs was started by it, from wherever spawnah was then. Of a VM's it is
-// what keeps its data disk: see dataDisk. A container's is returned as it is.
+// what keeps its data disk, see dataDisk, and NoIOUring. A container's is returned as it is.
 func Retext(content string, r resource.Resource) (string, bool) {
 	head, section, ok := strings.Cut(content, recordHead)
 	was, runs := lineOf(head, "ExecStart=")
@@ -92,8 +98,13 @@ func Retext(content string, r resource.Resource) (string, bool) {
 		now, _, _ = strings.Cut(networkService(r, Options{}), recordHead)
 		line, _ := lineOf(now, "ExecStart=")
 		now = strings.Replace(now, line, was, 1)
-	case r.Kind == resource.KindVM && r.VM != nil && r.VM.Data > 0:
-		now = dataDisk(head, was, r)
+	case r.Kind == resource.KindVM && r.VM != nil:
+		if r.VM.Data > 0 {
+			now = dataDisk(head, was, r)
+		}
+		if !strings.Contains(now, "\nSystemCallFilter=") {
+			now = strings.Replace(now, "\n[Service]\n", "\n[Service]\n"+NoIOUring, 1)
+		}
 	}
 	if now == head {
 		return content, false
@@ -364,7 +375,7 @@ func vmService(r resource.Resource, o Options) string {
 Description=vm %s/%s
 %s
 [Service]
-Type=exec
+%sType=exec
 RuntimeDirectory=%s
 RuntimeDirectoryMode=0700
 TemporaryFileSystem=/var/tmp:mode=0700
@@ -377,7 +388,7 @@ Restart=%s
 [Install]
 WantedBy=multi-user.target
 
-%s`, r.Project, r.Name, deps,
+%s`, r.Project, r.Name, deps, NoIOUring,
 		strings.TrimPrefix(filepath.Dir(console.SocketPath(v.Machine)), "/run/"),
 		mounts, mac,
 		// %d is systemd's own name for the unit's credentials directory.

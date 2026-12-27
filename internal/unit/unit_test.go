@@ -194,6 +194,28 @@ func TestRetextDataDisk(t *testing.T) {
 	}
 }
 
+// Every VM's unit keeps QEMU from io_uring, an older one once it is written
+// again. A container's and a network's are left as they are.
+func TestRetextNoIOUring(t *testing.T) {
+	for id, r := range resources(t) {
+		now := render(r, opts(t)).Content
+		if n := strings.Count(now, NoIOUring); (n == 1) != (r.Kind == resource.KindVM) || n > 1 {
+			t.Errorf("%s has it %d times:\n%s", id, n, now)
+		}
+		if r.Kind != resource.KindVM {
+			continue
+		}
+		old, _, _ := strings.Cut(strings.Replace(now, NoIOUring, "", 1), "Sum=")
+		old += "Sum=" + host.Sum(old) + "\n"
+		if got, ok := Retext(old, r); !ok || got != now {
+			t.Errorf("%s: %v\n%s", id, ok, got)
+		}
+		if again, ok := Retext(now, r); ok || again != now {
+			t.Errorf("%s is written a third time:\n%s", id, again)
+		}
+	}
+}
+
 // A switch's daemon is given its bridge and nothing to serve, and a container
 // on it is given a link that waits for no address.
 func TestSwitchUnits(t *testing.T) {
@@ -659,16 +681,17 @@ func TestEphemeralVMUnit(t *testing.T) {
 	wantAll(t, "plain", plain, "Restart=on-failure\n")
 }
 
-// The hashes and units of ephemeral VMs are those of v0.19.22, before vm-run gave
-// them the device a guest reports a kernel panic to: an upgrade is no change.
+// The hashes of ephemeral VMs are those of v0.19.22, before vm-run gave them the
+// device a guest reports a kernel panic to, and so are their units but for
+// NoIOUring, which Retext adds: an upgrade restarts none.
 func TestEphemeralVMUnitIsUnchanged(t *testing.T) {
 	for name, want := range map[string]struct{ rest, hash, unit string }{
-		"plain": {"", "4cf83e576b929540", "8dff948f6c9d19af3653c63f199f23e16dc548e7fa8f9dbde562f59aaee57763"},
+		"plain": {"", "4cf83e576b929540", "c8e479897fb38cb73d4240da9f66e602eb7af5dea4337af7eed220ca507e762e"},
 		"cards": {`
 bridge = "br0"
 mac = "52:54:00:00:00:11"
 smbios = { product = "a b" }
-`, "f992c89460832c50", "1725fe92eb4294aef9ae9b732a644becd32fa97666bdbd7b73ee7a35a1d61e9f"},
+`, "f992c89460832c50", "213e6b7e1a5d7d3f1d453d93d8339496221440a15d74db73b7d83f101ce56805"},
 	} {
 		c, err := config.Parse("project = \"lab\"\n[vm.job]\nimage = \"x\"\nephemeral = true\n"+want.rest, t.TempDir())
 		if err != nil {
